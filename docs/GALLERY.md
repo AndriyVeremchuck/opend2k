@@ -46,7 +46,9 @@
 
 ## Картини
 
-<p align="center"><a href="media/dusha/art-01.jpg"><img src="media/dusha/art-01.jpg" alt="Караван на гребені" title="Караван на гребені" width="48%"></a> <a href="media/dusha/art-04.jpg"><img src="media/dusha/art-04.jpg" alt="Місто в скелі" title="Місто в скелі" width="48%"></a></p>
+<p align="center"><a href="media/dusha/art-01.jpg"><img src="media/dusha/art-01.jpg" alt="Караван на гребені" title="Караван на гребені" width="48%"></a> <a href="media/dusha/art-02.jpg"><img src="media/dusha/art-02.jpg" alt="Черв'як під двома місяцями" title="Черв'як під двома місяцями" width="48%"></a></p>
+
+<p align="center"><a href="media/dusha/art-03.jpg"><img src="media/dusha/art-03.jpg" alt="Збирачка води" title="Збирачка води" width="48%"></a> <a href="media/dusha/art-04.jpg"><img src="media/dusha/art-04.jpg" alt="Місто в скелі" title="Місто в скелі" width="48%"></a></p>
 
 <p align="center"><a href="media/dusha/art-05.jpg"><img src="media/dusha/art-05.jpg" alt="Буря стіною" title="Буря стіною" width="48%"></a> <a href="media/dusha/art-06.jpg"><img src="media/dusha/art-06.jpg" alt="Вершниця на черв'яку" title="Вершниця на черв'яку" width="48%"></a></p>
 
@@ -62,5 +64,7 @@
 
 <p align="center"><a href="media/dusha/art-17.jpg"><img src="media/dusha/art-17.jpg" alt="Перша рослина" title="Перша рослина" width="48%"></a> <a href="media/dusha/art-18.jpg"><img src="media/dusha/art-18.jpg" alt="Орнітоптер у грозі" title="Орнітоптер у грозі" width="48%"></a></p>
 
-<p align="center"><a href="media/dusha/art-20.jpg"><img src="media/dusha/art-20.jpg" alt="Остання вежа" title="Остання вежа" width="48%"></a></p>
+<p align="center"><a href="media/dusha/art-19.jpg"><img src="media/dusha/art-19.jpg" alt="Рада чотирьох Домів" title="Рада чотирьох Домів" width="48%"></a> <a href="media/dusha/art-20.jpg"><img src="media/dusha/art-20.jpg" alt="Остання вежа" title="Остання вежа" width="48%"></a></p>
+
+<p align="center"><a href="media/dusha/art-21.jpg"><img src="media/dusha/art-21.jpg" alt="Паросток у скелях" title="Паросток у скелях" width="48%"></a> <a href="media/dusha/art-22.jpg"><img src="media/dusha/art-22.jpg" alt="Знахідка" title="Знахідка" width="48%"></a></p>
 
