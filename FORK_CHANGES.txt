@@ -204,3 +204,9 @@ A fork-models/F041_HARVESTER_2.glb
 A fork-models/F041_HARVESTER_3.glb
 A MUSIC_CREDITS.md
 A src/platform/score_mix.hpp
+M src/game/lockstep.hpp
+M src/net/net_session.cpp
+M src/net/net_session.hpp
+M src/platform/net_game.cpp
+A tools/mp/localhost_test.py
+A tools/mp/online_test.py

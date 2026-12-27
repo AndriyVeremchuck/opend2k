@@ -1954,8 +1954,13 @@ void App::updateSound() {
         if (session_) {
             const auto& data=session_->data();
             music_.play(data.musicTrack, musicHouse(data));
-            if (!opt_.noMusic && data.campaignMusic && !data.start.mp && !data.start.replay && !data.start.editorTest)
-                music_.beginCampaignScore(data.mission.houseId[std::size_t(std::clamp(data.playerSide,0,7))]);
+            if (!opt_.noMusic && !data.start.replay && !data.start.editorTest) {
+                // The mission's default player need not be the side on this peer.
+                if (session_->isNetGame())
+                    music_.beginCampaignScore(session_->localScoreHouse());
+                else if (data.campaignMusic && !data.start.mp)
+                    music_.beginCampaignScore(data.mission.houseId[std::size_t(std::clamp(data.playerSide, 0, 7))]);
+            }
         }
     }
     if (session_) {

@@ -208,13 +208,20 @@ std::unique_ptr<game::World> makeMpWorld(const GameData& g, const game::MpStart&
     return w;
 }
 
+// Analyse exactly the map the peers load. Single-player preparation can shift
+// every spawn by extending the map border and can also change the mission.
+static GameData loadCoopMission(const std::string& dataDir, const std::string& map, const std::string& overlay) {
+    GameStart st;
+    st.map = map;
+    st.mp.emplace().mission = map;
+    st.contentOverlay = overlay;
+    return loadGameData(dataDir, st);
+}
+
 CoopMissionInfo coopMissionInfo(const std::string& dataDir, const std::string& map, const std::string& overlay) {
     CoopMissionInfo out;
     try {
-        GameStart st;
-        st.map = map;
-        st.contentOverlay = overlay;
-        const GameData g = loadGameData(dataDir, st);
+        const GameData g = loadCoopMission(dataDir, map, overlay);
         const int own = g.playerSide & 7;
         const game::World w(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), own, -1, 1);
         out.plan = game::analyseCoopMission(w, g.mission, std::filesystem::path(map).stem().string());
@@ -360,9 +367,7 @@ std::string coopTable(const std::string& dataDir, const std::string& reviewDir) 
     for (const std::string& map : coopTableMissions(dataDir)) {
         const std::string stem = std::filesystem::path(map).stem().string();
         try {
-            GameStart st;
-            st.map = map;
-            const GameData g = loadGameData(dataDir, st);
+            const GameData g = loadCoopMission(dataDir, map, {});
             const game::World w(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), g.playerSide & 7, -1, 1);
             std::vector<std::uint8_t> areaMask;
             const game::CoopPlan p = game::analyseCoopMission(w, g.mission, stem, reviewDir.empty() ? nullptr : &areaMask);

@@ -247,6 +247,7 @@ private:
     Transport& t_;
     NetConfig cfg_;
     State state_ = State::Running;
+    bool firstPoll_ = true;
     std::string endReason_;
     bool hostClosed_ = false;
     game::OrderStamper stamper_;

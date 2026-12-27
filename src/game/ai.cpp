@@ -1891,7 +1891,9 @@ void AiController::doMcvs() {
     forUnits([&](Unit& u) {
         if (ut(u).specialBehavior != behaviour::kMcv || u.state != UnitState::Idle || !w.unitCanTakeOrders(&u, false)) return;
         if (!w.canDeployMcv(s, u.index)) dealWithMcv(u);  // CheckIfMCVCanBeDeployedOn 0x443250
-        else if (u.byte2E != 0 || noIcons) deployOrder(u.index);
+        // An override can expose building icons even without a yard. Keep the
+        // original treatment of extra MCVs once the side has a construction yard.
+        else if (u.byte2E != 0 || noIcons || primary(0) == -1) deployOrder(u.index);
     });
 }
 

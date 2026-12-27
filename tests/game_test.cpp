@@ -7115,6 +7115,39 @@ struct ModernAiFixture {
 };
 #endif
 
+// A sidebar override can give an AI icons before its first yard. A starting
+// MCV, like a UnitSpawn MCV, has no delivery marker. Test both AI modes.
+void testAiMcvWithBuildingIcons() {
+#ifdef D2K_GAME_DATA_DIR
+    ModernAiFixture fx;
+    if (!fx.ok) return;
+    for (bool modern : {false, true}) {
+        auto w = fx.world(modern);
+        constexpr int side = 1;
+        const auto& s = w->sides()[side];
+        auto yards = [&] {
+            int count = 0;
+            for (int i = s.firstBuilding; i != -1; i = s.nextObject(i))
+                if (w->buildingTemplate(s.buildings[i]).specialBehavior == building_behaviour::kConstructionYard) ++count;
+            return count;
+        };
+        CHECK(yards() == 0);
+        CHECK(w->orderCheatBuildingOverride(side, 4, BuildOverride::Allowed));
+        w->tick();
+        CHECK(!s.buildingIcons.empty());
+        int ready = 0;
+        for (int i = s.firstUnit; i != -1; i = s.nextObject(i)) {
+            const Unit& u = s.units[i];
+            if (w->unitTemplate(u).specialBehavior == behaviour::kMcv && u.state == UnitState::Idle &&
+                u.byte2E == 0 && w->canDeployMcv(side, i)) ++ready;
+        }
+        CHECK(ready == 1);
+        for (int t = 1; t < 900; ++t) w->tick();
+        CHECK(yards() == 1);
+    }
+#endif
+}
+
 void testModernAiDeterminismAndSave() {
 #ifdef D2K_GAME_DATA_DIR
     ModernAiFixture fx;
@@ -19980,6 +20013,24 @@ void testNetFrameStability() {
 // "Mesh, adaptive delay, pause rules, saves, replays"): up to four NetSessions on a synthetic map over a
 // lossy loopback, the real lobby protocol.
 void testNetMesh() {
+    // Session creation precedes synchronous model loading. The first poll
+    // must give the remote player a full start window, exactly once.
+    {
+        net::LoopbackNetwork room;
+        net::LoopbackTransport host(room), guest(room);
+        net::NetConfig cfg;
+        cfg.start.players.resize(2);
+        cfg.localPlayer = 1;
+        cfg.links.push_back({host.node(), 0, {}});
+        net::NetSession client(guest, cfg, 1000);
+        constexpr std::uint64_t ready = 115000;
+        client.poll(ready);
+        CHECK(client.state() == net::NetSession::State::Running);
+        client.poll(ready + cfg.startTimeoutMs - 1);
+        CHECK(client.state() == net::NetSession::State::Running);
+        client.poll(ready + cfg.startTimeoutMs);
+        CHECK(client.state() == net::NetSession::State::Ended);
+    }
     CombatFixture f;
     for (int t : {kTank, kInfantry, kTrike}) f.templates->bin.units[t].sightRadius = 3;
     auto make = [&](const MpStart& s) {
@@ -24964,7 +25015,7 @@ int main() {
     if (std::getenv("D2K_TEST_MPUNITS_ONLY")) { testMultiplayerOnlyUnits(); std::printf("%s\n", failures ? "FAILED" : "mpunits ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_BUGS_ONLY")) { testMcvClickWhileDriving(); testCarryallDeliveryOverExitTile(); std::printf("%s\n", failures ? "FAILED" : "bugs ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_MCV2_ONLY")) { testMcvFromFactoryH4(); testMcvDeployAfterDriving(); testDevastatorSelfdestructWhileDriving(); testDevastatorBlast(); testThumperDeployWhileWalking(); std::printf("%s\n", failures ? "FAILED" : "mcv2 ok"); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_MCV_ONLY")) { testMcvReinforcementDeploys(); std::printf("%s\n", failures ? "FAILED" : "mcv ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_MCV_ONLY")) { testAiMcvWithBuildingIcons(); testMcvReinforcementDeploys(); std::printf("%s\n", failures ? "FAILED" : "mcv ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_ENTER_ONLY")) { testEnterOrders(); testRepairPad(); testGroupRepairs(); testPendingRepairs(); testRepairRally(); std::printf("%s\n", failures ? "FAILED" : "enter ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_SCROLL_ONLY")) {
         testScrollClassifier();
@@ -25264,6 +25315,7 @@ int main() {
     testCoopModes();
     testCoopEnemyStrength();
     testCoopSkirmishEnemyStrength();
+    testAiMcvWithBuildingIcons();
     testMcvReinforcementDeploys();
     testMultiplayerOnlyUnits();
     testEmperorSkirmish();

@@ -149,6 +149,10 @@ class Session {
 public:
     // Play Music event (community extended events): track to switch to, consumed by the app.
     bool scoreDanger() const;
+    int localScoreHouse() const {
+        if (!world_ || playerSide_ < 0 || playerSide_ >= game::kMaxSides) return -1;
+        return world_->sides()[playerSide_].house;
+    }
     bool takeMusicReset() { return std::exchange(musicReset_, false); }
     std::string takeMusicRequest() { std::string m; m.swap(musicRequest_); return m; }
     // "Next music track" (key / pause menu button; not original): true once per request, consumed by the app.

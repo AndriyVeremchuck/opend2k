@@ -93,6 +93,12 @@ bool NetSession::activeAt(int p, std::uint32_t tick) const {
 // --- receiving -----------------------------------------------------------------------------
 
 void NetSession::poll(std::uint64_t now) {
+    // The lobby hands us the socket before the local renderer loads its
+    // models. Start the silence window when we can actually service it.
+    if (firstPoll_) {
+        for (auto& link : links_) link.lastHeard = now;
+        firstPoll_ = false;
+    }
     lastNow_ = now;
     int peer = -1;
     std::vector<std::uint8_t> d;
