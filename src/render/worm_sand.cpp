@@ -9,9 +9,17 @@ namespace {
 constexpr float kSpacing = 4;
 // The effects clock runs at 20 simulation ticks per second. A worm
 // advances roughly twelve world pixels in that time on open sand.
-constexpr float kSettle = 5.85f;
+constexpr float kSettle = 7.65f;
 float sq(float x) { return x * x; }
 float lobe(float r2) { return sq(std::max(0.0f, 1 - r2)); }
+// A cubic B-spline along the animal. The weights on a straight run add
+// up to one, so even at close zoom the sampling interval leaves no ripples.
+float weight(float along) {
+    const float d = std::abs(along) / kSpacing;
+    if (d >= 2) return 0;
+    if (d < 1) return 2.f / 3 - d * d * (1 - 0.5f * d);
+    return (2 - d) * sq(2 - d) / 6;
+}
 float smooth(float x) {
     x = std::clamp(x, 0.f, 1.f);
     return x * x * (3 - 2 * x);
@@ -46,10 +54,15 @@ void Track::advance(float px, float py, float angle, float dt) {
     const float dx = px - x, dy = py - y, d = std::hypot(dx, dy);
     if (!valid || d > 20) {
         count = 0;
-        distance = phase = 0;
+        passed = 0;
+        distance = phase = still = 0;
         valid = true;
     } else {
-        for (int i = 0; i < count; ++i) banks[i].age += dt;
+        // A stopped worm slips under the sand faster than a moving one.
+        // Leave the short holds between simulation ticks alone.
+        still = d > 0.001f ? 0.f : still + dt;
+        const float age = dt + 0.5f * std::clamp(still - 0.32f, 0.f, dt);
+        for (int i = 0; i < count; ++i) banks[i].age += age;
         while (count && banks[count - 1].age >= kSettle) --count;
         if (d > 0) {
             // Count crossings and retain the remainder from the same
@@ -61,6 +74,7 @@ void Track::advance(float px, float py, float angle, float dt) {
                 const float yaw = heading + std::remainder(angle - heading, 6.2831853f) * f;
                 if (count < int(banks.size())) ++count;
                 std::move_backward(banks.begin(), banks.begin() + count - 1, banks.begin() + count);
+                passed = (passed + 1) % 40;
                 phase = std::fmod(phase + 0.63f, 6.2831853f);
                 banks[0] = {x + f * dx, y + f * dy, -std::sin(yaw), std::cos(yaw), dt * (1 - f), phase};
             }
@@ -72,7 +86,23 @@ void Track::advance(float px, float py, float angle, float dt) {
     heading = angle;
 }
 
-void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, float time, std::uint32_t seed, int spacing) {
+// Walk the measured course, starting with the most recent partial step.
+// Use the tangent of the course for the hide, even when a worm turns in place.
+Track::Crossing Track::behind(float offset) const {
+    Crossing tip{x, y, -std::sin(heading), std::cos(heading), 0, phase};
+    if (!count) return tip;
+    const float i = (offset - distance) / kSpacing;
+    const int a = std::clamp(int(std::floor(i)), -1, count - 1);
+    const auto& from = a < 0 ? tip : banks[a];
+    if (a + 1 == count) return from;
+    const auto& to = banks[a + 1];
+    const float f = a < 0 ? std::clamp(offset / std::max(distance, 0.001f), 0.f, 1.f) : i - a;
+    return {std::lerp(from.x, to.x, f), std::lerp(from.y, to.y, f), std::lerp(from.nx, to.nx, f),
+            std::lerp(from.ny, to.ny, f), std::lerp(from.age, to.age, f), from.phase};
+}
+
+void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, std::uint32_t seed, int spacing) {
+    back.clear();
     headX = t.x;
     headY = t.y;
     settling = 0;
@@ -100,48 +130,46 @@ void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, 
             for (int i = std::max(1, ax - n); i <= std::min(width - 2, ax + n + 1); ++i)
                 stamp(heights[std::size_t(j * width + i)], x0 + i * step - cx, y0 + j * step - cy);
     };
-    // Two slip faces break off the bow. Their toes spread as the ridges
-    // subside. A string of overlapping compact kernels follows the true path.
+    // The bow leads a single long ridge. A point on the moving body passes
+    // through the sand under the track, so the swells propagate by distance
+    // rather than oscillating in place when the animal stops or slows down.
+    const float travelled = t.passed * kSpacing + t.distance;
+    const float pass = (travelled + float(seed % 19) - 80) * (6.2831853f / 160);
     for (int i = 0; i < t.count; ++i) {
         const auto& b = t.banks[i];
-        const float k = b.age / kSettle;
-        const float wake = smooth((i * kSpacing + t.distance) / 15) * (1 - smooth((k - 0.22f) / 0.78f)) *
-                           (1 - smooth((i - 16.f) / 7));
+        const float k = b.age / kSettle, d = i * kSpacing + t.distance;
+        const float remain = 1 - smooth((k - 0.36f) / 0.64f);
+        const float tail = remain * (1 - smooth((d - 47) / 43));
+        const float roll = std::cos(0.165f * (d - 25) - pass);
+        const float swell = (10.4f + 1.35f * roll) * tail * smooth((d - 2) / 13);
+        const float width = 18.8f + 1.4f * roll - 5.6f * k;
+        patch(b.x, b.y, 24, [&](float& h, float x, float y) {
+            const float across = x * b.nx + y * b.ny;
+            const float along = x * b.ny - y * b.nx;
+            h += swell * weight(along) * lobe(sq(across / width));
+        });
+        // Sand sloughs off to both sides, leaving two much lower banks.
+        const float wake = smooth(d / 14) * (1 - smooth((k - 0.18f) / 0.82f)) * (1 - smooth((d - 66) / 24));
         for (int s : {-1, 1}) {
-            const float beat = std::sin(b.phase + 1.27f * s + 0.06f * (seed & 63));
-            const float off = (9 + 12.5f * std::sqrt(k) + 2.4f * beat) * s;
-            const float depth = (2.33f + 0.88f * beat + 0.32f * std::sin(b.phase * 3 - k * 14)) * wake;
-            const float inv = 1 / (7.7f + 5.9f * k);
+            const float ripple = std::sin(b.phase + 1.27f * s + 0.06f * (seed & 63));
+            const float off = (14 + 5 * k + 1.16f * ripple) * s;
+            const float depth = (0.82f + 0.31f * ripple) * wake;
             patch(b.x + b.nx * off, b.y + b.ny * off, 15, [&](float& h, float x, float y) {
-                const float across = (x * b.nx + y * b.ny) * inv;
                 const float along = x * b.ny - y * b.nx;
-                h += depth * lobe(sq(along / 11) + sq(across));
-                h += depth * 0.30f * lobe(sq(along / 8) + sq(2 * across - 1.45f * s));
+                const float across = (x * b.nx + y * b.ny) / (7.5f + 3.3f * k);
+                h += depth * lobe(sq(along / 10) + sq(across));
             });
         }
     }
-    // A broad rising back breaks into a steeper scalloped lip. Smaller
-    // collapses travel along the shoulders with a different period.
-    const float phase = time * 1.96f + float(seed & 63);
     const float c = std::cos(t.heading), s = std::sin(t.heading);
-    const float push = 3.1f + 1.7f * std::sin(phase);
-    const float amplitude = 7.6f + 1.35f * std::sin(phase - 1.12f);
-    patch(t.x, t.y, 38, [&](float& h, float x, float y) {
+    patch(t.x, t.y, 32, [&](float& h, float x, float y) {
         const float u = c * x + s * y, v = c * y - s * x;
-        const float fold = std::sin(0.21f * v + phase);
-        const float crest = u + 0.016f * v * v - push + 2.7f * fold + 0.81f * std::sin(0.53f * v - phase);
-        const float sleeve = v - 2.4f * std::sin(0.15f * u - 0.61f * phase);
-        const float mound = lobe(sq(crest / (crest > 0 ? 21 : 30)) + sq(sleeve / 28));
-        const float lip = lobe(sq((crest - 4.5f) / 8) + sq(v / 29));
-        const float curl = lobe(sq((std::abs(v) - 13 + 0.24f * u) / 9) + sq((u + 4) / 22));
-        const float shoulder = 2.1f * std::sin(0.23f * u + 0.12f * v - phase * 1.4f);
-        const float ruffle = std::sin(0.37f * v + 0.27f * u + phase) +
-                             0.37f * std::sin(0.89f * v - 0.53f * u - phase);
-        // Low secondary ripples run out ahead and fall back under the bow wave.
-        const float front = lobe(sq((crest - 16 + shoulder) / 7.2f) + sq(v / 28));
-        const float roll = lobe(sq((crest + 11 + shoulder) / 7.8f) + sq(sleeve / 22));
-        h += (amplitude + 1.09f * ruffle) * mound + (3.85f + 1.01f * ruffle) * lip +
-             (4.38f + shoulder) * curl + (2.67f + fold) * front + (3.24f - 1.2f * fold) * roll;
+        const float crest = u + 0.017f * v * v - 3 + 0.52f * std::sin(0.27f * v + pass);
+        const float mound = lobe(sq(crest / 20) + sq(v / 23));
+        const float lip = lobe(sq((crest - 5) / 6) + sq(v / 22));
+        const float front = lobe(sq((crest - 13) / 6.2f) + sq(v / 23));
+        const float sides = lobe(sq((std::abs(v) - 13 + 0.24f * u) / 10) + sq((u + 2) / 19));
+        h += 10.4f * mound + 2.26f * lip + 1.94f * sides + 1.20f * front;
     });
 
     const auto sand = [&](int x, int y) { return loose(w, shroud, x, y); };
@@ -165,7 +193,10 @@ void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, 
             // to that corner for a smooth transition across both tile edges.
             if (dx * dx + dy * dy < edge * edge && !sand(nx, ny))
                 edge = std::sqrt(float(dx * dx + dy * dy));
-            h = std::min(16.0f, h) * smooth(edge / 12) * lift;
+            // Several banks can meet at a hairpin turn. Let the slope
+            // approach its height limit gradually to avoid a flat plateau.
+            if (h > 10) h = 10 + 3.8f * (1 - std::exp((10 - h) / 3.8f));
+            h *= smooth(edge / 12) * lift;
         }
     }
     // Keep feet and wheels clear of the sand. A hollow must not disclose
@@ -187,6 +218,79 @@ void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, 
         }
     }
     limitSlopes(*this);
+    expose(t, lift, pass);
+}
+
+// Only the crown of the back parts the sand. The rows are anchored to the
+// animal, with a raised scale rim, a recessed flexible fold and a worn centre.
+// Sand slides up the sides and buries them again as the animal dives.
+void Sand::expose(const Track& t, float lift, float phase) {
+    const float travel = t.distance + (t.count - 1) * kSpacing;
+    const float surface = std::cos(phase);
+    if (travel < 21 || lift < 0.6f) return;
+    const float crest = 31 + 8 * std::sin(phase);
+    const float rise = 8.95f * surface - 5.f;
+    if (rise < -0.5f) return;
+    const int half = step == 1 ? 18 : step == 2 ? 11 : 7;
+    across = 2 * half + 1;
+    constexpr float stops[] = {0, 0.06f, 0.13f, 0.21f, 0.32f, 0.43f, 0.55f, 0.71f, 0.82f, 0.93f};
+    constexpr float relief[] = {0.49f, -0.12f, -1.56f, -0.67f, -0.03f, -0.21f, -0.09f, 0.f, -0.18f, 0.47f};
+    constexpr float tones[] = {1.19f, 0.66f, 0.21f, 0.61f, 0.86f, 0.63f, 0.80f, 0.94f, 0.70f, 1.12f};
+    constexpr float edges[] = {2, 10.2f, 19.8f, 28.1f, 35, 44.2f, 52.3f, 62, 71};
+    bool visible = false;
+    for (int ring = 0; ring < 8; ++ring) {
+        for (int k = 0; k < 10; ++k) {
+            if (step > 1 && (k == 1 || k == 5 || k == 7)) continue;
+            const float d = std::lerp(edges[ring], edges[ring + 1], stops[k]);
+            const auto a = t.behind(d - 8), b = t.behind(d + 8), m = t.behind(d);
+            const float len = std::hypot(a.x - b.x, a.y - b.y);
+            // Sink before the inside of a tight turn can fold back on itself.
+            const float dx = len > 0.01f ? (a.x - b.x) / len : m.ny;
+            const float dy = len > 0.01f ? (a.y - b.y) / len : -m.nx;
+            const float bend = 1 - smooth((len - 11.6f) / 4.4f);
+            const float arc = rise - 4.65f * sq((d - crest) / 28) - 6 * (1 - smooth((len - 8.5f) / 4.1f));
+            const float cx = (a.x + m.x + b.x) / 3, cy = (a.y + m.y + b.y) / 3;
+            const float bow = 0.36f * std::sin(0.39f * d);
+            for (int j = -half; j <= half; ++j) {
+                const float f = float(j) / half, side = (12 - 5 * bend) * f;
+                const float flute = std::sin(0.82f * side + 0.09f * d) + 0.4f * std::sin(1.7f * side - 0.32f * d);
+                const float offset = 3.3f * f * f + 0.34f * flute + bow;
+                const float x = cx - dx * offset - dy * side, y = cy - dy * offset + dx * side;
+                const float h = height(x, y);
+                const float shelter = smooth((h - 1.55f) / 3.75f);
+                const float grit = 0.28f * std::sin(0.94f * x - y * 1.45f) + 0.19f * std::sin(1.71f * x + 0.3f * y);
+                const float cover = 9 * (1 - shelter) + grit * (0.5f + std::abs(f));
+                const float depth = std::max(-2.f, arc - 6.8f * f * f + relief[k] + 0.27f * flute - cover);
+                visible |= depth > 0;
+                const float tone = tones[k] * (1 - 0.15f * f * f + 0.10f * flute + 0.065f * std::sin(ring * 4.f));
+                back.push_back({x, y, h + depth, 0, 0, 1, side / 56, d / 64, tone, depth});
+            }
+            if (d >= travel + 2) break;
+        }
+        if (edges[ring + 1] > travel + 2) break;
+    }
+    if (!visible) {
+        back.clear();
+        return;
+    }
+    const int n = int(back.size());
+    for (int i = 0; i < n; ++i) {
+        auto& v = back[i];
+        const auto& a = i >= across ? back[i - across] : v;
+        const auto& b = i + across < n ? back[i + across] : v;
+        const auto& c = i % across ? back[i - 1] : v;
+        const auto& d = (i + 1) % across ? back[i + 1] : v;
+        // The game plane is x,y and height is z. The 3D view swaps y and z.
+        const float x = (d.y - c.y) * (b.z - a.z) - (d.z - c.z) * (b.y - a.y);
+        const float y = (d.z - c.z) * (b.x - a.x) - (d.x - c.x) * (b.z - a.z);
+        const float z = (d.x - c.x) * (b.y - a.y) - (d.y - c.y) * (b.x - a.x);
+        const float len = std::sqrt(x * x + y * y + z * z);
+        if (len > 0.001f && z > 0) {
+            v.nx = x / len;
+            v.ny = y / len;
+            v.nz = z / len;
+        }
+    }
 }
 
 // The last visible surface stays where it was deposited. Do not rebuild it
@@ -195,6 +299,7 @@ void Sand::settle(const game::World& w, bool shroud, float dt) {
     if (heights.empty()) return;
     const float before = settling;
     settling += dt;
+    if (settling >= 0.4f) back.clear();
     if (settling >= 2.25f) {
         heights.clear();
         return;
@@ -213,6 +318,11 @@ void Sand::settle(const game::World& w, bool shroud, float dt) {
         }
     }
     limitSlopes(*this);
+    for (auto& v : back) {
+        const float h = height(v.x, v.y);
+        v.depth = h > 1.55f ? v.depth - 15 * dt : -2.f;
+        v.z = h + v.depth;
+    }
 }
 
 float Sand::height(float x, float y) const {

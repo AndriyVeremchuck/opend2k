@@ -4,6 +4,9 @@ Use the same Blender invocation as reimagined_barracks_atreides_v3.py, with a
 separate --out directory. Pass --damaged for the matching damaged pair.
 Coordinates are in building pixels, +Y north, +Z up. The hall keeps all
 three entrances, the spawn lane, flag hinges and the effect node contract.
+
+--bird a (default for 0.0.8) gives the eagle a smaller head and shorter legs.
+Use --bird round7 to rebuild the 0.0.7 model. See "Barracks round 8" in docs/3d-models.md.
 """
 
 import itertools
@@ -25,6 +28,17 @@ kit_lod = RK.export_lod
 import reimagined_barracks_atreides_v3 as A
 
 BC, K, HK, EG = A.BC, A.K, A.HK, A.EG
+# head: the head's size about the neck. eye: the socket's (the cut stone keeps its size: smaller facets bake black).
+# leg: the length of the leg from the hip to the ankle (the foot keeps its size).
+BIRDS = {"round7": dict(head=1.0, eye=1.0, leg=1.0), "a": dict(head=0.86, eye=0.94, leg=0.78)}
+BIRD_NAME = "a"
+if "--bird" in sys.argv:
+    _i = sys.argv.index("--bird")
+    BIRD_NAME = sys.argv[_i + 1]
+    del sys.argv[_i : _i + 2]
+    if BIRD_NAME not in BIRDS:
+        raise SystemExit("--bird: one of " + ", ".join(BIRDS))
+BIRD = BIRDS[BIRD_NAME]
 C, UP = A.C, Vector((0, 0, 1))
 DAMAGED = A.DAMAGED
 
@@ -175,7 +189,7 @@ class Mantle:
     def head(self, s, f, z):
         origin = self(0.0, 3.0, 34.0)
         p = self(1.163 * s, 4.08 + (f - 3) * 1.26, 34.48 + 1.23 * (z - 34) + 0.18 * (f - 3))
-        return origin + self.turn @ (p - origin)
+        return origin + self.turn @ (p - origin) * BIRD["head"]
 
 
 def talons(main, bird):
@@ -191,13 +205,19 @@ def talons(main, bird):
 
     for side in (-1, 1):
 
-        def at(s, f, z, side=side):
+        def reach(s, f, z, side=side):
             # The shanks splay from the breast. Keep the two toes of the
             # far foot visible past the head in the south view.
             u = min(1.0, max(0.0, (f - 3.0) / 10.1))
             length = u * u * (3 - 2 * u)
             drift = max(0, f - 5) * 0.09 if side == 1 else 0
             return bird((s + drift + 1.94 * length) * side, f + length, z - (3.15 + 0.57 * side) * length)
+
+        # A shorter leg: the ankle comes back towards the hip, the foot moves with it and keeps its size.
+        pull = (reach(5.96, 13.07, 25.9) - reach(3.4, 2.2, 30.7)) * (1.0 - BIRD["leg"])
+
+        def at(s, f, z, reach=reach, pull=pull):
+            return reach(s, f, z) - pull * min(1.0, max(0.0, (f - 2.2) / 10.8))
 
         thigh = [at(*p) for p in ((3.4, 2.2, 30.7), (4.4, 5.7, 28.8), (5.4, 9.2, 26.8), (5.8, 11.9, 25.9))]
         HK.limb(b, "ae_shade", thigh, (2.9, 3.1, 2.42, 1.71), 12)
@@ -282,9 +302,9 @@ def crown(main, bird):
             start = 10.97 - 1.44 * row - 0.164 * abs(j)
 
             def feather(t, x, h, phi=phi, start=start):
-                return surface(start - 1.91 * t, phi + x / 3.15, h + 0.021 - 0.218 * max(0, 1.0 - 1.91 * t) ** 2)
+                return surface(start - 1.91 * t, phi + x / (3.15 * BIRD["head"]), h + 0.021 - 0.218 * max(0, 1.0 - 1.91 * t) ** 2)
 
-            EG.scallop(b, EG.WHITE[(j + row) % 2], feather, 1.05, lift=0.105, ridge=0.044, roll=0.032)
+            EG.scallop(b, EG.WHITE[(j + row) % 2], feather, 1.05 * BIRD["head"], lift=0.105, ridge=0.044, roll=0.032)
     b.objects(main, ref=lambda p: p - bird.head(0, 6.8, 35.6))
 
 
@@ -367,7 +387,7 @@ def visage(main, moving, bird):
                     phi = j * math.tau / 16
                     x, y = math.cos(phi), math.sin(phi)
                     edge = 1 - abs(x) * 0.41
-                    ring.append(centre + t * (x * r * width) + v * (y * r * height * edge) + normal * (h - 0.1 * x * x))
+                    ring.append(centre + (t * (x * r * width) + v * (y * r * height * edge) + normal * (h - 0.1 * x * x)) * BIRD["eye"])
                 contours.append(ring)
             b.loft(mat, contours)
 
@@ -392,7 +412,7 @@ def visage(main, moving, bird):
                 tip - start,
                 normal,
                 (tip - start).length,
-                1.74 + 0.061 * j,
+                (1.74 + 0.061 * j) * BIRD["head"],
                 roll=12 * sign,
                 tip=0.18,
                 ridge=0.114,
@@ -401,6 +421,9 @@ def visage(main, moving, bird):
                 kind=4,
                 ts=HK.TS_COVERT,
             )
+    if BIRD["head"] < 1.0:
+        # The breast ends round under the smaller head (the larger one hid its flat end).
+        EG.ellipse_loft(b, "ae_white", bird, ((7.4, 33.08, 2.45, 3.24), (8.2, 33.3, 2.24, 2.92), (8.85, 33.5, 1.66, 2.2), (9.25, 33.65, 0.75, 1.0)), 24)
     b.objects(main)
     crown(main, bird)
     bill(main, bird)
@@ -675,10 +698,12 @@ def entrances(main, moving, anchors):
             main.append(gate.box("edge", u - 0.073, u + 0.073, v + 0.42, v + 0.48, gate.floor + 5.01, gate.zs - 1.53, "ab_gilt_a"))
     for s in (-1, 1):
         x = C[0] + s * (A.GATE[0].ri - 0.37)
+        # (0.0.7 shows these small marks black: too narrow for the bake. Here a dark material of their own, with room in the atlas.)
+        mark = "ab_gilt_b" if BIRD_NAME == "round7" else "ab_guide"
         main.append(K.box("strip", x - 0.24, x + 0.24, A.DOOR["path_to"] + 0.3, -11.9, 0.25, 0.293, "ab_base_dk"))
         for i in range(5):
             y = -25.86 + i * 3.1
-            main.append(K.box("step_mark", x - 0.15, x + 0.15, y, y + 1.22, 0.29, 0.33, "ab_gilt_b"))
+            main.append(K.box("step_mark", x - 0.15, x + 0.15, y, y + 1.22, 0.29, 0.33, mark))
     # The window at the very back of the tunnel is seen between the ribs.
     # All solid members sit behind the soldier clearance plane at y = 9.1.
     for i in range(5):
@@ -696,6 +721,8 @@ def plumage(T, name, kind, ctx, cur, rough, metal, W):
     if name == detail.PAVING:
         return detail.in_shadow(T, ctx, cur, A.DOOR["front"]), rough, metal
     cur, rough, metal = A.surface_extra(T, name, kind, ctx, cur, rough, metal, W)
+    if name == "ab_guide":  # (over the sand, which lies on everything this low)
+        return T.rgb((0.045, 0.040, 0.036)), rough, metal
     if name in ("ae_white", "ae_white_b"):
         light = T.remap(ctx["nrm"].outputs["Z"], -0.18, 0.75, 0.0, 0.13 if DAMAGED else 0.20)
         cur = T.mix(light, cur, T.rgb((0.71, 0.816, 1.0)), "SCREEN")
@@ -872,9 +899,10 @@ if __name__ == "__main__":
         col={
             "ae_brown": (0.302, 0.146, 0.064), "ae_brown_mid": (0.51, 0.251, 0.105), "ae_brown_lt": (0.712, 0.436, 0.182),
             "ae_beak": (0.68, 0.387, 0.16), "ab_foot": (0.62, 0.348, 0.143),
-            "ab_foot_dk": (0.41, 0.211, 0.084), "ab_talon": (0.745, 0.437, 0.175),
+            "ab_foot_dk": (0.41, 0.211, 0.084), "ab_talon": (0.745, 0.437, 0.175), "ab_guide": (0.045, 0.04, 0.036),
         },
-        spec={"ae_beak": (0.70, 0.39, "steel"), "ab_talon": (0.76, 0.33, "steel")},
+        spec={"ae_beak": (0.70, 0.39, "steel"), "ab_talon": (0.76, 0.33, "steel"), "ab_guide": (0.0, 0.7, "dark")},
+        uv_scale={"ab_guide": 2.4},
         kind={"ae_beak": "bronze", "ab_talon": "bronze"},
         SURFACE_EXTRA=plumage,
         NODES=dict(A.NODES, fan_0="the horizontal condenser rotor west of the gates"),

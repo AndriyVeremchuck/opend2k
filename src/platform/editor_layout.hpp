@@ -69,8 +69,12 @@ inline editor::EditorAction::Kind command(editor::ItemId id) {
         return A::Test;
     case Core::kBtnClose:
         return A::Close;
+    case Core::kBtnResize:
+        return A::Resize;
     case Core::kBtnGenerate:
         return A::Generate;
+    case Core::kBtnShare:
+        return A::Share;
     case Core::kBtnAiAssistant:  // (docs/editor-mcp.md: the platform's dialog)
         return A::AiAssistant;
     default:

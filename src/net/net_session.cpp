@@ -23,11 +23,15 @@ using game::SaveWriter;
 using game::StampedOrder;
 
 namespace {
-constexpr std::size_t kBudget = 1200;       // bytes of batches per datagram (one larger batch may go alone)
+constexpr std::size_t kBudget = 1200;       // bytes per datagram; more than about 1400 does not cross many routes
+// Bytes of packed orders one batch may hold: with the packet's header it stays inside kBudget (issue #134). A group
+// order takes about 3 bytes per unit, so 250 units still leave in one tick.
+constexpr std::size_t kBatchBytes = 850;
+// Datagrams of consecutive batches sent together when a lot is waiting; repeated only after a round trip.
+constexpr int kBurst = 6;
 constexpr std::size_t kMaxBatchesPerPlayer = 64;
-// One batch must fit in a single datagram. "Repair all" with the Unlimited
-// cap can produce 10,000 individual orders. Keep the overflow (and its
-// sequence numbers) for the next local ticks, just as when the delay shrinks.
+// "Repair all" with the Unlimited cap can produce 10,000 individual orders. The overflow (and its
+// sequence numbers) waits for the next local ticks, just as when the delay shrinks.
 constexpr std::size_t kOrdersPerBatch = 1024;  // a complete original side, with room for packet headers
 constexpr std::uint64_t kResendMs = 40;     // resend / keep-alive without new data
 constexpr std::uint64_t kLeaveLingerMs = 2000;
@@ -45,7 +49,7 @@ NetSession::NetSession(Transport& t, NetConfig cfg, std::uint64_t nowMs)
     : t_(t), cfg_(std::move(cfg)), stamper_(cfg_.start.inputDelay, cfg_.localPlayer) {
     const auto n = static_cast<std::size_t>(players());
     const std::uint32_t base = cfg_.start.startTick;  // a resumed save starts there
-    delay_ = std::clamp<std::uint32_t>(cfg_.start.inputDelay, 1, 60);
+    delay_ = std::clamp<std::uint32_t>(cfg_.start.inputDelay, cfg_.sameProcess ? 0 : 1, 60);
     stamper_.setInputDelay(delay_);
     lastClosed_ = base + delay_;
     executedTick_ = base;
@@ -139,8 +143,8 @@ void NetSession::poll(std::uint64_t now) {
         pausedAtMs_ = now;
         pauseClock_ = false;
     }
-    // Silent peers.
-    if (state_ == State::Ended) return;
+    // Silent peers (never in one process: a window drag or a slow load stops both).
+    if (state_ == State::Ended || cfg_.sameProcess) return;
     bool anyAlive = false;
     std::vector<int> silent;
     for (LinkState& l : links_) {
@@ -212,15 +216,10 @@ void NetSession::handleTick(LinkState& l, std::span<const std::uint8_t> d, std::
         g.tick = r.u32();
         const int count = r.u16();
         if (g.player >= n) throw SaveError("net: bad batch player");
-        for (int k = 0; k < count; ++k) {
-            StampedOrder o;
+        g.batch.orders = decodeBatchOrders(r, static_cast<std::size_t>(count));
+        for (StampedOrder& o : g.batch.orders) {
             o.tick = g.tick;
             o.player = static_cast<std::uint8_t>(g.player);
-            o.seq = r.u32();
-            o.side = r.u8();
-            o.order = game::readOrder(r);
-            if (o.side >= game::kMaxSides || o.order.side != o.side) throw SaveError("net: bad order side");
-            g.batch.orders.push_back(std::move(o));
         }
         const int nctl = r.u8();
         for (int k = 0; k < nctl; ++k) {
@@ -447,7 +446,7 @@ void NetSession::applyPause(int p) {
     checkResume();  // (someone may have asked already)
 }
 
-void NetSession::step(game::World& w) {
+void NetSession::closeTick(game::World& w) {
     collect(w);
     // Close this player's batches up to gameTicks()+1+delay: the orders and records in the last one, empty
     // ones before it when the delay grew. When it shrank, nothing closes until the tick catches up (the
@@ -457,10 +456,12 @@ void NetSession::step(game::World& w) {
     if (target > lastClosed_) {
         for (std::uint32_t t = lastClosed_ + 1; t < target; ++t) batches_[me][t] = Batch{};
         Batch batch;
-        if (pending_.size() <= kOrdersPerBatch) {
+        std::size_t fits = std::min(pending_.size(), kOrdersPerBatch);
+        if (!cfg_.sameProcess) fits = batchOrdersThatFit(std::span(pending_).first(fits), kBatchBytes);
+        if (fits == pending_.size()) {
             batch.orders.swap(pending_);
         } else {
-            auto cut = pending_.begin() + kOrdersPerBatch;
+            auto cut = pending_.begin() + static_cast<std::ptrdiff_t>(fits);
             batch.orders.assign(std::make_move_iterator(pending_.begin()), std::make_move_iterator(cut));
             pending_.erase(pending_.begin(), cut);
         }
@@ -472,7 +473,10 @@ void NetSession::step(game::World& w) {
         have_[me] = target;
         newData_ = true;
     }
+}
 
+void NetSession::step(game::World& w) {
+    closeTick(w);
     const std::uint32_t T = w.gameTicks() + 1;
     game::OrderStream s;
     std::vector<std::pair<int, NetControl>> controls;  // (player order: the same on every peer)
@@ -624,7 +628,8 @@ bool NetSession::peersHave(std::uint32_t tick) const {
 
 // --- sending -------------------------------------------------------------------------------
 
-std::vector<std::uint8_t> NetSession::buildPacket(const LinkState& l, std::uint64_t now, bool periodic) const {
+std::vector<std::uint8_t> NetSession::buildPacket(const LinkState& l, std::uint64_t now, bool periodic,
+                                                  std::vector<std::uint32_t>& from, bool& more) const {
     const int n = players();
     SaveWriter w;
     w.u32(kNetMagic);
@@ -675,17 +680,13 @@ std::vector<std::uint8_t> NetSession::buildPacket(const LinkState& l, std::uint6
         if (p != cfg_.localPlayer && !periodic && leftAt_[sp] == kNever &&
             l.ack[sp] >= executedTick_ && have_[sp] <= l.ack[sp] + grace) continue;
         std::size_t sent = 0;
-        for (auto it = batches_[sp].upper_bound(l.ack[sp]); it != batches_[sp].end() && it->first <= have_[sp]; ++it) {
+        for (auto it = batches_[sp].upper_bound(from[sp]); it != batches_[sp].end() && it->first <= have_[sp]; ++it) {
             if (sent >= kMaxBatchesPerPlayer || it->second.orders.size() > 0xFFFF) break;
             const std::size_t before = w.data().size();
             w.u8(static_cast<std::uint8_t>(p));
             w.u32(it->first);
             w.u16(static_cast<std::uint16_t>(it->second.orders.size()));
-            for (const StampedOrder& o : it->second.orders) {
-                w.u32(o.seq);
-                w.u8(o.side);
-                game::writeOrder(w, o.order);
-            }
+            encodeBatchOrders(w, it->second.orders);
             w.u8(static_cast<std::uint8_t>(std::min<std::size_t>(it->second.controls.size(), 255)));
             for (std::size_t c = 0; c < it->second.controls.size() && c < 255; ++c) {
                 w.u8(it->second.controls[c].kind);
@@ -698,12 +699,14 @@ std::vector<std::uint8_t> NetSession::buildPacket(const LinkState& l, std::uint6
             }
             ++nb;
             ++sent;
+            from[sp] = it->first;
             if (w.data().size() > kBudget) {
                 full = true;
                 break;
             }
         }
     }
+    more = full && nb > 0;
     w.data()[countAt] = static_cast<std::uint8_t>(nb & 0xFF);
     w.data()[countAt + 1] = static_cast<std::uint8_t>(nb >> 8);
     // Chat lines it lacks (a few per datagram).
@@ -747,7 +750,7 @@ void NetSession::flush(std::uint64_t now) {
     evaluateDelay(now);
     // "Waiting for ..." bookkeeping (the next tick lacks someone's batch).
     bool blocked = false;
-    if (state_ == State::Running && !paused_)
+    if (state_ == State::Running && !paused_ && !cfg_.sameProcess)
         for (int p = 0; p < cfg_.start.humanCount() && p < players(); ++p) {
             const auto sp = static_cast<std::size_t>(p);
             if (p != cfg_.localPlayer && humanActive(p) && leftAt_[sp] > executedTick_ && have_[sp] < executedTick_ + 1) blocked = true;
@@ -763,8 +766,15 @@ void NetSession::flush(std::uint64_t now) {
             continue;
         }
         l.dirty = false;
-        const auto pkt = buildPacket(l, now, periodic);
-        t_.send(l.link.peer, pkt);
+        std::vector<std::uint32_t> from = l.ack;
+        bool more = false;
+        t_.send(l.link.peer, buildPacket(l, now, periodic, from, more));
+        // More waits than one datagram holds: the following batches go too, but not again before the neighbour could
+        // answer (the relay limits each link).
+        if (more && now - l.lastBurst >= std::max<std::uint64_t>(kResendMs, static_cast<std::uint64_t>(std::max(0.0, l.srtt)))) {
+            l.lastBurst = now;
+            for (int i = 1; i < kBurst && more; ++i) t_.send(l.link.peer, buildPacket(l, now, periodic, from, more));
+        }
         l.lastSent = now;
     }
     newData_ = false;
@@ -878,7 +888,7 @@ void NetSession::leave(std::uint64_t now) {
 }
 
 bool NetSession::leaveDone(std::uint64_t now) const {
-    if (state_ != State::Leaving) return true;
+    if (state_ != State::Leaving || cfg_.sameProcess) return true;
     if (now - leaveAt_ > kLeaveLingerMs) return true;
     const auto me = static_cast<std::size_t>(cfg_.localPlayer);
     for (const LinkState& l : links_) {

@@ -1,4 +1,5 @@
 #include "platform/original_menus.hpp"
+#include "formats/mod_layer.hpp"
 
 #include "formats/io.hpp"
 #include "formats/language.hpp"
@@ -6,6 +7,7 @@
 #include "platform/app_update.hpp"
 #include "platform/community_menu.hpp"
 #include "platform/map_labels.hpp"
+#include "platform/menu_starts.hpp"
 #include "platform/window_mode.hpp"
 #include "platform/language.hpp"
 #include "platform/settings.hpp"
@@ -68,10 +70,12 @@ void OriginalMenus::setData(const std::string& dataDir, const Catalog* catalog) 
     credits_.clear();
     if (dataDir.empty()) return;
     // The shared Options screen can preview the locally installed tracks.
-    if (const std::string dir = formats::findFileNoCase(dataDir, "MUSIC"); !dir.empty()) {
+    if (const std::string dir = formats::findGameFile(dataDir, "MUSIC"); !dir.empty()) {
         std::error_code ec;
-        formats::forEachDirEntry(dir, [&](const std::filesystem::directory_entry& e) {
-            if (lower(e.path().extension().string()) == ".aud") tracks_.push_back(lower(e.path().stem().string()));
+        formats::forEachGameEntry(dir, [&](const std::filesystem::directory_entry& e) {
+            const auto ext = lower(e.path().extension().string());
+            if (ext == ".aud" || ((ext == ".wav" || ext == ".ogg") && formats::userMods()->fromMod(e.path().string())))
+                tracks_.push_back(lower(e.path().stem().string()));
         });
         std::sort(tracks_.begin(), tracks_.end());
     }
@@ -567,7 +571,7 @@ void OriginalMenus::openScore(const game::ScoreInput& in) {
         SkirmishScoreRow r;
         r.name = i == in.mySide ? settings_.playerName : res_.text("UI_Computer");
         if (r.name.empty()) r.name = i == in.mySide ? "Player" : "Computer";
-        r.house = sd.house == 3 ? 1 : std::clamp(sd.house, 0, 2);  // (the Emperor: the Harkonnen-style tree, its icon)
+        r.house = sd.house == game::kSkirmishEmperor ? sd.house : std::clamp(sd.house, 0, 2);
         r.colour = std::clamp(sd.colour, 0, 7);
         r.unitsLost = sd.unitsLost;
         r.buildingsLost = sd.buildingsLost;
@@ -610,8 +614,11 @@ void OriginalMenus::drawScore(const UiStage& st) {
     centred(res_.text("Harvested"), 492, 77, 58, 24, white);
     int y = 101;
     for (const auto& r : score_) {
-        if (const render::Texture* t = res_.image(kScoreIcon[r.house]))
-            ui_.image(t->get(), st.r(87, float(y + 1), 24, 24));
+        const auto mark = st.r(87, float(y + 1), 24, 24);
+        if (r.house == game::kSkirmishEmperor)
+            setup_ui::badge(ui_, mark, r.house);
+        else if (const render::Texture* t = res_.image(kScoreIcon[r.house]))
+            ui_.image(t->get(), mark);
         const render::Colour nc = res_.colour("NetColour" + std::to_string(r.colour));
         UilView::text(ui_, st, ui_.ellipsize(r.name, 124, 1), 113, float(y) + std::round((24 - ui_.textHeight(1)) / 2), nc);
         centred(std::to_string(r.unitsKilled), 235, y, 69, 24, grey);
@@ -732,6 +739,8 @@ bool OriginalMenus::openByName(const std::string& name) {
         in.sides[0] = {true, 0, 14, 3, 6200, 41, 11, 0};
         in.sides[1] = {true, 1, 37, 8, 2600, 9, 2, 1};
         in.sides[2] = {true, 2, 22, 5, 3100, 23, 3, 2};
+        if (settings_.skirmishHouse == game::kSkirmishEmperor)
+            in.sides[3] = {true, game::kSkirmishEmperor, 21, 6, 4800, 14, 2, 3};
         openScore(in);
     } else {
         return false;

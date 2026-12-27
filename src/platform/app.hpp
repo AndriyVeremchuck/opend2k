@@ -5,6 +5,7 @@
 
 #include "formats/font.hpp"
 #include "game/replay.hpp"
+#include "platform/frame_report.hpp"
 #include "platform/frame_pacing.hpp"
 #include "platform/game_data.hpp"
 #include "platform/music.hpp"
@@ -33,9 +34,12 @@ class Ui;
 class Menu;
 class Movies;
 class Session;
+class SplitScreen;
+struct SessionConfig;
 class NetConnect;
 class TouchControls;
 class Gamepad;
+class PadScript;
 class GraphicsPreviews;
 class StereoOutput;
 class EditorScreen;
@@ -55,10 +59,15 @@ private:
     int runInstallFrom();
     bool initVideo();
     void shutdownVideo();
+    void selectMods(const std::string& dir);
+    std::string toolDataDir();
     bool loadData(const std::string& dir);
+    bool loadMenuData(const std::string& dir);
+    std::uint64_t loadedModRevision_ = 0;
     bool startGame(const GameStart& start);
     bool loadSavedGame(int slot, std::string& error);  // platform/saves.hpp slot -> new session
     void drawLoading(const std::string& what);
+    void drawLoadingPicture(const std::string& what);  // (without the frame around it: --menu-page loading)
     bool saveScreenshot(const std::string& path);
     // The Graphics page's previews, rendered offscreen from the data (platform/preset_previews.hpp).
     std::unique_ptr<GraphicsPreviews> previews_;
@@ -112,7 +121,8 @@ private:
     void drawGameNotice();
     void drawMusicToast();
     // GPU device lost (render3d::gpuDeviceLost, issue #3): nothing draws any more - a message box, Graphics: 3D
-    // switched to Enhanced for the next start when it was on, and the app closes. True when it did (stop the loop).
+    // switched to Enhanced for the next start when it was on (Android also
+    // avoids the terrain bake). True when the loop should stop.
     bool handleLostGpu();
     std::vector<float> perfFrameMs_, perfCpuMs_;  // ring buffers (last 120 frames)
     std::size_t perfAt_ = 0;
@@ -120,6 +130,7 @@ private:
 
     Options opt_;
     Settings settings_;
+    bool firstStart_ = false;
     bool persist_ = true;  // one-frame/screenshot runs never write the settings file
     int recordFrame_ = 0;  // --record: next frame number
     std::string dataDir_;
@@ -136,7 +147,12 @@ private:
     // Display settings in effect (Settings::vsync / fpsLimit): applySync() when they change.
     Settings::VSync appliedVsync_ = Settings::VSync::On;
     bool syncApplied_ = false;
+    FrameReport frameReport_;  // the battle's frame times in opend2k.log
+    const Session* reportOf_ = nullptr;
+    void reportFrame(double frameMs, double cpuMs, double presentMs);
     void applySync();
+    int fpsLimitNow(float refreshHz) const;  // Settings::fpsLimit as this platform applies it (frame_pacing.hpp)
+    std::uint64_t presentErrors_ = 0;        // failed presents (opend2k.log)
     // EDR / HDR display output (Settings::hdrOutput, render/hdr.hpp): the frame is drawn into
     // canvas_ and presentFrame() decodes it into the half-float backbuffer.
     bool hdrExtended_ = false;
@@ -183,6 +199,16 @@ private:
     game::SoundSystem menuSpeech_;  // QueueAudioToPlay in the front end (campaign pages)
     std::unique_ptr<Menu> menu_;
     std::unique_ptr<Session> session_;
+    // Split screen (docs/split-screen.md; app_split.cpp): the other kind of running game; never together with session_.
+    std::unique_ptr<SplitScreen> split_;
+    Session* gameSession() const;  // session_ or player 1's half: music, notices
+    bool drawsFreshSeed() const;  // new games take their random seed from the clock (not with --seed, in tests or recordings)
+    bool prepareSplit(GameStart& start);
+    void startSplit(std::unique_ptr<GameData> first, const SessionConfig& cfg);
+    void closeSplit();
+    bool splitFrame();
+    bool splitResult();
+    bool splitAfterCheck(int& rc);
     // The map editor (docs/map-editor.md): the third state next to the menu and a game; it stays alive (with its
     // document and history) while one of its Test games runs.
     std::unique_ptr<EditorScreen> editor_;
@@ -204,14 +230,21 @@ private:
     // iPad (docs/ios.md): touch gestures during a game (platform/touch_controls.hpp); the game
     // cursor is only drawn for a real mouse / trackpad.
     std::unique_ptr<TouchControls> touch_;
+    // The touch buttons of this frame (Settings::touchButtons, GitHub #130): whether they belong on the battlefield at
+    // all (drawn: the buttons, the popup, the toasts) and which buttons TouchControls lays out. Before a finger event and
+    // before drawing.
+    bool updateTouchButtons();
     // Gamepads and TV remotes (platform/gamepad.hpp): the virtual cursor, panel mode, ring menu, menus.
     std::unique_ptr<Gamepad> gamepad_;
+    std::vector<std::unique_ptr<PadScript>> padScripts_;  // --gamepad-script
     Uint64 padLastNs_ = 0;
     bool padWasActive_ = false;
+    void noteRealMouse(const SDL_Event& e);
     bool realMouse_ = !kDevicePlatform;
     // iPad: set from an SDL event watch when the app goes to the background (no drawing, audio
     // paused, the game paused) and back.
     std::atomic<bool> background_{false};
+    bool pauseMenuWasOpen_ = false;  // the pause menu in the last frame: its options are saved when it closes
     bool inBackground_ = false;
     static bool SDLCALL appEventWatch(void* self, SDL_Event* e);
     void enterBackground(bool bg);

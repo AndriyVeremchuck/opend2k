@@ -22,8 +22,8 @@ android {
         applicationId "com.opend2k.app"
         minSdkVersion 26          // Android 8.0; Vulkan is available on most devices from here
         targetSdkVersion 35
-        versionCode 7
-        versionName "0.0.7"
+        versionCode 21  // (8: 0.0.8-test1, 9: 0.0.8-test2, 10: 0.0.8-test3, 11: 0.0.8-test4, 13 to 18: the owner's Galaxy A16 and TV, 19: 0.0.8-test5, 20: the owner's Galaxy A16, 21: 0.0.8)
+        versionName "0.0.8"
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_PLATFORM=android-26", "-DANDROID_STL=c++_shared",
@@ -80,9 +80,11 @@ def copyD2kAssets = tasks.register('copyD2kAssets', Sync) {
     from(rootProject.file('../assets/lang/uk')) { into 'lang/uk' }
     // lang/nl = OpenD2K's own Dutch text (the same way).
     from(rootProject.file('../assets/lang/nl')) { into 'lang/nl' }
+    from(rootProject.file('../assets/lang/pl')) { into 'assets/lang/pl' }
     // assets/lang/zh-CN = the Simplified Chinese text + Noto Sans SC, read straight from the APK with SDL_LoadFile
     // (platform/bundled_asset.hpp findBundledAsset).
     from(rootProject.file('../assets/lang/zh-CN')) { into 'assets/lang/zh-CN' }
+    from(rootProject.file('../assets/lang/ko-KR')) { into 'assets/lang/ko-KR' }
     from(rootProject.file('../assets/terrain')) {
         into 'terrain'
         exclude '.gitignore'

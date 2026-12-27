@@ -120,10 +120,7 @@ Vec3 fitReach(const Vec3 offset[2], const float reach[2]) {
     return solveKnee(offset[0], offset[1], reach[0], reach[1], Vec3{} - offset[0], 1);
 }
 
-// A straight step covers a little over one leg length in contact with the ground. At a run
-// the stride lengthens while contact stays about the same distance (a short flight phase).
 constexpr float kTrack = 0.115f;
-float lead(float run) { return 0.46f - 0.10f * run; }
 float ease(float x) { return x * x * x * (10 + x * (6 * x - 15)); }
 float sideOf(int i) { return i == 0 ? -1.0f : 1.0f; }
 
@@ -153,6 +150,8 @@ void InfantryMotion::step(const Input& in, float leg) {
     if (reset) {
         valid_ = true;
         previous_.clear();
+        rotorTime_ = in.time;
+        rotorPhase_ = rotorSpeed_ = 0;
         remaining_ = plantTransition_ = 0;
         blend_ = 1;
         const std::uint32_t h = (in.key ^ (in.key >> 16)) * 2654435761u;
@@ -163,7 +162,7 @@ void InfantryMotion::step(const Input& in, float leg) {
         blinks_ = cycle(3.21f * seed_);
         phase_ = in.walking ? seed_ : (seed_ < 0.5f ? 0.2f : 0.7f);
         yaw_ = in.yaw;
-        turn_ = run_ = pace_ = yawRate_ = 0;
+        turn_ = run_ = pace_ = swingPace_ = yawRate_ = 0;
         weight_ = in.walking ? 1.0f : 0.0f;
     } else {
         // Use the display rate as well as game time: GameSpeed 100 runs three times as
@@ -236,12 +235,24 @@ void InfantryMotion::step(const Input& in, float leg) {
         }
         yaw_ = std::remainder(yaw_ + rotation, 2 * kPi);
         turn_ += (std::clamp(angle, -0.75f, 0.75f) - turn_) * (1 - std::exp(-(steering ? turnDt : dt) / 0.08f));
-        const float moving = smooth(0.01f, 0.35f, pace);
-        // Catch an accelerating unit promptly, but do not shorten a stride mid-flight
-        // because of a single slow frame or the end of a path segment.
-        const float speed = std::min(pace, 24.0f);
-        pace_ = std::max(0.9f * speed, pace_ + (speed - pace_) * (1 - std::exp(-seconds / 0.1f)));
-        run_ += (smooth(2.4f, 5.3f, pace) - run_) * (1 - std::exp(-seconds / 0.14f));
+        // Slow games sample the same stride more often. Above normal speed
+        // use display time so a sprint can still fit in a few visible steps.
+        const float strideDt = in.walking ? std::min(dt, seconds) : seconds;
+        const float speed = std::min(dist / (strideDt * L), 24.f);
+        // Positions slow briefly at cell boundaries. Do not start settling
+        // the hips, or move the take-off point backwards, for a single tick.
+        if (in.walking && last_.walking && pace_ > 0) {
+            // Let the cadence respond before the reach. A change in the
+            // latter would otherwise shift the ankle already in flight.
+            const float follow = 1 - std::exp(-strideDt / .075f);
+            swingPace_ += (speed - swingPace_) * follow;
+            pace_ += (swingPace_ - pace_) * follow;
+        } else {
+            pace_ = std::max(.9f * speed, pace_ + (speed - pace_) * (1 - std::exp(-seconds / .1f)));
+            swingPace_ = pace_;
+        }
+        const float moving = smooth(.01f, .35f, in.walking ? std::max(speed, pace_) : pace);
+        run_ += (smooth(.48f, 1.28f, pace_) - run_) * (1 - std::exp(-strideDt / .1f));
         weight_ += (moving - weight_) * (1 - std::exp(-elapsed / (moving > weight_ ? 0.066f : 0.075f)));
         if (weight_ > 0.998f) weight_ = 1;
         if (weight_ < 0.002f) {
@@ -297,8 +308,15 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
     const float track = kTrack + .034f * low;
     const float strideScale = 1 - .5f * low;
     const float under = .211f * low;
-    const float reachZ = lead(run_) * strideScale + under;
-    const float trailZ = .645f * strideScale - under;
+    // Measured in leg lengths per second, a jog has quicker, shorter steps
+    // than a march at the same speed. Drive the phase by distance so the feet
+    // still follow the simulation through turns and changes of game speed.
+    const float cadence = .785f + .255f * std::min(pace_, 4.7f);
+    const float jog = std::clamp(pace_ / cadence, 1.08f, 3.02f);
+    const float variation = .955f + .09f * seed_;
+    const float footprint = std::min(1.005f, jog * variation * (.374f - .019f * smooth(1.45f, 4.35f, pace_)));
+    const float reachZ = (.46f + (.414f * footprint - .46f) * run_) * strideScale + under;
+    const float trailZ = (.645f + (.586f * footprint - .645f) * run_) * strideScale - under;
     const float stagger = (seed_ < 0.5f ? 1 : -1) * (0.05f + 0.034f * seed_);
     auto stance = [&](int i) {
         return at + turn({sideOf(i) * .16f * L, 0, (sideOf(i) * stagger - under) * L}, yaw_);
@@ -315,7 +333,7 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
     }
     // At small display sizes the unit can cover nearly twenty leg lengths per second.
     // Lengthen the flight phase to hold the sprint around five footfalls a second.
-    stride_ = std::max((1.92f + 1.1f * run_) * strideScale, 0.42f * pace_) * (0.955f + 0.09f * seed_);
+    stride_ = std::max((1.92f + (jog - 1.92f) * run_) * strideScale, .42f * pace_) * variation;
     const float stride = stride_;
     if (!in.walking) {
         if (last_.walking) pivot_ = -1;
@@ -377,9 +395,14 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
     }
     // Each foot also travels around the body. Include this arc in the stride
     // so the trailing foot lifts before a sharp turn carries the hips past it.
-    const float advance = reset ? 0 : (length(delta) + 0.16f * L * std::abs(turnAngle)) / (stride * L);
+    // Carry the swing across a short lull without sliding the support
+    // foot. The contact itself is still anchored to the observed position.
+    const float travel = length(delta) / L;
+    const float clock = in.frameDt > 0 ? std::min(dt, in.frameDt) : dt;
+    const float advance = reset ? 0 : (std::lerp(travel, swingPace_ * clock, run_) +
+                                       .16f * std::abs(turnAngle)) / stride;
     phase_ = cycle(phase_ + advance);
-    const float contact = (reachZ + trailZ) / stride;
+    contact_ = (reachZ + trailZ) / stride;
     for (int i = 0; i < 2; ++i) {
         auto& f = feet_[i];
         const float t = cycle(phase_ + 0.5f * float(i));
@@ -393,7 +416,7 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
             f.plantYaw = heading;
             f.first = 0;
         }
-        const float stanceTime = f.first < 0 ? std::max(0.39f, contact) : contact;
+        const float stanceTime = f.first < 0 ? std::max(0.39f, contact_) : contact_;
         const float start = std::max(f.first, stanceTime);
         const float swing = std::max(0.0f, (t - start) / (1 - start));
         // Express the toe-off to landing arc under the body. The next step can be
@@ -402,7 +425,12 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
         f.transfer = k;
         const float rear = f.first > 0 ? 0.08f - under : trailZ;
         const float span = f.first > 0 ? 1.35f * strideScale : std::min(stride, 3.0f * strideScale);
-        const float z = rear - (rear + reachZ) * swing + span * (swing - k);
+        // Fold the heel behind the knee first, then reach out and sweep the
+        // foot back under the hips just before contact. Ease both endpoints.
+        const float arc = 4 * swing * (1 - swing);
+        const float recovery = arc * arc * (1 - 2 * swing);
+        const float z = rear - (rear + reachZ) * swing + span * (swing - k) +
+                        .33f * strideScale * run_ * recovery;
         f.sole = f.plant;
         if (swing > 0) {
             // Ease out any difference from an ideal straight-line stride after
@@ -419,15 +447,18 @@ void InfantryMotion::feet(const Input& in, float L, Vec3 delta, float turnAngle,
         f.yaw = f.plantYaw + std::remainder(heading - f.plantYaw, 2 * kPi) * k;
         // Heel strike, full sole, peel off the toe. In recovery the knee folds first,
         // followed by the lower leg swinging through and opening out for the next contact.
-        const float heel = 0.19f - 0.13f * run_;
-        const float push = 0.71f + 0.29f * run_;
-        const float land = ease(std::min(1.0f, t / (0.235f * stanceTime)));
+        const float heel = .19f - .15f * run_;
+        const float push = .71f + .19f * run_;
+        const float land = ease(std::min(1.0f, t / ((.235f - .085f * run_) * stanceTime)));
         const float peel = f.first > 0 ? smooth(0, 0.46f, swing)
-                                       : ease(std::clamp((t / stanceTime - 0.60f) / 0.55f, 0.0f, 1.0f));
+                                       : ease(std::clamp((t / stanceTime - (.60f + .026f * run_)) / (.55f + .09f * run_), 0.0f, 1.0f));
         f.roll = weight_ * (heel * (1 - land + smooth(0.35f, 0.88f, swing)) -
                             push * (peel - smooth(0.17f, 0.78f, swing)));
-        const float lift = f.first > 0 ? 0.75f * smooth(0, 0.42f, swing) : smooth(0, 0.29f, swing);
-        f.sole.y += L * weight_ * (0.115f + 0.2f * run_) * lift * (1 - smooth(0.41f, 1, swing));
+        const float lift = f.first > 0 ? 0.75f * smooth(0, 0.42f, swing) : smooth(0, .29f + .08f * run_, swing);
+        const float height = .115f + run_ * (.102f + .062f * smooth(1.28f, 4.15f, pace_));
+        const float release = 1 - smooth(.41f + .107f * run_, 1, swing);
+        const float apex = 1 - .16f * run_ * smooth(0, .23f, std::abs(swing - .39f));
+        f.sole.y += L * weight_ * height * lift * apex * release;
     }
 }
 
@@ -454,6 +485,7 @@ bool InfantryRig::load(const formats::Model3D& model) {
     head_ = find("head", chest_);
     carry_ = find("rifle", root);
     light_ = find("flash", carry_);
+    rotor_ = find("rotor", carry_);
     if (root < 0 || pelvis_ < 0 || chest_ < 0 || head_ < 0 || carry_ < 0) return false;
     std::vector<float> rest;
     restWorld(sk, rest);
@@ -462,6 +494,17 @@ bool InfantryRig::load(const formats::Model3D& model) {
         mat4Mul(sk.place, &rest[std::size_t(n) * 16], m);
         return Vec3{m[12], m[13], m[14]};
     };
+    links_.clear();
+    if (rotor_ >= 0) {
+        for (int i = 0; i < 16; ++i) {
+            const int n = find("feed" + std::to_string(i / 10) + std::to_string(i % 10), root);
+            if (n < 0) {
+                links_.clear();
+                break;
+            }
+            links_.push_back({n, origin(n)});
+        }
+    }
     // Optional child bones of the field heads. Older uniforms keep their exact
     // motion. Measure in the bind pose so each model's fitted head size works.
     face_ = {};
@@ -527,6 +570,15 @@ bool InfantryRig::load(const formats::Model3D& model) {
     freeArms_ = std::none_of(model.body.tris.begin(), model.body.tris.end(), [&](const auto& v) {
         return v.weight[0] && v.joint[0] == carry_;
     });
+    // A gloved fist reaches about a quarter leg length from the cuff.
+    // The Engineer's tools hang twice as far. Measure at load time so a
+    // different outfit can use either hand without a unit type check.
+    for (Limb& arm : limbs_) {
+        arm.loaded = freeArms_ && wrists_ && std::any_of(model.body.tris.begin(), model.body.tris.end(), [&](const auto& v) {
+            if (!v.weight[0] || v.joint[0] != arm.wrist) return false;
+            return length(Vec3{v.pos[0], v.pos[1], v.pos[2]} - arm.cuff) > .36f * leg_;
+        });
+    }
     // The light scale distinguishes the Trooper's one swell from the
     // alternating three cues. Read it once, without relying on unit IDs.
     pulseKey_ = -1;
@@ -718,7 +770,10 @@ void InfantryRig::crawl(const InfantryMotion& motion, const Ground& ground, std:
     const Vec3 waist = point(pelvis, waist_);
     const Vec3 lowWaist = point(rest(chest_), waist_);
     const Vec3 a = limbs_[0].lowElbow - lowWaist, b = limbs_[1].lowElbow - lowWaist;
-    const float bank = std::clamp(std::atan2(a.y - b.y, b.x - a.x), -0.285f, 0.285f) + 0.125f * press;
+    // The top grip is offset from the line of sight. Ease out the shoulder
+    // swing on stopping so the last crawl step cannot steer the next burst.
+    const float swing = links_.empty() ? 1.f : motion.weight_;
+    const float bank = std::clamp(std::atan2(a.y - b.y, b.x - a.x), -0.285f, 0.285f) + 0.125f * press * swing;
     auto support = [&](Vec3 elbow) {
         const float h = elbow.y * std::cos(bank) + elbow.x * std::sin(bank);
         const float r = std::max(0.35f * L, std::hypot(h, elbow.z));
@@ -726,7 +781,7 @@ void InfantryRig::crawl(const InfantryMotion& motion, const Ground& ground, std:
         return angle - std::atan2(h, -elbow.z);
     };
     const float pitch = std::clamp(std::max(support(a), support(b)), -0.43f, 0.12f);
-    const Mat4 reach = joint(lowWaist, waist, -0.22f * draw + 0.21f * motion.turn_, pitch, bank);
+    const Mat4 reach = joint(lowWaist, waist, -0.22f * draw * swing + 0.21f * motion.turn_, pitch, bank);
     put(chest_, reach * rest(chest_));
     const Vec3 neck = point(reach, point(rest(chest_), neck_));
     put(head_, joint(neck, neck, 0.16f * draw + 0.19f * motion.turn_, -0.75f * pitch, -0.65f * bank) * reach * rest(head_));
@@ -900,13 +955,19 @@ void InfantryRig::pose(const InfantryMotion& motion, const Ground& ground, std::
         // Fit a small plane to this sole. Pivot the ankle around the heel on landing and
         // around the toe at push-off. Include local crossfall without tilting the whole unit.
         const float toe = height(forward, front), rear = height(forward, -back);
-        const float grade = std::atan2(toe - rear, front + back);
+        // A swinging boot has left the surface. If it keeps fitting its
+        // heel and toe to every ridge, the ankle flips over the crest in
+        // a single frame. Recover the local slope as the foot descends.
+        const float planted = 1 - smooth(0, .14f * L, lift);
+        const float grade = planted * std::atan2(toe - rear, front + back);
         const float crossSlope = (height(right, ankle) - height(right, -ankle)) / (2 * ankle);
-        const float bank = std::atan(crossSlope * std::cos(grade));
+        const float bank = planted * std::atan(crossSlope * std::cos(grade));
         const float pitch = roll + grade;
         const float pivot = roll < 0 ? front : -back;
         const float up = ankle * std::cos(bank);
-        sole.y = lift + (toe * back + rear * front) / (front + back);
+        // While clear of the ground, follow the slower rise of the body
+        // across the crest. Return fully to the boot plane before landing.
+        sole.y = lift + (.5f + .5f * planted) * (toe * back + rear * front) / (front + back);
         sole += turn({-ankle * std::sin(bank),
                       up * std::cos(pitch) + pivot * (std::sin(grade) - std::sin(pitch)),
                       up * std::sin(pitch) + pivot * (std::cos(pitch) - std::cos(grade))}, toeAngle);
@@ -947,7 +1008,9 @@ void InfantryRig::pose(const InfantryMotion& motion, const Ground& ground, std::
     const float hipYaw = 0.055f * balance + weight * (0.105f + 0.04f * run) * strideWave;
     const float sway = 0.09f * balance - weight * (0.044f - 0.022f * run) * supportWave;
     const float walkHeight = 0.949f - 0.032f * std::cos(2 * beat - 0.60f);
-    const float runHeight = 0.905f - 0.046f * std::cos(2 * beat - 1.76f * (3 / std::max(3.0f, motion.stride_)));
+    // The leg takes the weight midway through contact, the body reaches
+    // its high point between toe-off and the next landing.
+    const float runHeight = .916f - .039f * std::cos(2 * beat - 2 * kPi * motion.contact_);
     const float rise = walkHeight + (runHeight - walkHeight) * run;
     // On a slope put the hips a little closer to the downhill foot and flex
     // both knees before the lower leg reaches full extension.
@@ -983,9 +1046,9 @@ void InfantryRig::pose(const InfantryMotion& motion, const Ground& ground, std::
         hips.y = std::min(hips.y, maxHeight) - 0.01125f * L * blend * blend;
     }
     pelvis.m[13] += hips.y - originY;
-    const float twist = 0.22f * glance - weight * (freeArms_ ? 0.125f : 0.095f + 0.052f * run) * std::cos(beat - 0.36f);
+    const float twist = 0.22f * glance - weight * (freeArms_ ? 0.125f : 0.095f + 0.022f * run) * std::cos(beat - 0.36f);
     const float incline = std::clamp(0.13f * gradeSum, -0.06f, 0.07f);
-    const float lean = 0.045f + (0.112f + incline + 0.126f * run + 0.024f * std::sin(2 * beat - 0.4f)) * weight + 0.012f * breath;
+    const float lean = 0.045f + (0.112f + incline + 0.154f * run + 0.019f * std::sin(2 * beat - 0.4f)) * weight + 0.012f * breath;
     const float bank = -motion.turn_ * 0.12f - sway * 0.56f;
     // On the articulated uniforms the collar rises with the shoulders. The
     // head balances the inhale, then follows the eyes through a short glance.
@@ -1037,10 +1100,12 @@ void InfantryRig::pose(const InfantryMotion& motion, const Ground& ground, std::
     put(chest_, chest);
     put(head_, head);
     expression(motion, palette.data() + start);
-    const float follow = (0.048f + 0.024f * run) * weight * std::sin(2 * beat - 1.4f);
+    // Bring a two-handed load up and steady it against the stride.
+    const float brace = weight * run * (1 - inArch);
+    const float follow = (.048f - .02f * run) * weight * std::sin(2 * beat - 1.4f);
     const float relax = wrists_ ? .036f + .042f * wait - .027f * inhale - .029f * dip :
                         face_.mm > 0 ? .094f + .19f * wait - .022f * inhale - .043f * dip : .13f * wait;
-    const Mat4 carry = shoulderFrame * joint(shoulders, shoulders, 0, follow - relax);
+    const Mat4 carry = shoulderFrame * joint(shoulders, shoulders, 0, follow - relax + (shoulderLoad_ ? .065f : .133f) * brace);
     // Move the load and both contacts as a unit. fitSleeves restores the reach.
     Mat4 load = carry;
     if (carryAngle > 0) {
@@ -1076,17 +1141,22 @@ void InfantryRig::pose(const InfantryMotion& motion, const Ground& ground, std::
             };
             const float upper = inward(l.shoulder, l.elbow);
             const float lowerArm = wrists_ ? inward(l.elbow, l.hand) : 0;
-            const float angle = (1 - armTuck) * weight * ((0.31f + 0.21f * run) * swing - 0.08f) +
+            // A runner with empty hands counterbalances the lead knee with
+            // the opposite elbow. Keep a heavy case low and close to its side.
+            const float drive = l.loaded ? .058f : .215f;
+            const float angle = (1 - armTuck) * weight * ((.31f + drive * run) * swing - .08f) +
                                 (.66f + .46f * (1 - armTuck)) * armTuck + .18f * gather;
             const Mat4 arm = shoulderFrame * joint(l.shoulder, l.shoulder, 0, angle, upper);
             move(l.arm, arm);
-            const float bend = (1 - armTuck) * weight * (0.15f + 0.32f * run + 0.1f * swing) + 1.25f * armTuck;
+            const float bend = (1 - armTuck) * weight * (.15f + (l.loaded ? .32f : .95f) * run + .1f * swing) +
+                               1.25f * armTuck;
             const Mat4 hinge = upper != 0 ? arm * joint(l.elbow, l.elbow, 0, 0, -upper) : arm;
             const Mat4 fore = hinge * joint(l.elbow, l.elbow, 0, bend, lowerArm);
             move(l.forearm, fore);
             if (wrists_) {
                 const float trail = side * weight * .083f * std::sin(beat - .23f);
-                const float flex = trail - (.35f + .62f * gather) * (angle + bend) + .014f * inhale;
+                const float relaxHand = .35f - (l.loaded ? 0.f : .168f * run);
+                const float flex = trail - (relaxHand + (.97f - relaxHand) * gather) * (angle + bend) + .014f * inhale;
                 const Mat4 cuff = lowerArm != 0 ? fore * joint(l.hand, l.hand, 0, 0, -lowerArm) : fore;
                 move(l.wrist, cuff * joint(l.hand, l.hand, 0, flex));
             }
@@ -1146,6 +1216,52 @@ void InfantryRig::gesture(const InfantryMotion& motion, float* palette) const {
         pulse.m[13] = at.y * (1 - k);
         pulse.m[14] = at.z * (1 - k);
         apply(light_, arms * pulse);
+    }
+}
+
+// Final hand and torso transforms differ from the keyed action during a
+// transition. Rebuild the flexible feed between those two sockets now so it
+// also follows the procedural walk. See infantry_actor.sling for the bake.
+void InfantryRig::feed(float* palette, float motion) const {
+    auto socket = [&](int n, Vec3 pin) {
+        Mat4 m;
+        std::copy_n(&palette[16 * n], 16, m.m);
+        return point(m, pin);
+    };
+    const Vec3 a = socket(carry_, links_.front().pin), b = socket(chest_, links_.back().pin);
+    const float px = leg_ / 8.415f;
+    const float low = std::clamp((9.6f - std::min(a.y, b.y) / px) / 6.7f, 0.f, 1.f);
+    // The crawling elbow sweeps farther out than in the held pose.
+    const float sweep = 2.17f + low * (3.62f - 1.49f * low + .22f * motion);
+    const Vec3 bow = Vec3{sweep, -3.88f + 3.24f * low, -.84f + .33f * low} * px;
+    const Vec3 normal = normalize(cross(b - a, bow));
+    // A short arc-length table keeps the links equally spaced through the bend.
+    constexpr int steps = 32;
+    Vec3 curve[steps + 1]{a};
+    float dist[steps + 1]{};
+    for (int i = 1; i <= steps; ++i) {
+        const float t = float(i) / steps;
+        curve[i] = a + (b - a) * t + bow * (4 * t * (1 - t));
+        dist[i] = dist[i - 1] + length(curve[i] - curve[i - 1]);
+    }
+    Vec3 p = a, step{};
+    int j = 1;
+    for (std::size_t i = 0; i < links_.size(); ++i) {
+        if (i + 1 < links_.size()) {
+            const float s = dist[steps] * float(i + 1) / float(links_.size() - 1);
+            while (j < steps && dist[j] < s) ++j;
+            const float t = (s - dist[j - 1]) / std::max(dist[j] - dist[j - 1], 1e-6f);
+            step = curve[j - 1] + (curve[j] - curve[j - 1]) * t - p;
+        }
+        // At bind the long axis is -Z and the broad face points up. Only
+        // stretch along the link, keeping the cross section fixed.
+        const Vec3 side = normalize(cross(step, normal)), back = step * (-1 / (.63f * px));
+        const Vec3 pivot = links_[i].pin;
+        const Vec3 d = p - side * pivot.x - normal * pivot.y - back * pivot.z;
+        const float m[16] = {side.x, side.y, side.z, 0, normal.x, normal.y, normal.z, 0,
+                             back.x, back.y, back.z, 0, d.x, d.y, d.z, 1};
+        std::copy_n(m, 16, &palette[16 * links_[i].node]);
+        p = p + step;
     }
 }
 
@@ -1372,6 +1488,26 @@ int InfantryRig::transition(InfantryMotion& motion, int base, std::vector<float>
     // A changed head transform needs matching children. Only a private pose
     // is writable here, the finished action palette may be shared by a squad.
     if (t < 1 || acting) expression(motion, matrix(0));
+    if (rotor_ >= 0 && hasTip_ && (paired || t < 1)) {
+        // The carried load just moved with the planted hands. Use its
+        // final frame and spin around the measured muzzle in bind space.
+        // Integrate an exponential spin-up / coast in game time so pause,
+        // stereo draws and the second pass for shadows do not advance it.
+        const float dt = float(motion.last_.time - motion.rotorTime_);
+        motion.rotorTime_ = motion.last_.time;
+        const bool fire = (action == 2 || action == 6) && !motion.last_.bracing;
+        if (dt > 0 && (fire || motion.rotorSpeed_ > 0)) {
+            const float target = fire ? 1.f / .60f : 0;
+            const float tau = fire ? .062f : .158f;
+            const float change = (target - motion.rotorSpeed_) * (1 - std::exp(-dt / tau));
+            motion.rotorPhase_ = cycle(motion.rotorPhase_ + target * dt - tau * change);
+            motion.rotorSpeed_ += change;
+            if (motion.rotorSpeed_ < .0001f) motion.rotorSpeed_ = 0;
+        }
+        const Mat4 turn = joint(tip_, tip_, 0, 0, -2 * kPi * motion.rotorPhase_);
+        mat4Mul(matrix(carry_), turn.m, matrix(rotor_));
+        if (paired && !links_.empty()) feed(matrix(0), motion.weight_);
+    }
     return base;
 }
 

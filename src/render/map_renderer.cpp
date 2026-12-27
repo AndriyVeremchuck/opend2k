@@ -1,6 +1,7 @@
 // Placement, frame selection and draw order follow the original game's battlefield
 // renderer (DUNE2000.DAT 0x427d50 / 0x428e30 / 0x42aa90; see re/notes/rendering.md).
 
+#include "render/death_hand_flight.hpp"
 #include "render/fog_fade.hpp"
 #include "render/fog_view.hpp"
 #include "render/side_colour.hpp"
@@ -23,8 +24,11 @@
 #include "game/tables.hpp"
 #include "render/bloom.hpp"
 #include "render/buildup_fx.hpp"
+#include "render/building_dropin.hpp"
+#include "render/site_crane.hpp"
 #include "render/hdr.hpp"
 #include "render/effects.hpp"
+#include "render/sandworm_2d.hpp"
 #include "render/lighting.hpp"
 #include "render/muzzle_tips.hpp"
 #include "render/scene_lights.hpp"
@@ -81,7 +85,7 @@ constexpr int kFrameGroupDigit = 17;         // DAT_006e2df0[10]; [1] = DAT_006e
 constexpr int kFrameAirliftIcon = 112;       // DAT_00782060 (0x782058[2])
 constexpr int kFrameRockCrater = 114;        // DAT_006d7be8[i*2], 32 frames (cell flag 0x8000)
 constexpr int kFrameSandCrater = 146;        // DAT_006d7bec[i*2], 32 frames (cell flag 0x10000)
-constexpr int kSelectionBoxHeight[6] = {19, 24, 32, 64, 96, 32};  // 0x4e3e48
+static_assert(MapRenderer::kInfantryFootY == kSoldierFoot);
 
 // A fully shrouded cell (low nibble 1) of the drawn shroud; off the map counts as shrouded.
 bool shroudedCell(const game::World& w, int x, int y) {
@@ -106,13 +110,32 @@ void MapRenderer::setModernEffects(bool on) {
         if (!muzzleTips_) muzzleTips_ = std::make_unique<MuzzleTips>(sprites_, templates_);
         effects_->setMuzzleTips(muzzleTips_.get());
     }
-    else effects_.reset();
+    else {
+        effects_.reset();
+        sandworms_.reset();
+    }
     lastClock_ = -1;
 }
 
 void MapRenderer::resetEffects() {
     if (effects_) effects_->reset();
+    sandworms_.reset();
     lastClock_ = -1;
+}
+
+void MapRenderer::feedSandworms(const game::World& world, bool enabled, bool jaws, float dt) {
+    // A meal remains in the world for a few ticks. Advance the cursor
+    // while Off too, so selecting a head in the pause menu can't replay it.
+    if (!effects_ || classicSelection || (!enabled && world.wormMeals().empty())) {
+        sandworms_.reset();
+        return;
+    }
+    if (!sandworms_) sandworms_ = std::make_unique<Sandworm2D>(r_);
+    sandworms_->update(world, playerSide, showShroud, enabled, jaws, dt, effects_->hasSandworms());
+}
+
+const render3d::sandworm::Sequence* MapRenderer::breaches2D() const {
+    return sandworms_ && !sandworms_->sequence().active().empty() ? &sandworms_->sequence() : nullptr;
 }
 
 int MapRenderer::effectParticles() const { return effects_ ? effects_->particleCount() : 0; }
@@ -129,7 +152,9 @@ void MapRenderer::updateEffects(const game::World& w, const Camera& viewCam, int
         dt = 0;
     }
     lastClock_ = clock;
+    effects_->setBreaches2D(breaches2D());
     effects_->update(w, *atlas_, dt, viewCam, viewW, viewH, showShroud);
+    effects_->setBreaches2D(nullptr);
 }
 
 void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Camera& viewCam, int viewW, int viewH) {
@@ -267,7 +292,7 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
             }
             if (u.selected) {
                 if (classicSelection) drawClassicUnitSelection(w, u, cam);
-                else drawSelection(w, u, cam);
+                else drawSelection(u, cam);
             }
         }
 
@@ -335,7 +360,8 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
             // (A dying vehicle with a hulk is drawn as the hulk: drawHulks.)
             if (u.alive && !(u.flags & 0x1000000) && !(u.flags & 0x200140) && !fxHideUnits() &&
                 !(effects_ && u.state == game::UnitState::Dead && (effects_->hulkOwns(u.side, u.index) ||
-                                                                     effects_->breakingUp(u))))
+                                                                     effects_->breakingUp(u) ||
+                                                                     (sandworms_ && sandworms_->sequence().replaces(u, w.gameTicks())))))
                 list.push_back({game::fixToPixel(u.posY - u.posZ), order++, nullptr, &u, fogUnitAlpha(u)});
         }
     }
@@ -499,7 +525,7 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
             drawUnit(w, *e.u, cam);
             if (e.u->selected) {
                 if (classicSelection) drawClassicUnitSelection(w, *e.u, cam);
-                else drawSelection(w, *e.u, cam);
+                else drawSelection(*e.u, cam);
             }
         }
     }
@@ -521,7 +547,7 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
                 const auto& bt = templates_.bin.buildings[b->type];
                 if (bt.specialBehavior == game::building_behaviour::kConcrete || bt.artWidth <= 0) continue;
                 const float bx0 = float(b->tileX * 32), bx1 = bx0 + float(bt.artWidth);
-                const float by0 = float(buildingArtTop(w, *b, 0)), by1 = float(b->tileY * 32 + bt.artHeight);
+                const float by0 = float(buildingTopsFor(w, *b).solid), by1 = float(b->tileY * 32 + bt.artHeight);
                 const float x0 = std::max(ub.x, bx0), x1 = std::min(ub.x + ub.w, bx1);
                 const float y0 = std::max(ub.y, by0), y1 = std::min(ub.y + ub.h, by1);
                 if (x1 - x0 < 2 || y1 - y0 < 2) continue;
@@ -540,6 +566,11 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
     FrameProbe::Scope aboveScope("above");
     // Layers above the sorted list (rendering.md §4): low explosions, flyers, high explosions, projectiles.
     drawExplosions(w, cam, false);
+    if (breaches2D()) {
+        FrameProbe::Scope timer("sandworm2d");
+        sandworms_->draw(w, templates_, cam, viewW, viewH, sprites_, *effects_, wildlifeSun,
+                         lighting ? lighting->lamps : 0.f, infantryScale, machinerySheet, packAnchors);
+    }
     flyerDrawn_ = false;
     airGlow_ = true;        // (their own glow layers: after the ground's lights, see below)
     drawFlyers(w, cam, 0);  // shadows, carried units and cargo, low flyers
@@ -608,6 +639,9 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
         for (const GlowDraw& g : glows_) coverRects_.push_back({g.x, g.y, g.w, g.h});
         if (sceneLights) sceneLights->screenRects2D(cam, viewW, viewH, false, coverRects_);
     }
+    if (breaches2D())
+        sandworms_->drawLights(effects_->atlasTexture(), sceneLights ? sceneLights->beamTexture() : nullptr,
+                               flyerDrawn_ && !coverOff ? &coverRects_ : nullptr);
     if (coverRects_.empty()) {
         drawGlows(glows_);
         drawGlows(airGlows_);
@@ -645,9 +679,9 @@ void MapRenderer::draw(const game::World& w, const game::Scenario& s, const Came
             bloom->apply(sceneTex_, bloomVp.w, bloomVp.h, all, lighting->bloom, lighting->bloomThreshold);
         }
     }
-    if (softMapEdge && !classicSelection) drawSoftMapEdge(w, cam);  // (Settings::softMapEdge; Nixon, Discord)
+    if (softMapEdge && !classicSelection) drawSoftMapEdge(w, cam, viewW, viewH);  // (Settings::softMapEdge; Nixon, Discord)
     if (classicSelection) drawCursorPuffs(cam);  // Display__DrawBattlefield: after BlitBullets, before the shroud
-    if (!classicSelection) {
+    if (!classicSelection || healthBars != 0) {
         FrameProbe::Scope ps("hpBars");
         drawHealthBars(w, cam);
     }
@@ -730,7 +764,8 @@ void MapRenderer::enableArtPrefetch() {
 
 // The frames every unit / building shows now (and their neighbours), also off screen: ready before
 // they scroll into view or turn (SpriteCache::prefetch; cached frames cost a lookup).
-void MapRenderer::prefetchArt(const game::World& w, const float* view, const InfantrySheet* poses) {
+void MapRenderer::prefetchArt(const game::World& w, const float* view, const InfantrySheet* poses,
+                              const std::function<bool(bool, int)>& asModel) {
     constexpr int kRadius = 1;
     auto inView = [&](std::int32_t fx, std::int32_t fy) {  // 16.16 world px, a 96 px margin
         if (!view) return true;
@@ -742,6 +777,7 @@ void MapRenderer::prefetchArt(const game::World& w, const float* view, const Inf
         for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
             const auto& unit = side.units[i];
             if (!unit.alive || unit.type < 0 || unit.type >= formats::kMaxUnitTypes || !inView(unit.posX, unit.posY)) continue;
+            if (asModel(false, unit.type)) continue;
             const auto& u = templates_.bin.units[unit.type];
             // Avoid streaming a whole second set of walk cycles for the animated figures.
             // drawUnit can still request an individual frame on demand if the sheet is full.
@@ -769,6 +805,7 @@ void MapRenderer::prefetchArt(const game::World& w, const float* view, const Inf
         for (int i = side.firstBuilding; i >= 0; i = side.nextObject(i)) {
             const auto& b = side.buildings[i];
             if (!b.alive || b.type < 0 || b.type >= formats::kMaxBuildingTypes || !inView(b.posX, b.posY)) continue;
+            if (asModel(true, b.type)) continue;
             const auto& t = templates_.bin.buildings[b.type];
             if (t.buildingArt >= 0 && std::size_t(t.buildingArt) < templates_.buildingArtFirstFrame.size())
                 sprites_.prefetch(templates_.buildingArtFirstFrame[std::size_t(t.buildingArt)] + 1, house, kRadius);  // base, main, ...
@@ -892,6 +929,7 @@ void MapRenderer::drawExplosions(const game::World& w, const Camera& cam, bool h
             if (e.type < 0 || e.type >= formats::kMaxExplosions) continue;
             // Modern effects draw their own explosions, muzzle flashes and smoke (Effects::replacesExplosion).
             if (effects_ && effects_->replacesExplosion(e.type)) continue;
+            if (sandworms_ && effects_->wormMaw(e.type) && sandworms_->sequence().replaces(e)) continue;
             const int house = (e.flags & 0x8) ? sideColour(w, side.id) : -1;
             const int frame = templates_.animationArtFirstFrame[e.type] + e.frame;
             // Blit selection in Blitexplosions order: 2 subtract, 4 brighten, 0x10 50 %, 0x40 red
@@ -1095,6 +1133,20 @@ void MapRenderer::drawFlyers(const game::World& w, const Camera& cam, int pass) 
         return sprites_.get(templates_.unitArtFirstFrame[t.unitArt] + animFrame * dirs + t.directionFrames[facing & 31], house);
     };
     auto height = [](std::int32_t z) { return (game::fixToPixel(z)) & 0xff; };
+    auto drawAirborne = [&](const Sprite& sp, const game::Unit& u, float x, float y) {
+        const float h = float(height(u.posZ));
+        DeathHandLeg leg;
+        if (packAnchors && deathHandLeg(w, u, leg, packAnchors) && leg.hatch) {
+            const auto body = deathHandSprite(leg, x, y, h);
+            const float ox = std::round(float(sp.frame->x) * cam.zoom);
+            const float oy = std::round(float(sp.frame->y) * cam.zoom * body.heightScale);
+            const float sx = std::round(body.x * cam.zoom - std::round(cam.x * cam.zoom)) - ox;
+            const float sy = std::round(body.y * cam.zoom - std::round(cam.y * cam.zoom)) - oy;
+            blitScreen(sp, sx, sy, cam.zoom, Blend::Normal, 0, {ox, oy}, body.heightScale);
+            return;
+        }
+        blitUnit(sp, x, y - h, cam);
+    };
     // Large maps: a flyer starting / ending its flight fades (FlyerFade); its ghosts (removed by the simulation) fly on.
     struct FadeScope {
         float& a;
@@ -1135,7 +1187,7 @@ void MapRenderer::drawFlyers(const game::World& w, const Camera& cam, int pass) 
                 if (!sp) return;
                 const float x = unitPx(u.posX), gy = unitPx(u.posY);
                 flyerDrawn_ = true;
-                if (!(u.flags & 0x40) || (u.flags & 0x20000)) blitUnit(*sp, x, gy - float(height(u.posZ)), cam);
+                if (!(u.flags & 0x40) || (u.flags & 0x20000)) drawAirborne(*sp, u, x, gy);
                 else blitUnit(*sp, x, gy, cam, Blend::Silhouette);
                 if (u.flags & 0x20000000) {
                     const auto& d = side.deliveries[std::size_t(u.lastMoved % 10)];
@@ -1152,10 +1204,10 @@ void MapRenderer::drawFlyers(const game::World& w, const Camera& cam, int pass) 
             const Sprite* sp = bodySprite(u.type, u.animFrame, u.facing, sideColour(w, side.id));
             if (!sp) return;
             redrawHit_ = false;
-            blitUnit(*sp, unitPx(u.posX), unitPx(u.posY) - float(height(u.posZ)), cam);
+            drawAirborne(*sp, u, unitPx(u.posX), unitPx(u.posY));
             flyerDrawn_ = true;
             // 0x42a5d0 draws no box; drawn again over a body drawn again (flyerRedraw_).
-            if (u.selected && !classicSelection && (!flyerRedraw_ || redrawHit_)) drawSelection(w, u, cam);
+            if (u.selected && !classicSelection && (!flyerRedraw_ || redrawHit_)) drawSelection(u, cam);
         });
 }
 
@@ -1354,8 +1406,8 @@ void MapRenderer::blitUnit(const Sprite& sp, float anchorX, float anchorY, const
 }
 
 void MapRenderer::blitScreen(const Sprite& sp, float sx, float sy, float zoom, Blend mode, float degrees,
-                             SDL_FPoint centre) {
-    SDL_FRect dst{sx, sy, std::round(sp.drawW * zoom), std::round(sp.drawH * zoom)};
+                             SDL_FPoint centre, float heightScale) {
+    SDL_FRect dst{sx, sy, std::round(sp.drawW * zoom), std::round(sp.drawH * zoom * heightScale)};
     const Sprite::Level& lv = sp.levels.empty() ? Sprite::Level{sp.texture, sp.shadow, 1} : sp.level(zoom);
     SDL_Texture* tex = lv.texture;
     // A flyer drawn again over the ground's lights (drawFlyers, flyerRedraw_): only its body and only where a
@@ -1882,7 +1934,7 @@ static void buildingFootprint(const formats::BuildingTemplate& t, const game::Bu
     hh = float((y1 - y0 + 1) * 16) - 4;
 }
 
-// The Emperor barracks follows the owner, the Imperial heavy factory follows the template.
+// The Emperor barracks follows who built it (game::looksImperial), the Imperial heavy factory follows the template.
 // Apply the same offset to the main image, base, damaged frames and ambient motion.
 int MapRenderer::houseVariant(const game::World& w, const game::Building& bld) const {
     const ArtPack* pack = sprites_.artPack();
@@ -1892,7 +1944,7 @@ int MapRenderer::houseVariant(const game::World& w, const game::Building& bld) c
     const char* name = templates_.bin.buildingNames[bld.type];
     const std::string_view n(name, strnlen(name, sizeof templates_.bin.buildingNames[bld.type]));
     const int first = templates_.buildingArtFirstFrame[t.buildingArt];
-    return pack->buildingVariant(first, w.sides()[std::size_t(bld.side)].house, n);
+    return pack->buildingVariant(first, game::looksImperial(bld, w.sides()[std::size_t(bld.side)].house), n);
 }
 
 // Building art layout (FUN_004606d0): [base][normal 0..N-1][damaged 0..N-1].
@@ -1914,7 +1966,7 @@ void MapRenderer::drawBuildingBase(const game::World& w, const game::Building& b
     // the main image (0x427d50); before that only the build-up frames show. A redesigned building
     // (Modern build-up) raises its base with the main art from the start.
     const bool modern = packBuildup(w, bld);
-    if (!modern && (bld.flags & 0x6) && bld.buildupCounter / 3 < t.buildupFramesToShow) return;
+    if (!modern && (bld.flags & kRising) && buildupFrame(templates_, bld) < t.buildupFramesToShow) return;
     const int house = sideColour(w, bld.side);
     const int first = templates_.buildingArtFirstFrame[t.buildingArt];
     const int n = templates_.bin.buildingArtDirections[t.buildingArt];
@@ -1922,7 +1974,7 @@ void MapRenderer::drawBuildingBase(const game::World& w, const game::Building& b
     int frame = hv + first;
     // Base-only arts show their damaged frame below half health.
     const bool baseOnly = !sprites_.get(first + 1, house);
-    const bool belowHalf = bld.health * 2 < static_cast<std::int32_t>(t.hitPoints);
+    const bool belowHalf = bld.health * 2 < game::wholeHealth(bld, std::int32_t(t.hitPoints));
     if (baseOnly && belowHalf && n > 0) frame = first + 1 + n;
     // A pack base frame with its own damaged picture (ArtPack::damagedBaseFrame: a barracks' doorway cut).
     if (!baseOnly && belowHalf && sprites_.artPack() && sprites_.artPack()->hasFrame(hv + ArtPack::damagedBaseFrame(first)))
@@ -1937,7 +1989,7 @@ void MapRenderer::drawBuildingBase(const game::World& w, const game::Building& b
             if (!lineSp) lineSp = sp;
             const float lineY = float(bld.tileY * 32 + t.artHeight - lineSp->frame->y);
             const float cut = buildupCut(*lineSp, lineY, float(bld.tileY * 32 + t.artHeight), cam, p);
-            prepareBuildup(w, bld, p);
+            prepareBuildup(w, bld, p, lineY);
             const float bx0 = float(bld.tileX * 32), bx1 = float(bld.tileX * 32 + t.artWidth);
             if (baseOnly) drawBuildupRubble(bld, bx0, bx1, cut, cam, p, 0);
             blitBuildup(*sp, wx, wy, cam, cut);
@@ -1964,7 +2016,7 @@ void MapRenderer::drawBuildingBase(const game::World& w, const game::Building& b
 // Modern build-up (render/buildup_fx.hpp): the building's main art is redesigned (an art-pack frame)
 // and the pack has no build-up frames of its own, so the original's (1998 art) are not shown.
 bool MapRenderer::packBuildup(const game::World& w, const game::Building& bld) {
-    if (!(bld.flags & 0x6) || classicSelection) return false;
+    if (!(bld.flags & kRising) || classicSelection) return false;
     const auto& t = templates_.bin.buildings[bld.type];
     if (t.buildingArt < 0 || t.buildingArt >= formats::kMaxBuildingArt) return false;
     const int house = sideColour(w, bld.side);
@@ -1972,8 +2024,11 @@ bool MapRenderer::packBuildup(const game::World& w, const game::Building& bld) {
     const Sprite* main = sprites_.get(houseVariant(w, bld) + first + 1, house);
     if (!main) main = sprites_.get(first, house);  // base-only arts
     if (!main || !main->fromPack) return false;
+    // On site can animate the finished pack artwork even if a pack also
+    // supplies a custom construction sequence. Other modes keep that sequence.
+    if (onSite && dropInType(t)) return true;
     if (t.buildupArt >= formats::kMaxBuildingTypes) return true;
-    const Sprite* bsp = sprites_.get(templates_.buildupArtFirstFrame[t.buildupArt] + bld.buildupCounter / 3, house);
+    const Sprite* bsp = sprites_.get(templates_.buildupArtFirstFrame[t.buildupArt] + buildupFrame(templates_, bld), house);
     return !(bsp && bsp->fromPack);
 }
 
@@ -1996,11 +2051,17 @@ float MapRenderer::buildupCut(const Sprite& sp, float worldY, float baseY, const
     return base - buildupReveal(p) * (base - sy);
 }
 
-void MapRenderer::prepareBuildup(const game::World& w, const game::Building& bld, float p) {
+void MapRenderer::prepareBuildup(const game::World& w, const game::Building& bld, float p, float top) {
     const auto& t = templates_.bin.buildings[bld.type];
     BuildupLook& L = buildup_;
     L.seed = std::uint32_t(bld.side * 1009 + bld.index * 7919 + bld.type * 31 + bld.tileX * 131 + bld.tileY * 337);
     L.reveal = buildupReveal(p);
+    L.site = onSite && dropInType(t);
+    if (L.site) {
+        L.top = top;
+        L.panelHeight = std::max(float(bld.tileY * 32 + t.artHeight) - top, 1.f);
+        L.house = sprites_.colours()[std::clamp(sideColour(w, bld.side), 0, formats::kColourRows - 1)][8];
+    }
     L.artHeight = float(t.artHeight);
     const BuildupFootprint f = buildupFootprint(t, bld.tileX, bld.tileY);
     L.fx0 = f.x0;
@@ -2046,12 +2107,45 @@ void MapRenderer::blitBuildup(const Sprite& sp, float worldX, float worldY, cons
     const Sprite::Level& lv = sp.levels.empty() ? Sprite::Level{sp.texture, sp.shadow, 1} : sp.level(z);
     if (w <= 0 || h <= 0 || !lv.texture) return;
     const BuildupLook& L = buildup_;
+    if (L.site) {
+        // Aprons may extend past the last solid cell. Start at the edge
+        // of the painted floor so a couple of detached pixels do not
+        // appear on an empty slab before the carriers reach it.
+        if (L.reveal <= 0) return;
+        const float base = (L.top + L.panelHeight) * z - std::round(cam.y * z);
+        const float apron = std::max(0.f, sy + h - base);
+        cutS += apron * std::max(0.f, 1 - 9 * L.reveal);
+    }
     const float cut = std::clamp(cutS, sy, sy + h);
     const int cols = std::clamp(int(std::ceil(sp.drawW / 2.0f)), 1, 256);
     collapseV_.clear();
     collapseI_.clear();
     // Columns from the broken top edge down by bandH screen px (< 0: to the bottom of the sprite).
     auto strip = [&](float bandH, SDL_FColor top, SDL_FColor bottom) {
+        if (L.site) {
+            // The same world-aligned cuts on the base, main art and turret.
+            // Two independent edges per joint keep the sides of each section vertical.
+            const float stride = (L.fx1 - L.fx0) / 6;
+            for (int i = 0; i < 6; ++i) {
+                auto split = [&](int n) {
+                    return std::clamp((L.fx0 + n * stride - worldX) / sp.drawW, 0.f, 1.f);
+                };
+                const float left = i == 0 ? 0.f : split(i), right = i == 5 ? 1.f : split(i + 1);
+                const float raised = site::panel((i + .5f) / 6, L.reveal);
+                if (raised <= 0) continue;
+                const float offset = L.reveal - raised;
+                const float yt = std::clamp(cutS + offset * L.panelHeight * z, sy, sy + h);
+                const float yb = bandH < 0 ? sy + h : std::min(yt + bandH, sy + h);
+                if (right <= left || yb <= yt) continue;
+                const int a = int(collapseV_.size());
+                for (float u : {left, right}) {
+                    collapseV_.push_back({{sx + w * u, yt}, top, {u, (yt - sy) / h}});
+                    collapseV_.push_back({{sx + w * u, yb}, bottom, {u, (yb - sy) / h}});
+                }
+                collapseI_.insert(collapseI_.end(), {a, a + 2, a + 3, a, a + 3, a + 1});
+            }
+            return;
+        }
         const int b0 = int(collapseV_.size());
         for (int i = 0; i <= cols; ++i) {
             const float fu = float(i) / float(cols);
@@ -2086,7 +2180,11 @@ void MapRenderer::blitBuildup(const Sprite& sp, float worldX, float worldY, cons
     }
     strip(-1, white, white);
     flush(lv.texture, SDL_BLENDMODE_BLEND);
-    if (L.reveal < 1) {
+    if (L.site && L.reveal < 1) {
+        const float k = std::clamp((1.f - L.reveal) * 9.f, 0.f, 1.f);
+        strip(2.f * z, {1, .77f, .43f, .7f * k}, {.37f, .24f, .14f, 0});
+        flush(lv.texture, SDL_BLENDMODE_ADD);
+    } else if (L.reveal < 1) {
         // The fresh edge: the art's own pixels in a dusty tint of the ground, fading downwards.
         const float k = std::clamp((1.0f - L.reveal) * 8.0f, 0.0f, 1.0f);
         const SDL_FColor dust{L.sand[0] * 0.8f, L.sand[1] * 0.78f, L.sand[2] * 0.74f, 0.85f * k};
@@ -2129,13 +2227,18 @@ void MapRenderer::drawBuildupRubble(const game::Building& bld, float x0, float x
             SDL_SetTextureColorModFloat(puffTex_, 1, 1, 1);
             SDL_SetTextureAlphaModFloat(puffTex_, 1);
         }
+        if (L.site) drawSiteRig(cam, p, true);
         return;
     }
     // The heap: each rock's contact shadow, then the rock (one batch, back to front).
     static thread_local std::vector<BuildupRock> rocks;
-    buildupRocks(L.seed, BuildupFootprint{L.fx0, L.fy0, L.fx1, L.fy1}, L.artHeight, p, (cutS + oy) / z, rocks);
-    if (!rockTex_) rockTex_ = makeBuildupRockTexture(r_);
-    if (rockTex_ && !rocks.empty()) {
+    if (L.site) {
+        drawSiteRig(cam, p, false);
+    } else {
+        buildupRocks(L.seed, BuildupFootprint{L.fx0, L.fy0, L.fx1, L.fy1}, L.artHeight, p, (cutS + oy) / z, rocks);
+        if (!rockTex_) rockTex_ = makeBuildupRockTexture(r_);
+    }
+    if (!L.site && rockTex_ && !rocks.empty()) {
         collapseV_.clear();
         collapseI_.clear();
         auto quad = [&](float cx, float by, float s, int shape, SDL_FColor c) {
@@ -2185,6 +2288,7 @@ void MapRenderer::drawBuildupRubble(const game::Building& bld, float x0, float x
         if (v < 0.45f && L.reveal > 0.02f && L.reveal < 0.98f) {  // at the edge
             wx = x0 + span * (0.12f + 0.76f * u);
             wy = (cutS + oy) / z + 2;
+            if (L.site) wy += (L.reveal - site::panel((wx - L.fx0) / fw, L.reveal)) * L.panelHeight;
         } else {  // off the heap
             wx = L.fx0 + fw * (0.08f + 0.84f * u);
             wy = L.fy0 + fh * (0.45f + 0.5f * q);
@@ -2213,7 +2317,12 @@ void MapRenderer::drawBuildupRubble(const game::Building& bld, float x0, float x
         const float f = float(ph - std::floor(ph)), t = f * kSparkLife;
         const float u = rnd(slot, i, 4), v = rnd(slot, i, 5);
         const float x = sx0 + span * z * (0.15f + 0.7f * u) + (v - 0.5f) * 30.0f * t * z;
-        const float y = cutS + (-(12.0f + 14.0f * v) * t + 60.0f * t * t) * z;
+        float edge = cutS;
+        if (L.site) {
+            const float pos = (x0 + span * (.15f + .7f * u) - L.fx0) / fw;
+            edge += (L.reveal - site::panel(pos, L.reveal)) * L.panelHeight * z;
+        }
+        const float y = edge + (-(12.0f + 14.0f * v) * t + 60.0f * t * t) * z;
         const float s = (1.6f + 1.2f * v) * z * (1.0f - 0.5f * f);
         const SDL_FRect dst{x - s, y - s, 2 * s, 2 * s};
         SDL_SetTextureColorModFloat(weldTex_, kSpark[0], kSpark[1], kSpark[2]);
@@ -2281,7 +2390,7 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
     int mainFrame = first + 1 + f;
     // An Emperor-owned barracks: the pack's house-variant frames (main, damaged, life; houseVariant).
     const int hv = houseVariant(w, bld);
-    if (bld.health * 2 < static_cast<std::int32_t>(b.hitPoints) && sprites_.get(hv + first + 1 + n + wallFrame, house))
+    if (bld.health * 2 < game::wholeHealth(bld, std::int32_t(b.hitPoints)) && sprites_.get(hv + first + 1 + n + wallFrame, house))
         mainFrame = first + 1 + n + wallFrame;  // damaged
 
     const bool hasBarrel = b.barrelArt >= 0 && b.barrelArt < formats::kMaxBuildingArt;
@@ -2305,15 +2414,17 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
     const Sprite* animSp = nullptr;
     bool animAdditive = false;
 
-    constexpr std::uint32_t kBuildupOrSelling = 0x6, kAnimPermanentOrOnce = 0x30, kHasAnimation = 0x40,
+    constexpr std::uint32_t kAnimPermanentOrOnce = 0x30, kHasAnimation = 0x40,
                             kAnimAlpha = 0x800000;
     // Modern build-up of a redesigned building: its finished art rises (buildup_fx.hpp); < 0 = none.
     const float buildP = packBuildup(w, bld) ? buildupProgress(templates_, bld, buildupTickFrac(w)) : -1.0f;
     if (buildP >= 0) {
         // no original build-up frames (1998 art): mainSp / barrelSp stay the finished art
-    } else if (bld.flags & kBuildupOrSelling) {
+    } else if (sitePlain(templates_, bld)) {
+        // (a wall on its site: no build-up art, it is cut below)
+    } else if (bld.flags & kRising) {
         // Build-up / selling: buildupImg[template.buildupArt][counter/3] (rendering.md §3 pass B).
-        const int k = bld.buildupCounter / 3;
+        const int k = buildupFrame(templates_, bld);
         const Sprite* bsp = b.buildupArt < formats::kMaxBuildingTypes
                                 ? sprites_.get(templates_.buildupArtFirstFrame[b.buildupArt] + k, house, greyFlash)
                                 : nullptr;
@@ -2372,7 +2483,7 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
         if (!mainSp) return nullptr;  // base-only art: drawBuildingBase raises it
         const float my = float(anchorY + shiftY - mainSp->frame->y);
         const float cut = buildupCut(*mainSp, my, float(anchorY), cam, buildP);
-        prepareBuildup(w, bld, buildP);
+        prepareBuildup(w, bld, buildP, my);
         drawBuildupRubble(bld, float(anchorX), float(anchorX + b.artWidth), cut, cam, buildP, 0);
         blitBuildup(*mainSp, float(anchorX + shiftX - mainSp->frame->x), my, cam, cut);
         if (barrelSp)
@@ -2382,13 +2493,29 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
         return mainSp;
     }
     glowK_ = buildingGlowK(w, bld);
+    // "Construction: On site": a wall grows from the ground up, everything above its share is cut off.
+    const bool cutWall = mainSp && sitePlain(templates_, bld);
+    SDL_Rect keepClip{};
+    const bool hadClip = cutWall && SDL_RenderClipEnabled(r_);
+    if (cutWall) {
+        if (hadClip) SDL_GetRenderClipRect(r_, &keepClip);
+        const float z = cam.zoom, top = float(anchorY + shiftY - mainSp->frame->y), share = siteShare(bld, buildupTickFrac(w));
+        const int y = int(std::round((top + float(mainSp->frame->height) * (1 - share) - cam.y) * z));
+        SDL_Rect part{int(std::floor((float(anchorX) - cam.x) * z)) - 64, y, int(std::ceil(float(b.artWidth) * z)) + 128,
+                      std::max(1, int(std::ceil((top + float(mainSp->frame->height) - cam.y) * z)) - y + 32)};
+        if (hadClip) SDL_GetRectIntersection(&part, &keepClip, &part);
+        SDL_SetRenderClipRect(r_, &part);
+    }
     if (mainSp) blit(*mainSp, float(anchorX + shiftX - mainSp->frame->x), float(anchorY + shiftY - mainSp->frame->y), cam, flash);
-    glowK_ = 0;
+    if (cutWall) SDL_SetRenderClipRect(r_, hadClip ? &keepClip : nullptr);
+    // A tower's aiming lamp turns with the head. Its baked emission follows the same power
+    // and damage as the footing, before we clear the multiplier for unrelated overlays.
     if (barrelSp) blit(*barrelSp, float(anchorX + shiftX - barrelSp->frame->x), float(anchorY + shiftY - barrelSp->frame->y), cam, flash);
+    glowK_ = 0;
     // Building life of a redesign pack (ArtPack::lifeFrame, docs/enhanced-graphics.md "Building life"): its fans /
     // turbines turn in a loop of overlay frames over the intact main frame while the base has power (a power plant
     // always); render only - the clock is the effect clock (game ticks), 2 ticks per frame.
-    if (mainSp && mainFrame == first + 1 + f && !(bld.flags & kBuildupOrSelling) && sprites_.artPack()) {
+    if (mainSp && mainFrame == first + 1 + f && !(bld.flags & kRising) && sprites_.artPack()) {
         const int n = sprites_.artPack()->lifeFrames(mainFrame, hv);
         const auto& sd = w.sides()[bld.side];
         const bool powered = b.powerConsumption < 0 || sd.powerDemand <= 0 || sd.powerPercent >= 100;
@@ -2406,12 +2533,12 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
     // A redesigned building with fx_weld anchors (rendered pack): weld flashes in its new works
     // instead of the original overlay, which was painted for the original art.
     // (models.ini overlay = keep: the pack's own overlay frames stay, the flashes are drawn over them.)
-    const bool weld = animSp && !(bld.flags & kBuildupOrSelling) && packAnchors &&
+    const bool weld = animSp && !(bld.flags & kRising) && packAnchors &&
                       packAnchors->buildingAnchors(w, bld.side, bld.index, "fx_weld", weldTmp_) && !weldTmp_.empty();
     if (weld && !packAnchors->buildingOverlayKeep(bld.type)) animSp = nullptr;
     // models.ini `overlay = off`: the original overlay does not fit the redesigned art (and the pack
     // has no frames of its own for it); `glow = blink` lets the frame's glow layer blink instead.
-    if (animSp && !(bld.flags & kBuildupOrSelling) && packAnchors && packAnchors->buildingOverlayOff(bld.type)) animSp = nullptr;
+    if (animSp && !(bld.flags & kRising) && packAnchors && packAnchors->buildingOverlayOff(bld.type)) animSp = nullptr;
     if (animSp) {
         glowK_ = buildingGlowK(w, bld);  // overlay frames with a glow layer (the star port's landing lights)
         blit(*animSp, float(anchorX - animSp->frame->x), float(anchorY - animSp->frame->y), cam,
@@ -2420,7 +2547,7 @@ const Sprite* MapRenderer::drawBuilding(const game::World& w, const game::Buildi
     }
     if (weld) drawWeldFlashes(w, bld, cam);
     // Working lamps / launch flame of a redesigned building (fx_work*, fx_launch*: render/weld_fx.hpp).
-    if (packAnchors && !(bld.flags & kBuildupOrSelling)) drawWorkLamps(w, bld, cam);
+    if (packAnchors && !(bld.flags & kRising)) drawWorkLamps(w, bld, cam);
     // Repairing (flag 1): wrench icon DAT_006dc468 centred on the main image (or the base
     // image), blinking with (MyIndex + gGameTicks) & 0x20 (BlitVehicles, before the box).
     if (repairing) {
@@ -2552,7 +2679,7 @@ bool MapRenderer::drawMachinery(int side, int index, const Camera& cam) {
 }
 
 void MapRenderer::drawModelTile(const ModelSheet& sheet, int tile, int cells, float x, float y, const Camera& cam,
-                                float scale, float opacity, bool translucent, float light) {
+                                float scale, float opacity, bool translucent, float light, float lintel) {
     const float z = cam.zoom * scale;
     const float sx = x * cam.zoom - std::round(cam.x * cam.zoom);
     const float sy = y * cam.zoom - std::round(cam.y * cam.zoom);
@@ -2560,7 +2687,20 @@ void MapRenderer::drawModelTile(const ModelSheet& sheet, int tile, int cells, fl
     auto draw = [&](bool shadow, SDL_FRect dst, float alpha) {
         alpha *= opacity * fadeAlpha_;  // (fadeAlpha_: a fog of war / large map fade)
         const auto xy = sheet.source(tile, shadow);
-        const SDL_FRect src{float(xy.x), float(xy.y), float(sheet.pitch * cells), float(sheet.pitch * cells)};
+        SDL_FRect src{float(xy.x), float(xy.y), float(sheet.pitch * cells), float(sheet.pitch * cells)};
+        // The large doorway cut in the Enhanced base also contains part
+        // of the roof. Keep the rig and its shadow below the visible arch.
+        if (lintel > 0) {
+            const float top = lintel * cam.zoom - std::round(cam.y * cam.zoom);
+            if (top >= dst.y + dst.h) return;
+            if (top > dst.y) {
+                const float cut = src.h * (top - dst.y) / dst.h;
+                src.y += cut;
+                src.h -= cut;
+                dst.h -= top - dst.y;
+                dst.y = top;
+            }
+        }
         // Premultiplied coverage. The roof takes light off the uniform, leaving
         // it opaque. The projected shadow weakens as it enters the same shade.
         const float colour = alpha * light;
@@ -2631,7 +2771,7 @@ void MapRenderer::drawUnit(const game::World& w, const game::Unit& unit, const C
         if (slot.tile >= 0) {
             if (slot.alpha > 0)
                 drawModelTile(*infantrySheet, slot.tile, 1, ax, ay + kInfantryFootY - slot.door.inset(), cam,
-                              infantryScale, slot.alpha, flash == Blend::Half, slot.door.light());
+                              infantryScale, slot.alpha, flash == Blend::Half, slot.door.light(), slot.door.lintel);
             return;
         }
     }
@@ -2929,26 +3069,61 @@ void MapRenderer::drawBar(float x, float y, float bw, float bh, float frac) {
     SDL_RenderFillRect(r_, &bar);
 }
 
-// Enhanced: building health bars (selected ones always, others per Damaged / Always) with
-// corner brackets around selected buildings, and unselected unit bars (Always), drawn above the
-// objects and under the shroud.
+float MapRenderer::infantryAnchorY(const game::Unit& u) const {
+    float y = unitPx(u.posY - u.posZ);
+    if (u.state != game::UnitState::LeavingBuilding) return y;
+    if (infantrySheet) {
+        const auto slot = infantrySheet->slot(u.side, u.index);
+        if (slot.tile >= 0) y -= slot.door.inset();
+    } else {
+        for (const auto& d : doorInsets_)
+            if (d.side == u.side && d.index == u.index && d.born == u.bornTick) return y - d.inset;
+    }
+    return y;
+}
+
+void MapRenderer::keepInfantryInsets(const game::World& w) {
+    doorInsets_.clear();
+    if (!infantrySheet) return;
+    for (const auto& side : w.sides())
+        for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
+            const auto& u = side.units[std::size_t(i)];
+            if (u.state != game::UnitState::LeavingBuilding) continue;
+            const auto slot = infantrySheet->slot(u.side, u.index);
+            if (slot.tile >= 0 && slot.door.inset() > 0) doorInsets_.push_back({u.side, u.index, u.bornTick, slot.door.inset()});
+        }
+}
+
 // The Enhanced infantry sheet stands taller than the legacy hit box.
 // Keep a veteran's chevrons, group and bar together just above the helmet,
 // including the first few steps out of the doorway.
-float MapRenderer::unitBarGap(const game::World& w, const game::Unit& u, float zoom, float z) const {
-    const float gap = std::round(5 * z);
-    if (!w.veterancy() || !infantrySheet || !templates_.bin.units[u.type].isInfantry) return gap;
-    const auto slot = infantrySheet->slot(u.side, u.index);
-    return slot.tile < 0 ? gap : gap + std::round((5 * infantryScale + slot.door.inset()) * zoom);
+UnitOverlay MapRenderer::overlayFor(const game::Unit& u, float zoom, float ox, float oy, float z) const {
+    const auto& t = templates_.bin.units[u.type];
+    const float y = t.isInfantry ? infantryAnchorY(u) : unitPx(u.posY - u.posZ);
+    return unitOverlay(std::round(unitPx(u.posX) * zoom - ox), std::round(y * zoom - oy),
+                       t.healthBarSize, t.isInfantry != 0, infantryScale, zoom, z);
 }
 
-int MapRenderer::buildingArtTop(const game::World& w, const game::Building& b, int firstRow) {
+static int buildingBarTop(const game::Building& b, const formats::BuildingTemplate& t, int yOffset) {
+    return b.tileY * 32 + t.artHeight - yOffset -
+           buildingBarLift(t.specialBehavior == kSpecialBehaviorSilo, t.barrelArt >= 0 && t.barrelArt < formats::kMaxBuildingArt);
+}
+
+BuildingTops MapRenderer::buildingTopsFor(const game::World& w, const game::Building& b, int firstRow) {
     const auto& t = templates_.bin.buildings[b.type];
-    int top = (b.tileY + firstRow) * 32;
-    if (t.buildingArt >= 0 && t.buildingArt < formats::kMaxBuildingArt)
-        if (const Sprite* main = sprites_.get(templates_.buildingArtFirstFrame[t.buildingArt], sideColour(w, b.side)))
-            top = std::min(top, b.tileY * 32 + t.artHeight - main->frame->y);
-    return top;
+    const int top = (b.tileY + firstRow) * 32;
+    if (t.buildingArt < 0 || t.buildingArt >= formats::kMaxBuildingArt) return {top, top};
+    // The first frame is the apron. Take the main frame's header so
+    // extra transparent padding in an Enhanced pack cannot move the bar.
+    const int first = templates_.buildingArtFirstFrame[t.buildingArt];
+    const auto* main = sprites_.frame(first + 1);
+    if (!main || main->empty()) main = sprites_.frame(first);
+    // A house-specific replacement can have a different roof altogether.
+    if (const int hv = houseVariant(w, b))
+        if (const auto* sp = sprites_.get(hv + first + 1, sideColour(w, b.side))) main = sp->frame;
+    if (!main || main->empty()) return {top, top};
+    return buildingTops(top, b.tileY * 32 + t.artHeight - main->y, t.specialBehavior == kSpecialBehaviorSilo,
+                        t.barrelArt >= 0 && t.barrelArt < formats::kMaxBuildingArt);
 }
 
 std::uint32_t MapRenderer::houseRgb(const game::World& w, int side) const {
@@ -2993,10 +3168,13 @@ void MapRenderer::drawInfantryHalos(const game::World& w, const Camera& cam) {
             if (showShroud && (!w.inBounds(tx, ty) || (w.shroudOf(playerSide, tx, ty) & 15) == 1)) continue;
             const std::uint32_t c = houseRgb(w, u.side);
             SDL_SetTextureColorMod(haloTex_, Uint8(c & 0xFF), Uint8((c >> 8) & 0xFF), Uint8((c >> 16) & 0xFF));
-            SDL_SetTextureAlphaModFloat(haloTex_, u.side == playerSide ? 0.75f : 0.6f);
+            InfantrySheet::Door door{};
+            if (infantrySheet && !classicSelection && u.state == game::UnitState::LeavingBuilding)
+                door = infantrySheet->slot(u.side, u.index).door;
+            SDL_SetTextureAlphaModFloat(haloTex_, (u.side == playerSide ? 0.75f : 0.6f) * (1 - door.remaining));
             // (the feet: the unit position; the ring a little wider than the soldier, flattened by the view)
             const float rw = 8.5f * infantryScale * z, rh = 6.0f * infantryScale * z;
-            const float cx = unitPx(u.posX) * z - ox, cy = (unitPx(u.posY) + 2.5f * infantryScale) * z - oy;
+            const float cx = unitPx(u.posX) * z - ox, cy = (unitPx(u.posY) + 2.5f * infantryScale - door.inset()) * z - oy;
             const SDL_FRect d{cx - rw, cy - rh, 2 * rw, 2 * rh};
             SDL_RenderTexture(r_, haloTex_, nullptr, &d);
         }
@@ -3131,12 +3309,13 @@ void MapRenderer::drawUnitSilhouettes(const game::World& w, const Camera& cam, c
 
 // Settings::softMapEdge (Nixon, Discord; the PS1 version's vignette): the map's outermost cells fade to black
 // instead of ending at a hard line - a 1.5-cell gradient along each edge, over the objects and under the shroud.
-void MapRenderer::drawSoftMapEdge(const game::World& w, const Camera& cam) {
+void MapRenderer::drawSoftMapEdge(const game::World& w, const Camera& cam, int viewW, int viewH) {
     const float z = cam.zoom, ox = std::round(cam.x * z), oy = std::round(cam.y * z);
     const float W = float(w.width() * 32) * z, H = float(w.height() * 32) * z, d = 48.0f * z;
     const float x0 = -ox, y0 = -oy, x1 = x0 + W, y1 = y0 + H;
-    // Each strip: the outer side opaque-ish, the inner side clear; the corners where two strips meet stay square
-    // (the darker of the two would need a max blend: two alpha layers there read the same at these values).
+    // Skip fully invisible strips. SDL 3.4's software renderer can try to make a negative-size
+    // surface when it clips a blended triangle entirely outside the viewport.
+    if (x1 <= 0 || y1 <= 0 || x0 >= viewW || y0 >= viewH) return;
     const SDL_FColor outer{0, 0, 0, 0.85f}, inner{0, 0, 0, 0};
     auto quad = [&](SDL_FPoint a, SDL_FPoint b, SDL_FPoint c, SDL_FPoint e, SDL_FColor ca, SDL_FColor cb, SDL_FColor cc,
                     SDL_FColor ce) {
@@ -3145,10 +3324,14 @@ void MapRenderer::drawSoftMapEdge(const game::World& w, const Camera& cam) {
         SDL_RenderGeometry(r_, nullptr, v, 4, idx, 6);
     };
     // Mitred strips (the corner triangles split along the diagonal), so a corner is one smooth fade.
-    quad({x0, y0}, {x1, y0}, {x1 - d, y0 + d}, {x0 + d, y0 + d}, outer, outer, inner, inner);  // top
-    quad({x0 + d, y1 - d}, {x1 - d, y1 - d}, {x1, y1}, {x0, y1}, inner, inner, outer, outer);  // bottom
-    quad({x0, y0}, {x0 + d, y0 + d}, {x0 + d, y1 - d}, {x0, y1}, outer, inner, inner, outer);  // left
-    quad({x1 - d, y0 + d}, {x1, y0}, {x1, y1}, {x1 - d, y1 - d}, inner, outer, outer, inner);  // right
+    if (y0 + d > 0)
+        quad({x0, y0}, {x1, y0}, {x1 - d, y0 + d}, {x0 + d, y0 + d}, outer, outer, inner, inner);  // top
+    if (y1 - d < viewH)
+        quad({x0 + d, y1 - d}, {x1 - d, y1 - d}, {x1, y1}, {x0, y1}, inner, inner, outer, outer);  // bottom
+    if (x0 + d > 0)
+        quad({x0, y0}, {x0 + d, y0 + d}, {x0 + d, y1 - d}, {x0, y1}, outer, inner, inner, outer);  // left
+    if (x1 - d < viewW)
+        quad({x1 - d, y0 + d}, {x1, y0}, {x1, y1}, {x1 - d, y1 - d}, inner, outer, outer, inner);  // right
 }
 
 void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
@@ -3161,10 +3344,16 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
             if (!b.alive || b.state == 17 || (b.flags & 0x100000) || fogHidesBuilding(w, b)) continue;
             const auto& t = templates_.bin.buildings[b.type];
             if (t.specialBehavior == game::building_behaviour::kConcrete || t.hitPoints == 0) continue;
-            const float frac = std::clamp(float(b.health) / float(t.hitPoints), 0.f, 1.f);
+            const float frac = std::clamp(float(b.health) / float(game::wholeHealth(b, std::int32_t(t.hitPoints))), 0.f, 1.f);
             // 1/2 damaged, 3 always, 4 the hovered one (render/selection.hpp healthBarShown)
             const bool hovered = hoverBuildingSide == b.side && hoverBuilding == i;
             if (!healthBarShown(healthBars, false, b.selected, frac < 1.0f, hovered)) continue;
+            if (classicSelection) {
+                // A selected object's bar and brackets were already drawn in display-list order.
+                if (!b.selected && (!showShroud || (w.shroudOf(playerSide, b.tileX, b.tileY) & 15) != 1))
+                    drawClassicBuildingSelection(w, b, nullptr, cam);
+                continue;
+            }
             // The whole footprint (tilesOccupiedAll: the art including its skirt rows), the same
             // box for every building type; the bar centred over it at the top of the drawn art
             // (the original anchors its box there too: Y - main.yoff, rendering.md §3).
@@ -3180,16 +3369,13 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
             if (c1 < 0) { c0 = r0 = 0; c1 = r1 = 0; }
             const float x0 = std::round((b.tileX + c0) * 32 * zoom - ox) + 1;
             const float x1 = std::round((b.tileX + c1 + 1) * 32 * zoom - ox) - 1;
-            const float fy0 = std::round((b.tileY + r0) * 32 * zoom - oy) + 1;
             const float y1 = std::round((b.tileY + r1 + 1) * 32 * zoom - oy) - 1;
-            const int artTop = buildingArtTop(w, b, r0);
-            const float barH = std::round(3 * z);
+            const int artTop = buildingTopsFor(w, b, r0).bar;
+            const auto [top, barH, y0] = buildingOverlay(artTop, zoom, oy, z);
             const float width = std::max(8.0f, x1 - x0 - std::round(6 * zoom));
             const float left = std::round((x0 + x1 - width) / 2);
-            const float top = std::round(artTop * zoom - oy) - barH - std::round(3 * z);
             if (b.selected) {
                 // Corner brackets around the footprint (as the unit brackets), the bar on top.
-                const float y0 = std::min(fy0, std::round(artTop * zoom - oy) + 1);
                 const float len = std::round(std::min(8 * z, (x1 - x0) / 4));
                 const float th = std::max(1.0f, std::round(z));  // arm thickness, with a dark outline
                 SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
@@ -3210,7 +3396,7 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
                 if ((b.flags & 0x80) && b.side == playerSide)
                     drawPrimaryBadge(badgeSkin, x0 + std::round(14 * z), y0 + std::round(8 * z), z);
             }
-            drawBar(left, top, width, std::round(3 * z), frac);
+            drawBar(left, top, width, barH, frac);
             // Own refinery (16) / silo (8): the side's spice storage as pips under the bar, the
             // original's selected-building pips (N - 1 slots, filled = min(spice * N / capacity, N - 1)).
             if (b.selected && b.side == playerSide && side.maxStorage > 0 &&
@@ -3220,8 +3406,7 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
                 drawPipRow(left, top + barH + std::round(2 * z), width, std::round(3 * z), filled, n - 1, z);
             }
         }
-        // Own units' control-group badges, left of the health bar (drawSelection's bar for selected
-        // units: no altitude; the Always bar below: posY - posZ).
+        // Group badges and other markers follow the same anchor as the visible bar.
         auto* groupFont = badgeSkin ? badgeSkin->font(true) : nullptr;
         if (groupNumbers > 0 && groupFont && &side == &w.sides()[playerSide])
             for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
@@ -3229,13 +3414,8 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
                 const int grp = groupOf(u);
                 if (!u.alive || grp < 1 || grp > 10 || (u.flags & 0x1200100) || u.state == game::UnitState::Dead) continue;
                 if (!u.selected && groupNumbers != 2) continue;
-                const auto& t = templates_.bin.units[u.type];
-                float bx = unitPx(u.posX), by = unitPx(u.selected ? u.posY : u.posY - u.posZ), half = t.isInfantry ? 9.0f : 14.0f;
-                if (t.isInfantry) infantryBox(bx, by, infantryScale, bx, by, half);
-                const float cx = std::round(bx * zoom - ox);
-                const float cy = std::round(by * zoom - oy);
-                const float h = std::round(half * zoom);
-                drawGroupBadge(r_, groupFont, grp, cx - h - std::round(2 * z), cy - h - unitBarGap(w, u, zoom, z) + std::round(1.5f * z), z);
+                const auto box = overlayFor(u, zoom, ox, oy, z);
+                drawGroupBadge(r_, groupFont, grp, box.cx - box.half - std::round(2 * z), box.barY + std::round(1.5f * z), z);
             }
         // Sandworms (Settings::wormHealthBar; MrChaser, strategyfun): never selectable nor drawn (NOT_DRAWN), so the
         // loop below skips them; with the option their bar floats over the wormsign on a visible cell.
@@ -3271,17 +3451,17 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
             const bool bar = healthBarShown(healthBars, true, u.selected, u.health < std::int64_t(t.hitPoints), hovered);
             if (!bar && !u.experience) continue;
             const int tx = u.posX >> 21, ty = u.posY >> 21;
-            const bool hidden = (u.experience || waiting) && showShroud &&
+            const bool hidden = (classicSelection || u.experience || waiting) && showShroud &&
                                 (!w.inBounds(tx, ty) || (w.shroudOf(playerSide, tx, ty) & 15) == 1);
+            if (classicSelection) {
+                if (bar && !u.selected && !hidden) drawClassicUnitSelection(w, u, cam);
+                continue;
+            }
             const auto marker = veteranMarker(w, u, playerSide, bar, hidden);
             const bool lift = showAirliftBadge(u, playerSide, bar, hidden);
             if ((!bar || u.selected) && !marker.rank && !lift) continue;
-            float bx = unitPx(u.posX), by = unitPx(u.selected ? u.posY : u.posY - u.posZ), half = t.isInfantry ? 9.0f : 14.0f;
-            if (t.isInfantry) infantryBox(bx, by, infantryScale, bx, by, half);
-            const float cx = std::round(bx * zoom - ox);
-            const float cy = std::round(by * zoom - oy);
-            const float h = std::round(half * zoom);
-            const float top = cy - h - unitBarGap(w, u, zoom, z);
+            const auto box = overlayFor(u, zoom, ox, oy, z);
+            const float cx = box.cx, h = box.half, top = box.barY;
             if (bar && !u.selected)  // drawSelection already drew the selected bar
                 drawBar(cx - h, top, 2 * h, std::round(3 * z),
                         std::clamp(float(u.health) / float(t.hitPoints), 0.f, 1.f));
@@ -3291,24 +3471,21 @@ void MapRenderer::drawHealthBars(const game::World& w, const Camera& cam) {
     }
 }
 
-void MapRenderer::drawSelection(const game::World& w, const game::Unit& unit, const Camera& cam) {
+void MapRenderer::drawSelection(const game::Unit& unit, const Camera& cam) {
     // Corner brackets around the unit cell plus a health bar (modern-style overlay).
     // The box follows the unit's size on screen (h ~ the zoom); the bracket arms, bar heights
     // and gaps grow only gently (sqrt, at most 2x) so zoomed-in overlays stay thin.
     const float zoom = cam.zoom;
-    const auto& tmpl = templates_.bin.units[unit.type];
-    // Infantry drawn bigger (infantryScale): the box grows with the figure, about its feet (infantryBox).
-    float bx = unitPx(unit.posX), by = unitPx(unit.posY), half = tmpl.isInfantry ? 9.0f : 14.0f;
-    if (tmpl.isInfantry) infantryBox(bx, by, infantryScale, bx, by, half);
-    const float cx = std::round(bx * zoom - std::round(cam.x * zoom));
-    const float cy = std::round(by * zoom - std::round(cam.y * zoom));
-    const float z = std::round(std::clamp(std::sqrt(zoom), 1.0f, 2.0f) * 2) / 2;  // 1, 1.5 or 2
-    const float h = std::round(half * zoom), len = std::round(4 * z);
-    const float xs[2] = {cx - h, cx + h}, ys[2] = {cy - h, cy + h};
-    if (boldSelection) {
+    const float z = std::round(std::clamp(std::sqrt(zoom), 1.0f, 2.0f) * 2) / 2;
+    const auto box = overlayFor(unit, zoom, std::round(cam.x * zoom), std::round(cam.y * zoom), z);
+    const float cx = box.cx, cy = (box.top + box.bottom) * 0.5f, h = box.half;
+    const float maxArm = std::max(1.f, std::min(h, (box.bottom - box.top) * 0.5f) - 1);
+    const float len = std::min(maxArm, std::round(4 * z));
+    const float xs[2] = {cx - h, cx + h}, ys[2] = {box.top, box.bottom};
+    if (boldSelection && maxArm >= 3) {
         // Bold marks (Settings::boldSelection; CTLN7, Discord): arms 2 px+ thick and a little longer, each with a
         // dark 1 px outline so they read on light sand as on dark rock - as the building brackets.
-        const float th = std::max(2.0f, std::round(1.5f * z)), bl = std::round(5 * z);
+        const float th = std::max(2.0f, std::round(1.5f * z)), bl = std::min(maxArm, std::round(5 * z));
         SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
         for (int pass = 0; pass < 2; ++pass) {
             const float o = pass == 0 ? 1 : 0;
@@ -3335,7 +3512,7 @@ void MapRenderer::drawSelection(const game::World& w, const game::Unit& unit, co
     }
     const auto& t = templates_.bin.units[unit.type];
     const float frac = t.hitPoints ? std::clamp(float(unit.health) / float(t.hitPoints), 0.f, 1.f) : 1.f;
-    const SDL_FRect back{cx - h, cy - h - unitBarGap(w, unit, zoom, z), 2 * h, std::round((boldSelection ? 4 : 3) * z)};
+    const SDL_FRect back{cx - h, box.barY, 2 * h, std::round((boldSelection ? 4 : 3) * z)};
     const SDL_FRect bar{back.x, back.y, back.w * frac, back.h};
     if (boldSelection) {  // a dark frame round the bar
         const SDL_FRect frame{back.x - 1, back.y - 1, back.w + 2, back.h + 2};
@@ -3351,29 +3528,28 @@ void MapRenderer::drawSelection(const game::World& w, const game::Unit& unit, co
     // Own harvester: spice load (Unit +0x29, 0..7 blobs) as 7 pips under the box, green when
     // loaded and black when empty like the 7 classic pips (BlitVehicles 0x428e30, behaviour 1).
     if (t.specialBehavior == 1 && unit.side == playerSide)
-        drawPipRow(cx - h, std::round(cy + h + 2 * z), 2 * h, std::round(3 * z), std::min<int>(unit.byte29, 7), 7, z);
-    (void)w;
+        drawPipRow(cx - h, std::round(box.bottom + 2 * z), 2 * h, std::round(3 * z), std::min<int>(unit.byte29, 7), 7, z);
 }
 
 // Classic selection overlay (BlitVehicles 0x428e30, per display-list entry right after its
 // sprites): bar background DAT_00789198[hbSize] at (x0, y0), corner brackets, and the HP fill
 // as two lines (y0+1, y0+2) from x0+1, (bar.w - 3) * HP / maxHP + 1 pixels long; green
 // (0,200,0), yellow (220,220,0) below 1/2, red (200,0,0) below 1/3 (0x516690/538/53c).
-void MapRenderer::drawClassicBox(int x0, int y0, int s, std::int32_t hp, std::int32_t maxHp, const Camera& cam) {
+void MapRenderer::drawClassicBox(int x0, int y0, int s, std::int32_t hp, std::int32_t maxHp, const Camera& cam, bool selected) {
     s = std::clamp(s, 0, 5);
     const int boxH = kSelectionBoxHeight[s];
     const Sprite* bar = sprites_.get(kFrameHealthBar + s, -1);
-    const Sprite* tl = sprites_.get(kFrameBracketTL, -1);
-    const Sprite* tr = sprites_.get(kFrameBracketTR, -1);
-    const Sprite* bl = sprites_.get(kFrameBracketBL, -1);
-    const Sprite* br = sprites_.get(kFrameBracketBR, -1);
-    if (!bar || !tr) return;
-    const int barW = bar->frame->width, trW = tr->frame->width, trH = tr->frame->height;
+    const Sprite* tr = selected ? sprites_.get(kFrameBracketTR, -1) : nullptr;
+    if (!bar || (selected && !tr)) return;
+    const int barW = bar->frame->width;
     blit(*bar, float(x0), float(y0), cam);
-    if (tl) blit(*tl, float(x0), float(y0 + 4), cam);
-    blit(*tr, float(x0 - trW + barW), float(y0 + 4), cam);
-    if (bl) blit(*bl, float(x0), float(y0 - trH + 4 + boxH), cam);
-    if (br) blit(*br, float(x0 - trW + barW), float(y0 - trH + 4 + boxH), cam);
+    if (tr) {
+        const int trW = tr->frame->width, trH = tr->frame->height;
+        if (const auto* tl = sprites_.get(kFrameBracketTL, -1)) blit(*tl, float(x0), float(y0 + 4), cam);
+        blit(*tr, float(x0 - trW + barW), float(y0 + 4), cam);
+        if (const auto* bl = sprites_.get(kFrameBracketBL, -1)) blit(*bl, float(x0), float(y0 - trH + 4 + boxH), cam);
+        if (const auto* br = sprites_.get(kFrameBracketBR, -1)) blit(*br, float(x0 - trW + barW), float(y0 - trH + 4 + boxH), cam);
+    }
     if (maxHp <= 0) return;
     const int fill = static_cast<std::int8_t>(((barW - 3) * hp) / maxHp);  // stored as a char
     if (hp < maxHp / 3) SDL_SetRenderDrawColor(r_, 200, 0, 0, 255);
@@ -3405,10 +3581,9 @@ void MapRenderer::drawClassicUnitSelection(const game::World& w, const game::Uni
     const int boxH = kSelectionBoxHeight[s];
     const int x = game::fixToPixel(unit.posX), y = game::fixToPixel(unit.posY - unit.posZ);
     const int x0 = x - bar->frame->width / 2;
-    int y0 = y - ((boxH * 5) >> 3);
-    if (t.isInfantry) y0 -= 8;
-    drawClassicBox(x0, y0, s, unit.health, static_cast<std::int32_t>(t.hitPoints), cam);
-    if (unit.side != playerSide) return;
+    const int y0 = y - unitBarLift(boxH, t.isInfantry != 0);
+    drawClassicBox(x0, y0, s, unit.health, static_cast<std::int32_t>(t.hitPoints), cam, unit.selected);
+    if (!unit.selected || unit.side != playerSide) return;
     int groupUp = 6;
     if (t.specialBehavior == 1) {  // harvester: 7 spice pips (Unit +0x29)
         drawPips(x0, y0 - 1 + boxH, unit.byte29, 7, cam);
@@ -3439,11 +3614,9 @@ void MapRenderer::drawClassicBuildingSelection(const game::World& w, const game:
     if (!main && t.buildingArt >= 0 && t.buildingArt < formats::kMaxBuildingArt)
         main = sprites_.get(templates_.buildingArtFirstFrame[t.buildingArt], sideColour(w, bld.side));
     const int x0 = bld.tileX * 32;
-    int y0 = bld.tileY * 32 + t.artHeight - (main ? main->frame->y : 0);
-    if (t.specialBehavior == 5) y0 -= 6;   // silo
-    if (t.barrelArt >= 0 && t.barrelArt < formats::kMaxBuildingArt) y0 -= 12;
-    drawClassicBox(x0, y0, s, bld.health, static_cast<std::int32_t>(t.hitPoints), cam);
-    if (bld.side != playerSide) return;
+    const int y0 = buildingBarTop(bld, t, main ? main->frame->y : 0);
+    drawClassicBox(x0, y0, s, bld.health, static_cast<std::int32_t>(t.hitPoints), cam, bld.selected);
+    if (!bld.selected || bld.side != playerSide) return;
     const Sprite* tr = sprites_.get(kFrameBracketTR, -1);
     const int trH = tr ? tr->frame->height : 0;
     if (bld.flags & 0x80)  // PRIMARY
@@ -3480,6 +3653,8 @@ void MapRenderer::drawMarker(const game::MapObject& o, const Camera& cam) {
 }
 
 void MapRenderer::forgetWorld() {
+    // A replacement world can have the same or a later tick.
+    resetEffects();
     if (soft_) soft_->forgetWorld();
 }
 

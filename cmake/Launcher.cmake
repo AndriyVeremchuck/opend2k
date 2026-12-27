@@ -11,9 +11,13 @@ if(D2K_IOS OR ANDROID)
     return()
 endif()
 
+# A standalone launcher can run before the first game is installed. It needs both CJK fonts and their licences.
+set(D2K_LAUNCHER_FONTS ko-KR/NotoSansKR-Regular.ttf zh-CN/NotoSansSC-Regular.ttf)
+
 set(D2K_LAUNCHER_SOURCES
     src/launcher/launcher_main.cpp
     src/launcher/launcher_core.cpp
+    src/launcher/launcher_place.cpp
     src/launcher/launcher_update.cpp
     src/platform/http_client.cpp
     src/platform/pack_update.cpp
@@ -40,7 +44,7 @@ endif()
 
 function(d2k_launcher_setup t)
     target_link_libraries(${t} PRIVATE d2k_core SDL3::SDL3 ${D2K_LAUNCHER_HTTP_LIBS})
-    target_compile_definitions(${t} PRIVATE ${D2K_LAUNCHER_HTTP_DEFS} "D2K_VERSION=\"${PROJECT_VERSION}\"")
+    target_compile_definitions(${t} PRIVATE ${D2K_LAUNCHER_HTTP_DEFS} "D2K_VERSION=\"${PROJECT_VERSION}${D2K_VERSION_SUFFIX}\"")
     d2k_project_options(${t})
     d2k_warnings(${t})
 endfunction()
@@ -89,6 +93,14 @@ elseif(APPLE)
             MACOSX_BUNDLE_ICON_FILE "OpenD2K.icns"
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/../Frameworks")
+        foreach(_font IN LISTS D2K_LAUNCHER_FONTS)
+            get_filename_component(_lang "${_font}" DIRECTORY)
+            set(_dest "$<TARGET_BUNDLE_CONTENT_DIR:opend2k_launcher_app>/Resources/assets/lang/${_lang}")
+            add_custom_command(TARGET opend2k_launcher_app POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${_dest}"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/assets/lang/${_font}"
+                    "${CMAKE_SOURCE_DIR}/assets/lang/${_lang}/OFL.txt" "${_dest}" VERBATIM)
+        endforeach()
         add_custom_command(TARGET opend2k_launcher_app POST_BUILD
             COMMAND ${CMAKE_COMMAND}
                 -DAPP=$<TARGET_BUNDLE_DIR:opend2k_launcher_app>
@@ -101,4 +113,12 @@ elseif(APPLE)
 else()
     set_target_properties(opend2k-launcher PROPERTIES INSTALL_RPATH "$ORIGIN")
     install(TARGETS opend2k-launcher RUNTIME DESTINATION launcher COMPONENT launcher EXCLUDE_FROM_ALL)
+endif()
+
+if(NOT APPLE)
+    foreach(_font IN LISTS D2K_LAUNCHER_FONTS)
+        get_filename_component(_lang "${_font}" DIRECTORY)
+        install(FILES "${CMAKE_SOURCE_DIR}/assets/lang/${_font}" "${CMAKE_SOURCE_DIR}/assets/lang/${_lang}/OFL.txt"
+                DESTINATION "launcher/assets/lang/${_lang}" COMPONENT launcher EXCLUDE_FROM_ALL)
+    endforeach()
 endif()

@@ -1,1 +1,1 @@
-frames=40 cols=5 w=360 h=225 fps=10
+frames=80 cols=8 w=360 h=225 fps=10

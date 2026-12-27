@@ -17,6 +17,7 @@ struct LinkConditions {
     double loss = 0;        // probability a datagram is dropped
     double duplicate = 0;   // probability a datagram arrives twice
     std::uint32_t minLatencyMs = 0, maxLatencyMs = 0;  // uniform per datagram (different = reordering)
+    std::size_t maxBytes = 0;  // larger datagrams never arrive, as on a route that drops fragments (0 = no limit)
 };
 
 class LoopbackNetwork {

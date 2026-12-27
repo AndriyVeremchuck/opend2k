@@ -1,4 +1,5 @@
 #include "render/effects.hpp"
+#include "render3d/sandworm.hpp"
 #include "render/cloak.hpp"
 
 #include "render/death_hand_flight.hpp"
@@ -1574,6 +1575,27 @@ void Effects::drawWormSand(const Camera& cam, SDL_Texture* ground) {
         if (indices.empty()) return;
         if (ground) SDL_RenderGeometry(r_, ground, vGround_.data(), int(vGround_.size()), indices.data(), int(indices.size()));
         SDL_RenderGeometry(r_, nullptr, vAlpha_.data(), int(vAlpha_.size()), indices.data(), int(indices.size()));
+        if (bank.back.empty()) return;
+        // The same exposed plates seen from above. Fade only the edge that
+        // intersects the moving sand. The body itself stays opaque.
+        indices.clear();
+        vAlpha_.resize(bank.back.size());
+        const int row = bank.across;
+        for (int i = 0; i < int(bank.back.size()); ++i) {
+            const auto& p = bank.back[i];
+            const float light = std::max(0.f, 0.72f * p.nz - 0.49f * p.nx - 0.49f * p.ny);
+            const float grain = hashf(std::uint32_t(i), 123) - 0.5f;
+            const float tint = (0.32f + 0.78f * light + 0.13f * grain) * p.tone;
+            SDL_FColor c{0.76f * tint, 0.52f * tint, 0.31f * tint, std::clamp(p.depth * 0.84f, 0.f, 1.f)};
+            const float top = p.z - p.depth + std::max(0.f, p.depth) * 0.66f;
+            const SDL_FPoint point{p.x * z - ox, (p.y - top * wormsign::Sand::kLift2D) * z - oy};
+            vAlpha_[std::size_t(i)] = {point, c, {}};
+            if (i < row || !(i % row)) continue;
+            const int a = i - row;
+            if (std::max({p.depth, bank.back[i - 1].depth, bank.back[a].depth, bank.back[a - 1].depth}) > 0)
+                indices.insert(indices.end(), {a - 1, i - 1, i, a - 1, i, a});
+        }
+        if (!indices.empty()) SDL_RenderGeometry(r_, nullptr, vAlpha_.data(), int(vAlpha_.size()), indices.data(), int(indices.size()));
     });
     SDL_SetRenderDrawBlendMode(r_, prev);
 }
@@ -1995,8 +2017,9 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
             if (e.type < 0 || e.type >= int(exClass_.size())) continue;
             const ExClass c = exClass_[e.type];
             float x = float(e.posX) / 65536.0f, y = float(e.posY) / 65536.0f, z = float(e.posZ) / 65536.0f;
-            // 3D: the Death Hand's trail puffs follow its drawn arc (render/death_hand_flight.hpp).
-            if (c == ExClass::DhmTrail && cardTilt_ >= 0) deathHandTrailPoint(w, s, x, y, z, x, y, z);
+            // Move the Death Hand trail with the rocket in 3D and with marked hatches in Enhanced.
+            if (c == ExClass::DhmTrail && (cardTilt_ >= 0 || anchors_))
+                deathHandTrailPoint(w, s, x, y, z, x, y, z, anchors_, cardTilt_ < 0);
             // Vehicle hulks (render/effects_hulks.cpp): every new death flash on the ground, in view or not (a
             // hulk is there when the view scrolls to it), not under the shroud.
             if (hulksOn_ && fresh && c == ExClass::Whiten && z < 8 && !(e.flags & game::explosion_flags::kDrift) &&
@@ -2044,7 +2067,9 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
                     continue;
                 }
                 if (c == ExClass::WormMaw) {
-                    spawnWormStrike(w, atlas, x, y, cam, viewW, viewH);
+                    // An animated victim stays intact until it lands back in the mouth.
+                    const bool debris = !epicSandworm_ && !(breaches2D_ && breaches2D_->replaces(e));
+                    spawnWormStrike(w, atlas, x, y, cam, viewW, viewH, debris);
                     continue;
                 }
                 if (c == ExClass::WormDust) {
@@ -2146,13 +2171,14 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
                 ss.ox = ss.oy = ss.oz = ss.d0 = 0;
                 ss.infantry = false;
                 ss.pairedFlash = false;
-                if (!first && b.firerIndex >= 0 && b.firerIndex < int(side.links.size()) &&
-                    side.links[std::size_t(b.firerIndex)].kind == game::SlotKind::Unit) {
+                const auto kind = b.firerIndex >= 0 && b.firerIndex < int(side.links.size())
+                                      ? side.links[std::size_t(b.firerIndex)].kind : game::SlotKind::Free;
+                if (!first && (kind == game::SlotKind::Unit || kind == game::SlotKind::Building)) {
                     const auto& ls = lastShot_[std::size_t(s)];
                     const std::uint32_t now = w.gameTicks();
                     EffectAnchor m;
                     bool have = false;
-                    if (b.firerIndex < int(ls.size()) && ls[std::size_t(b.firerIndex)].valid &&
+                    if (b.firerIndex < int(ls.size()) && ls[std::size_t(b.firerIndex)].kind == kind &&
                         ls[std::size_t(b.firerIndex)].tick + 2 >= now) {
                         const auto& shot = ls[std::size_t(b.firerIndex)];
                         m = shot.at;
@@ -2168,8 +2194,10 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
                         ss.oy = m.y - y;
                         ss.oz = m.z - z;
                         ss.d0 = d0;
-                        const int type = side.units[std::size_t(b.firerIndex)].type;
-                        ss.infantry = type >= 0 && type < formats::kMaxUnitTypes && t_.bin.units[type].isInfantry;
+                        if (kind == game::SlotKind::Unit) {
+                            const int type = side.units[std::size_t(b.firerIndex)].type;
+                            ss.infantry = type >= 0 && type < formats::kMaxUnitTypes && t_.bin.units[type].isInfantry;
+                        }
                     }
                 }
             }

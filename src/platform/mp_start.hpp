@@ -4,10 +4,13 @@
 // GameStart / World, never from settings.ini.
 
 #include "game/lockstep.hpp"
+#include "net/lobby.hpp"
 #include "platform/game_data.hpp"
 #include "platform/settings.hpp"
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace d2k::platform {
@@ -21,5 +24,17 @@ std::uint32_t lobbyRules2Of(const Settings& s);
 // base.sk.aiPlayers computer players; lobby values from base.sk, rules from the host's settings.
 game::MpStart hotSeatStart(const GameStart& base, const std::vector<int>& players, const Settings& host,
                            std::uint32_t seed, const std::vector<std::uint32_t>& freeColours = {});
+// A split screen game (docs/split-screen.md section 9): players 1 and 2 on this machine, then base.sk's computer players; no
+// input delay, no limits on pauses, the rules from the host's settings (`base` decides movement and the AI when it sets
+// them). names: "Player 1", "Player 2" in the player's language.
+game::MpStart splitStartOf(const GameStart& base, const Settings& host, std::uint32_t seed, std::uint64_t dataHash,
+                           const std::array<std::string, 2>& names);
+
+// Both players on this machine: one clock (no input delay, no limits on pauses), the host's speed and time of day.
+void splitClockInto(game::MpStart& m, const Settings& host);
+
+// A co-op mission in split screen (docs/split-screen.md section 18): `set` holds the analysed mission and the chosen co-op
+// mode; rules, difficulty, player 2's house and colour come from `host`. The names and the seed: App::prepareSplit.
+game::MpStart splitMissionStart(net::LobbySettings set, const Settings& host);
 
 }  // namespace d2k::platform

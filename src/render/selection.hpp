@@ -16,17 +16,66 @@
 
 namespace d2k::render {
 
+// The PC selection brackets and health background (0x4e3e48, re/notes/rendering.md).
+inline constexpr int kSelectionBoxHeight[6] = {19, 24, 32, 64, 96, 32};
+inline constexpr float kSoldierFoot = 4;
+// Enhanced infantry are scaled from the feet, including their hit target.
+struct InfantryBox {
+    float cx, cy, half;
+};
+constexpr InfantryBox infantryBox(float x, float y, float scale) {
+    const float half = kSelectionBoxHeight[0] * .5f * scale;
+    return {x, y + kSoldierFoot - half, half};
+}
+// Does a click at (px, py) pick this enlarged soldier? The box is roomier than the figure and reaches into the cell
+// north of him, so what else lies under the pointer decides: a vehicle there keeps its click (an attack on it must not
+// become a move to the soldier), over a building only the figure itself counts (his helmet in the barracks door).
+enum class UnderPointer { Ground, Building, Vehicle };
+constexpr bool infantryHit(const InfantryBox& b, float scale, float px, float py, UnderPointer under) {
+    const float dx = px < b.cx ? b.cx - px : px - b.cx, dy = py < b.cy ? b.cy - py : py - b.cy;
+    if (under == UnderPointer::Vehicle || dx > b.half || dy > b.half) return false;
+    return under == UnderPointer::Ground || dx <= 5.0f * scale;
+}
+constexpr int unitBarLift(int boxHeight, bool infantry) {
+    return ((boxHeight * 5) >> 3) + (infantry ? 8 : 0);
+}
+
+// Tops in map coordinates. A turret's barrel and the lip above its
+// pedestal can enter the neighbouring cell without hiding a vehicle there.
+struct BuildingTops {
+    int solid, bar;
+};
+constexpr int buildingBarLift(bool silo, bool turret) {
+    return (silo ? 6 : 0) + (turret ? 12 : 0);
+}
+constexpr BuildingTops buildingTops(int footprint, int frame, bool silo, bool turret) {
+    const int bar = frame - buildingBarLift(silo, turret);
+    return {turret || frame > footprint ? footprint : frame, bar > footprint ? footprint : bar};
+}
+
+// Enhanced overlays use screen pixels.
+struct BuildingOverlay {
+    float barY, barH, bracketY;
+};
+BuildingOverlay buildingOverlay(int roof, float zoom, float oy, float uiScale);
+
+struct UnitOverlay {
+    float cx, half, top, bottom, barY;
+};
+UnitOverlay unitOverlay(float x, float y, int size, bool infantry, float infantryScale, float zoom, float uiScale);
+
 // A kind of unit the player never selects or commands (carryall, frigate, ornithopter, Death Hand, sandworm, bird).
 bool unitNeverSelectable(const game::World& w, const game::Unit& u);
 // The unit may be selected now: alive, not dead / carried / flying / gone (unit_flags::kExcluded), and not a kind
 // above.
 bool unitSelectable(const game::World& w, const game::Unit& u);
-// Bottom-left corner of a panel covering the upper right of the view, in
-// the same coordinates as the box. By default nothing is covered.
+// The upper panel in box coordinates. With an inset HUD, units beyond its
+// right edge are on the battlefield again. By default nothing is covered.
 struct PanelCorner {
     float left = std::numeric_limits<float>::max();
     float bottom = 0;
-    bool covers(float x, float y) const { return x >= left && y < bottom; }
+    float right = std::numeric_limits<float>::max();
+    bool covers(float x, float y) const { return x >= left && x < right && y < bottom; }
 };
 
 // Modern click / box select in world pixels: selects `side`'s selectable units whose position lies in

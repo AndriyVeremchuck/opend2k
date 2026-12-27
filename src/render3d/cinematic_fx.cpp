@@ -4,6 +4,7 @@
 #include "game/world.hpp"
 #include "render/effects.hpp"
 #include "render3d/gpu.hpp"
+#include "render3d/mobile_quality.hpp"
 #include "render3d/shader_blobs.hpp"
 #include "render3d/terrain.hpp"
 #include "render3d/vehicle_flash.hpp"
@@ -222,6 +223,10 @@ bool CinematicFx::init(SDL_GPUTextureFormat color, SDL_GPUTextureFormat depth, S
 }
 
 void CinematicFx::reset() {
+    lastTick_ = 0;
+    stall_ = dt_ = 0;
+    lifeClock_ = 0;
+    pins_.clear();
     welds_.clear();
     previousTiles_.clear();
     workLights_.clear();
@@ -1537,7 +1542,7 @@ void CinematicFx::placementRings(const game::World& w, const Terrain& terr, cons
             }
             if (!demoNow) {
                 if (!buildingsPrimed_ || !on) continue;
-                if (!(b.flags & game::building_flags::kBuildup) || b.buildupCounter > 12) continue;
+                if (!game::isSite(b) && (!(b.flags & game::building_flags::kBuildup) || b.buildupCounter > 12)) continue;
             }
             const float x0 = float(b.tileX) * 32, y0 = float(b.tileY) * 32;
             const float x1 = float(b.maxX + 1) * 32, y1 = float(b.maxY + 1) * 32;
@@ -1646,11 +1651,8 @@ void CinematicFx::placementRing(const game::World& w, const Terrain& terr, float
 void CinematicFx::update(const render::Effects& fx, const game::World& w, const Terrain& terr, float frameDt,
                          const Hidden& hidden, const render::EffectAnchors& anchors) {
     ++frame_;
-    if (w.gameTicks() < lastTick_) {  // a new world (restart, load): look at its buildings afresh
-        seenBuildings_.clear();
-        buildingsPrimed_ = false;
-        tracks_.clear();
-    }
+    // A rewind in the same world also discards scorch marks and pending bursts.
+    if (w.gameTicks() < lastTick_) reset();
     // Effect time follows the game: frames without a new game tick for a while = paused.
     float dt = std::clamp(frameDt, 0.0f, 0.1f);
     if (w.gameTicks() == lastTick_) {
@@ -3054,11 +3056,17 @@ void CinematicFx::prepare(SDL_GPUCommandBuffer* cmd, const Frame& f, const rende
     inst_.clear();
     inst_.reserve(order_.size() * kFloats);
     const std::uint32_t mainOrders = mainCount_;
+    const float viewPixels = f.viewW * f.viewH;
+    float puffPixels = 0;
     for (const Order& ord : order_) {
         const bool shadow = ord.idx < 0;
         const Part& p = parts_[std::size_t(shadow ? -1 - ord.idx : ord.idx)];
         const float t = std::clamp(p.age / p.life, 0.0f, 1.0f);
         const float size = p.size0 + (p.size1 - p.size0) * (1 - (1 - t) * (1 - t));
+        if (ord.set == 3 && puffPixels < viewPixels) {
+            const Vec3 v = p.p - f.eye;
+            puffPixels += visiblePuffPixels(dot(v, f.right), dot(v, f.up), ord.depth, size, f.projScale, f.viewW, f.viewH);
+        }
         float a = p.a;
         if (p.fadeIn > 0) a *= smooth01(t / p.fadeIn);
         a *= 1 - smooth01((t - (1 - p.fadeOut)) / std::max(1e-3f, p.fadeOut));
@@ -3132,6 +3140,7 @@ void CinematicFx::prepare(SDL_GPUCommandBuffer* cmd, const Frame& f, const rende
         if (p.mode == kScorch || p.mode == kRing) mainCount_ += std::uint32_t(emitGroundMark(vals, terr) - 1);
         else inst_.insert(inst_.end(), vals, vals + kFloats);
     }
+    preferHalf_ = useHalfParticles(puffPixels, viewPixels, halfActive_);
     drawn_ = texReady && !render::Effects::hideParticles() ? std::uint32_t(inst_.size() / kFloats) : 0;
     // D2K_FX_STATS=1: particles drawn and the screen pixels they cover (mean over 120 frames).
     static const bool stats = std::getenv("D2K_FX_STATS") != nullptr;

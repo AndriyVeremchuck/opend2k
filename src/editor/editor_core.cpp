@@ -1355,9 +1355,10 @@ void EditorCore::apply(const EditorAction& a) {
             applyResize();
             return;
         }
-        if (d == Dialog::Share && a.id == kBtnExport) {
+        if (d == Dialog::Share && (a.id == kBtnExport || a.id == kBtnWorkshop)) {
+            if (!share_.shareable() || (a.id == kBtnWorkshop && !share_.workshopProblem.empty())) return;
             closeDialog();
-            request_ = {EditorRequest::Export};
+            request_ = {a.id == kBtnExport ? EditorRequest::Export : EditorRequest::Workshop};
             return;
         }
         if (d == Dialog::Generator && a.id == kBtnNewSeed) {
@@ -1699,10 +1700,16 @@ Dialog EditorCore::dialogModel() const {
                 d.textArgs = {std::to_string(si.changedPercent)};
             }
         }
+        if (si.shareable() && !si.workshopProblem.empty()) {
+            d.text = "This map can be shared, but not yet in the workshop. %s";
+            d.textArgs = {si.workshopProblem};
+        }
         line("In a multiplayer lobby, your shareable user maps are sent to the other players automatically.");
-        line("Sharing on opend2k.com comes later.");
+        if (si.onlineWorkshop && si.shareable() && si.workshopProblem.empty()) line("Review the workshop file before publishing or saving a copy.");
         if (si.shareable()) line("Export writes the map's folder (map, mission and texts) to a folder you choose.");
         d.buttons.push_back({kBtnExport, "Export...", {}, "", false, si.shareable()});
+        d.buttons.push_back({kBtnWorkshop, si.onlineWorkshop ? "Upload..." : "Save workshop file...", {}, "", false,
+                             si.shareable() && si.workshopProblem.empty()});
         button(kBtnCancel, "Close");
         break;
     }

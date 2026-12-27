@@ -1,6 +1,7 @@
 #include "platform/sim_test.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -1315,11 +1316,13 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
     // D2K_VFX_DEMO=slabs: an 8 x 4 apron of concrete slabs (side 0) laid at tick 1 west of the
     // tile - and with D2K_VFX_DEMO=slabs-built a wind trap built in the middle of it at tick 12
     // (after the slabs were drawn): the slabs must look the same with and without the building.
+    // D2K_VFX_DEMO=slabs-hit: shell the apron at tick 12 for a restart check.
     // D2K_VFX_DEMO=slabs-buildup: that wind trap rises from the ground (its build-up animation, as a
     // placed building) - a look at the build-up art / Modern build-up. D2K_VFX_DEMO_BUILDING=<Templates
     // name> builds another building there (e.g. "ATREIDES REFINERY").
     if (const char* mode = std::getenv("D2K_VFX_DEMO");
-        mode && (std::string(mode) == "slabs" || std::string(mode) == "slabs-built" || std::string(mode) == "slabs-buildup")) {
+        mode && (std::string(mode) == "slabs" || std::string(mode) == "slabs-built" ||
+                 std::string(mode) == "slabs-hit" || std::string(mode) == "slabs-buildup")) {
         auto building = [&](const char* name) {
             for (int i = 0; i < int(T.bin.buildingCount); ++i)
                 if (std::string(T.bin.buildingNames[i]) == name) return i;
@@ -1330,6 +1333,21 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
             if (const int conc = building("HARKONNEN CONCRETE"); conc >= 0)
                 for (int y = 0; y < 4; y += 2)
                     for (int x = 0; x < 8; x += 2) world.addConcrete(0, conc, ax + x, ay + y, 0x33);
+        } else if (t == 12 && std::string(mode) == "slabs-hit") {
+            // Damage actual ground through the normal weapon path. Give the
+            // cinematic pass a lasting scorch mark at each impact as well.
+            const int gun = weapon("155MM HOWITZER"), ex = explosion("EX_BANG14");
+            for (const int dx : {2, 4, 6}) {
+                const int tx = ax + dx, ty = ay + (dx == 4 ? 1 : 2);
+                if (!world.inBounds(tx, ty)) continue;
+                const int x = tx * 32 + 16, y = ty * 32 + 16;
+                if (gun >= 0)
+                    for (int i = 0; i < 32 && world.cell(tx, ty).damage <= 16; ++i)
+                        world.damageTiles(x, y, 0, gun, 1, kNoIndex, false);
+                if (ex >= 0) world.addExplosion(0, ex, x, y, 0);
+                SDL_Log("slab hit %d,%d damage %u concrete %d", tx, ty, unsigned(world.cell(tx, ty).damage),
+                        int(bool(world.cell(tx, ty).flags & cell_flags::kConcrete)));
+            }
         } else if (t == 12 && std::string(mode) != "slabs") {
             const char* name = std::getenv("D2K_VFX_DEMO_BUILDING");
             if (const int type = building(name && *name ? name : "HARKONNEN WIND TRAP"); type >= 0) {
@@ -1391,6 +1409,7 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
     // side, 8 tiles apart; at tick 2 the armed ones attack their opposite number (walk, fire, lie
     // down and crawl under fire, die, fidget), the unarmed ones walk past - the infantry animation
     // check (3D models: docs/3d-models.md "Animation"). D2K_VFX_DEMO_ROWS=N: N squads (stress).
+    // D2K_VFX_DEMO_UNIT="LIGHT INF": isolate one type, already close enough to shoot.
     if (demo == "infantry") {
         static std::vector<std::array<int, 4>> pairs;  // type, my index, foe index, foe side
         const int me = world.mySide(), bx = cx / 32, by = cy / 32;
@@ -1402,11 +1421,15 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
             static const char* kInf[] = {"LIGHT INF", "TROOPER", "GRENADIER", "FREMEN", "SARDAUKAR", "ENGINEER", "THUMPER", "SABOTEUR"};
             const char* rowsEnv = std::getenv("D2K_VFX_DEMO_ROWS");
             const int rows = std::clamp(rowsEnv ? std::atoi(rowsEnv) : 1, 1, 12);
+            const char* only = std::getenv("D2K_VFX_DEMO_UNIT");
+            if (only && !*only) only = nullptr;
             for (int r = 0; r < rows; ++r)
                 for (int k = 0; k < int(std::size(kInf)); ++k) {
+                    if (only && std::string_view(only) != kInf[k]) continue;
                     const int type = unitType(kInf[k]);
                     if (type < 0) continue;
-                    const int y = by - 4 + k, xa = bx - 4 - r, xb = bx + 4 + r;
+                    const int y = only ? by : by - 4 + k;
+                    const int dx = (only ? 1 : 4) + r, xa = bx - dx, xb = bx + dx;
                     const int a = demoAddUnit(world, me, type, xa, y), b = demoAddUnit(world, foe, type, xb, y);
                     pairs.push_back({type, a, b, foe});
                 }
@@ -1422,6 +1445,55 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
                     demoMove(world, me, p[1], u.blockFromX + 9, u.blockFromY);
                 }
             }
+        return;
+    }
+    // D2K_VFX_DEMO=foot-drill: take a corner, turn back, approach and fire.
+    // Use an ordinary attack order so the final step, brace and first shot
+    // are the ones a player gets. D2K_VFX_DEMO_UNIT selects the soldier.
+    if (demo == "foot-drill") {
+        static int who = -1;
+        const int me = world.mySide(), bx = cx / 32, by = cy / 32;
+        if (t == 1) {
+            const char* name = std::getenv("D2K_VFX_DEMO_UNIT");
+            who = demoAddUnit(world, me, unitType(name && *name ? name : "LIGHT INF"), bx - 6, by);
+        }
+        if (who < 0 || !world.unit(me, who)) return;
+        if (t == 2) demoMove(world, me, who, bx + 4, by);
+        if (t == 72) demoMove(world, me, who, bx - 4, by + 3);
+        if (t == 143) demoMove(world, me, who, bx - 6, by + 2);
+        if (t == 218) {
+            for (int s = 0; s < kMaxSides; ++s) {
+                if (s == me || world.diplomacy(me, s) != 1) continue;
+                const int type = buildingType("ATREIDES WALL");
+                if (type >= 0 && world.inBounds(bx - 1, by + 2)) {
+                    const int target = world.addBuilding(s, type, bx - 1, by + 2, false, true, true);
+                    if (target >= 0) world.orderAttackBuilding(me, who, s, target);
+                }
+                break;
+            }
+        }
+        if (const auto* u = world.unit(me, who); u && std::getenv("D2K_VFX_DEMO_LOG"))
+            SDL_Log("drill %u %.2f %.2f %d %d", t, u->posX / 65536.0, u->posY / 65536.0, int(u->state), int(u->facing));
+        return;
+    }
+    // D2K_VFX_DEMO=foot-patrol: eight separate lanes, no enemies. Use
+    // D2K_VFX_DEMO_UNIT for one uninterrupted side view of the stride.
+    if (demo == "foot-patrol") {
+        static std::vector<std::array<int, 2>> squad;
+        const int me = world.mySide(), bx = cx / 32, by = cy / 32;
+        const char* only = std::getenv("D2K_VFX_DEMO_UNIT");
+        if (t == 1) {
+            for (const char* name : {"LIGHT INF", "TROOPER", "GRENADIER", "FREMEN", "SARDAUKAR", "ENGINEER", "THUMPER", "SABOTEUR"}) {
+                if (only && *only && std::string_view(only) != name) continue;
+                if (const int type = unitType(name); type >= 0) {
+                    const int y = only && *only ? by : by - 4 + int(squad.size());
+                    squad.push_back({demoAddUnit(world, me, type, bx - 6, y), y});
+                }
+            }
+        }
+        if (t == 2)
+            for (const auto& member : squad)
+                if (member[0] >= 0) demoMove(world, me, member[0], bx + 6, member[1]);
         return;
     }
     // D2K_VFX_DEMO=buildings: the animated buildings of the player in a row (Atreides construction
@@ -1567,6 +1639,111 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
         }
         return;
     }
+    // D2K_VFX_DEMO=service: three repair pads in the open with a damaged combat tank, harvester and quad on their way in
+    // (the arms' welds, render3d/repair_service.hpp).
+    if (demo == "service") {
+        if (t != 1) return;
+        const int me = world.mySide(), bx = cx / 32, by = cy / 32;
+        const int ty = buildingType("HARKONNEN REPAIR PAD");
+        if (ty < 0) return;
+        int x = bx - 5;
+        for (const char* name : {"HARKONNEN COMBAT TANK", "HARVESTER", "QUAD"}) {
+            const int pad = world.addBuilding(me, ty, x, by - 2, false, true, true);
+            if (const int v = unitType(name); v >= 0 && pad >= 0)
+                if (const int u = world.addUnit(me, v, x + 1, by + 2, x + 1, by + 2); u >= 0) {
+                    world.sides()[me].units[u].health = 20;
+                    world.orderRepairUnit(me, u, pad);
+                }
+            x += 4;
+        }
+        return;
+    }
+    if (demo == "fort-range") {
+        // Turn and fire both heads against the same ring of empty targets, for checking muzzle anchors
+        // in both projections. Use H5V1 with --vfx-demo --reveal --at 39 37.
+        static int mounts[2] = {-1, -1};
+        const int me = world.mySide(), bx = cx / 32, by = cy / 32;
+        for (int k = 0; k < 2; ++k) {
+            const int x = bx + k * 4 - 2;
+            if (t == 1) {
+                const int type = buildingType(k == 0 ? "HARKONNEN MEDIUM GUN TURRET" : "HARKONNEN LARGE GUN TURRET");
+                mounts[k] = type >= 0 && world.inBounds(x, by) && world.cell(x, by).buildingSide < 0
+                                  ? world.addBuilding(me, type, x, by, true, true, true) : -1;
+                const int wall = buildingType("HARKONNEN WALL");
+                if (wall >= 0)
+                    for (int dx : {-1, 1})
+                        if (world.inBounds(x + dx, by) && world.cell(x + dx, by).buildingSide < 0)
+                            world.addBuilding(me, wall, x + dx, by, true, true, true);
+            }
+            auto& buildings = world.sides()[me].buildings;
+            if (mounts[k] < 0 || mounts[k] >= int(buildings.size())) continue;
+            auto& b = buildings[mounts[k]];
+            if (!b.alive || b.type < 0 || b.type >= T.bin.buildingCount || b.tileX != x || b.tileY != by) continue;
+            if (t == 1) {
+                const char* damaged = std::getenv("D2K_VFX_DEMO_DAMAGED");
+                if (damaged && std::atoi(damaged)) b.health = std::int32_t(T.bin.buildings[b.type].hitPoints) / 3;
+            }
+            const int gun = T.bin.buildings[b.type].primaryWeapon;
+            b.facing = (t / 10 + k * 16) & 31;
+            if (t % 10 == 5 && gun >= 0 && gun < T.bin.weaponCount) {
+                const float a = float(b.facing) * (6.283185307f / 32.f);
+                const int sx = x * 32 + 16, sy = by * 32 + 16;
+                const int tx = sx + int(std::lround(102 * std::sin(a))), ty = sy - int(std::lround(102 * std::cos(a)));
+                // The demo runs before World::tick. Fire on the incoming tick so the shot log includes it.
+                if (world.inBounds(tx / 32, ty / 32)) world.addBullet(me, gun, 1, b.index, sx, sy, tx, ty);
+            }
+        }
+        return;
+    }
+    if (demo == "fort" || demo == "fort-links" || demo == "fort-paint") {
+        // One-cell defences on H5V1, --vfx-demo --at 40 40 --reveal. W,N,E,S links in bits 0..3.
+        if (t != 1) return;
+        const int bx = cx / 32, by = cy / 32, me = world.mySide();
+        const auto opt = [](const char* name, int fallback) {
+            const char* s = std::getenv(name);
+            return s && *s ? std::atoi(s) : fallback;
+        };
+        const int facing = opt("D2K_VFX_DEMO_FACING", 12);
+        const int key = std::clamp(opt("D2K_VFX_DEMO_TOWER", 1), 0, 2);
+        const bool damage = opt("D2K_VFX_DEMO_DAMAGED", 0) != 0;
+        const auto put = [&](int x, int y, int kind, int side, int dir) {
+            const char* names[] = {"WALL", "MEDIUM GUN TURRET", "LARGE GUN TURRET"};
+            const char* house = side == 0 ? "ATREIDES " : side == 2 ? "ORDOS " : "HARKONNEN ";
+            const int type = buildingType((std::string(house) + names[kind]).c_str());
+            if (!world.inBounds(bx + x, by + y) || type < 0 || world.cell(bx + x, by + y).buildingSide >= 0) return;
+            world.sides()[side].participates = true;
+            const int i = world.addBuilding(side, type, bx + x, by + y, true, true, true);
+            if (i < 0) return;
+            auto& b = world.sides()[side].buildings[i];
+            b.facing = dir & 31;
+            if (damage) b.health = std::int32_t(T.bin.buildings[type].hitPoints) / 3;
+        };
+        if (demo == "fort-links") {
+            for (int mask = 0; mask < 16; ++mask) {
+                const int x = (mask % 4) * 4 - 6, y = (mask / 4) * 4 - 6;
+                put(x, y, key, me, facing + mask * 2);
+                if (mask & 1) put(x - 1, y, 0, me, 0);
+                if (mask & 2) put(x, y - 1, 0, me, 0);
+                if (mask & 4) put(x + 1, y, 0, me, 0);
+                if (mask & 8) put(x, y + 1, 0, me, 0);
+            }
+        } else if (demo == "fort-paint") {
+            for (int s = 0; s < 8; ++s) {
+                const int x = (s % 4) * 6 - 9, y = (s / 4) * 4 - 2;
+                for (int k = -2; k <= 2; ++k)
+                    put(x + k, y, k == -1 ? 1 : k == 1 ? 2 : 0, s, facing);
+            }
+        } else {
+            for (int x = -4; x <= 4; ++x)
+                put(x, 0, x == -2 || x == 3 ? 1 : x == 0 || x == 4 ? 2 : 0, me, facing);
+            for (int y : {-2, -1, 1, 2}) put(-2, y, 0, me, 0);
+            put(0, -1, 0, me, 0);
+            put(0, -2, 0, me, 0);
+            put(0, 2, 1, me, facing);
+            put(2, 2, 2, me, facing);
+        }
+        return;
+    }
     if (demo == "walls") {
         if (t != 1) return;
         const int me = world.mySide(), bx = cx / 32, by = cy / 32;
@@ -1590,6 +1767,10 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
         return;
     }
     if (demo == "allbuildings") {
+        // D2K_VFX_DEMO_ONLY="IMPERIAL PALACE" for a single model at the tile. The same
+        // damage and working controls apply without the crowd of test units and silos.
+        const char* model = std::getenv("D2K_VFX_DEMO_ONLY");
+        const bool solo = model && *model;
         // D2K_VFX_DEMO_DX / _DY=N: the layout N tiles east / south of the camera tile (close-ups).
         const char* dxe = std::getenv("D2K_VFX_DEMO_DX");
         const char* dye = std::getenv("D2K_VFX_DEMO_DY");
@@ -1605,7 +1786,7 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
                 if (n.find("CONCRETE") != std::string::npos || n.find("WALL") != std::string::npos) continue;
                 bool other = false, mine = n.rfind(house + " ", 0) == 0;
                 for (const char* h : kHouses) other |= n.rfind(std::string(h) + " ", 0) == 0;
-                if (mine || !other) types.push_back(i);
+                if (solo ? n == model : mine || !other) types.push_back(i);
             }
             const int silo = buildingType((house + " SILO").c_str());
             const int x0 = bx - 8;
@@ -1614,10 +1795,13 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
             for (const int ty : types) {
                 const auto& bt = T.bin.buildings[ty];
                 const int w = std::max(1, int(bt.artWidth) / 32), h = std::max(1, int(bt.artHeight) / 32);
-                if (x + w > x0 + rowW) x = x0, y += rowH, rowH = 0;
+                if (solo) {
+                    x = bx - w / 2;
+                    y = by - h / 2;
+                } else if (x + w > x0 + rowW) x = x0, y += rowH, rowH = 0;
                 const int idx = world.addBuilding(me, ty, x, y, false, true, true);
                 SDL_Log("allbuildings: %s at %d,%d (%dx%d) -> %d", T.bin.buildingNames[ty], x, y, w, h, idx);
-                if (silo >= 0 && h == 4 && bt.tilesOccupiedAll == 0x7772) {
+                if (!solo && silo >= 0 && h == 4 && bt.tilesOccupiedAll == 0x7772) {
                     world.addBuilding(me, silo, x, y, false, true, true);
                     world.addBuilding(me, silo, x + 2, y, false, true, true);
                 }
@@ -1676,7 +1860,7 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
             if (t % 100 == 0) sd.spice = sd.maxStorage * int((t / 100) % 4) / 3;
         }
         const char* park = std::getenv("D2K_VFX_DEMO_PARK");
-        if (t % 30 == 2 && t < 400 && !(park && park[0] == '1')) {  // along the walkable front rows of the first two building rows
+        if (!solo && t % 30 == 2 && t < 400 && !(park && park[0] == '1')) {  // along the walkable front rows of the first two building rows
             const int inf = unitType("LIGHT INF"), trike = unitType("TRIKE");
             const int k = int(t / 30);
             const int ty = (k & 1) ? trike : inf, row = (k / 2) % 2 == 0 ? by - 3 : by + 1;
@@ -1942,8 +2126,13 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
     // state machine (states 27 / 28: sand particles and wormsign explosions while it moves, the swallow
     // explosions deathExplosion / +1 when it eats one), then the next. Needs open sand round the tile
     // (H5V1: --at 40 40). D2K_VFX_DEMO_LOG=1 logs the worm.
-    if (demo == "worm") {
-        static int wi = -1;
+    // D2K_VFX_DEMO_ONLY="UNIT NAME" uses a single target for tests of the feeding animation.
+    // worm-chase: redirect the bait to test a bend and a second pass in the same view.
+    if (demo == "worm" || demo == "worm-chase") {
+        const bool chase = demo == "worm-chase";
+        const char* only = std::getenv("D2K_VFX_DEMO_ONLY");
+        const bool single = only && *only;
+        static int wi = -1, bait = -1;
         constexpr int kWormSide = 7;
         const int bx = cx / 32, by = cy / 32;
         if (t == 1) {
@@ -1957,9 +2146,31 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
                 w.animDelay = 0;
             }
             const char* foes[3] = {"MCV", "HARVESTER", "MCV"};  // unarmed: nothing shoots the worm
-            for (int k = 0; k < 3; ++k)
-                if (const int ty = unitType(foes[k]); ty >= 0) world.addUnit(world.mySide(), ty, bx + 1 + 3 * k, by + (k & 1), bx + 1 + 3 * k, by + (k & 1));
+            if (single) foes[0] = only;
+            for (int k = 0; k < (chase || single ? 1 : 3); ++k) {
+                if (const int ty = unitType(foes[k]); ty >= 0) {
+                    const int x = bx + 1 + 3 * k, y = by + (k & 1);
+                    const int victim = world.addUnit(world.mySide(), ty, x, y, x, y);
+                    if (k == 0) bait = victim;
+                    if (single && victim >= 0 && T.bin.units[ty].specialBehavior == game::behaviour::kThumper)
+                        world.orderDeploy(world.mySide(), victim);
+                }
+            }
         }
+        // Keep the lone harvester from setting off in search of spice.
+        if (single && !chase && bait >= 0 && t % 12 == 2 && t < 220) {
+            const auto* u = world.unit(world.mySide(), bait);
+            if (u && world.unitTemplate(*u).specialBehavior == game::behaviour::kHarvester)
+                world.orderStop(world.mySide(), bait);
+        }
+        if (chase && bait >= 0) {
+            if (t == 83) demoMove(world, world.mySide(), bait, bx + 1, by - 3);
+            if (t == 224) demoMove(world, world.mySide(), bait, bx - 4, by - 3);
+        }
+        if (wi >= 0 && std::getenv("D2K_VFX_DEMO_LOG"))
+            for (const auto& m : world.wormMeals())
+                if (m.tick == t && m.wormSide == kWormSide && m.wormIndex == wi)
+                    SDL_Log("worm bite t=%u %s at %d,%d", t, T.bin.unitNames[m.victim.type], m.x, m.y);
         if (wi >= 0 && t % 20 == 0 && std::getenv("D2K_VFX_DEMO_LOG")) {
             const Unit& w = world.sides()[kWormSide].units[wi];
             SDL_Log("worm demo t=%u state %d at %d,%d target %d,%d flags %x meals %d particles %d", t, int(w.state), w.posX >> 16,
@@ -2451,7 +2662,17 @@ void vfxDemoTick(game::World& world, int cx, int cy) {
             world.setDiplomacy(me, other, 1);
             world.setDiplomacy(other, me, 1);
             if (const int wt = buildingType("ORDOS WIND TRAP"); wt >= 0) b0 = world.addBuilding(other, wt, ax, ay, false, true);
-            if (const int br = buildingType("ORDOS BARRACKS"); br >= 0) b1 = world.addBuilding(other, br, ax + 4, ay, false, true);
+            // D2K_VFX_DEMO_HOUSE=HARKONNEN...: that house's barracks, and one of the player's own south of it; the
+            // player becomes the Emperor (the captured one keeps its design, the own one is the lion).
+            const char* bh = std::getenv("D2K_VFX_DEMO_HOUSE");
+            const std::string barracks = std::string(bh && *bh ? bh : "ORDOS") + " BARRACKS";
+            if (const int br = buildingType(barracks.c_str()); br >= 0) {
+                b1 = world.addBuilding(other, br, ax + 4, ay, false, true);
+                if (bh && *bh) {
+                    world.sides()[std::size_t(me)].house = 3;
+                    world.addBuilding(me, br, ax + 8, ay + 4, false, true);
+                }
+            }
             if (const int wt = buildingType("ORDOS WIND TRAP"); wt >= 0) b2 = world.addBuilding(other, wt, ax + 8, ay, false, true);
             if (const int eng = unitType("ENGINEER"); eng >= 0) {
                 e0 = world.addUnit(me, eng, ax + 1, ay + 4, ax + 1, ay + 4);
@@ -2878,6 +3099,33 @@ int runMpSelfTest(const GameData& g) {
         std::istringstream prior("graphics=enhanced\ncompactSidebar=1\n");
         auto layout = Settings::read(prior);
         bool layoutOk = layout.sidebarLayout == Settings::SidebarLayout::Compact && !layout.fieldOrders();
+        // A missing sound key preserves the original audio, even when reading an older settings.ini.
+        layoutOk &= Settings{}.wormElectricity && layout.wormElectricity;
+        for (bool enabled : {false, true}) {
+            Settings audio;
+            audio.wormElectricity = enabled;
+            std::stringstream saved;
+            audio.write(saved);
+            auto copy = Settings::read(saved);
+            copy.applyPreset(Settings::GraphicsPreset::Original);
+            layoutOk &= copy.wormElectricity == enabled;
+        }
+        // The HUD limit is a local preference independent of the graphics preset.
+        layoutOk &= layout.hudAspect == 0;
+        for (const int aspect : Settings::kHudAspects) {
+            std::istringstream input("hudAspect=" + std::to_string(aspect) + "\n");
+            auto prefs = Settings::read(input);
+            prefs.applyPreset(Settings::GraphicsPreset::Enhanced);
+            std::stringstream saved;
+            prefs.write(saved);
+            layoutOk &= Settings::read(saved).hudAspect == aspect;
+        }
+        std::istringstream customWidth("hudWidthRatio=201340\n");
+        auto customHud = Settings::read(customWidth);
+        std::stringstream roundtripHud;
+        customHud.write(roundtripHud);
+        layoutOk &= Settings::read(roundtripHud).hudWidthRatio == 201340;
+        layoutOk &= Settings::hudAspectFrom("11:9") == 0 && Settings::hudAspectFrom("21:9") == 21;
         // 0.0.7 new-player defaults (owner and Astra): Field orders, Quick orders below the radar, the production
         // menu on; an existing file without those keys keeps Full / Off / Auto, a first start's template does not.
         {
@@ -2903,6 +3151,32 @@ int runMpSelfTest(const GameData& g) {
             std::stringstream hint;
             shown.write(hint);
             layoutOk &= Settings::read(hint).fieldOrdersHintShown;
+            auto split = fresh;  // split screen (docs/split-screen.md section 10)
+            split.splitScreen = true;
+            split.splitLayout = SplitLayout::Stacked;
+            split.splitRole = SplitRole::Shared;
+            split.splitHouse = 3, split.splitColour = 6, split.splitOpponents = 5;
+            split.splitMission = true, split.splitMissionMap = "E6V1.MAP", split.splitCoopMode = 2, split.splitPartnerHouse = 6;
+            std::stringstream splitText;
+            split.write(splitText);
+            const auto two = Settings::read(splitText);
+            layoutOk &= two.splitScreen && two.splitLayout == SplitLayout::Stacked && two.splitRole == SplitRole::Shared &&
+                        two.splitHouse == 3 && two.splitColour == 6 && two.splitOpponents == 5 &&
+                        two.splitMission && two.splitMissionMap == "E6V1.MAP" && two.splitCoopMode == 2 && two.splitPartnerHouse == 6;
+        }
+        // SpaceMouse speed is clamped when reading hand-edited INI values.
+        {
+            layoutOk &= layout.spaceMouse && layout.spaceMouseSpeed == 100 && !layout.spaceMouseInvertZoom;
+            std::istringstream input("spaceMouse=off\nspaceMouseSpeed=165\nspaceMouseInvertZoom=on\n");
+            auto prefs = Settings::read(input);
+            prefs.applyPreset(Settings::GraphicsPreset::Enhanced);
+            std::stringstream saved;
+            prefs.write(saved);
+            const auto back = Settings::read(saved);
+            layoutOk &= !back.spaceMouse && back.spaceMouseSpeed == 165 && back.spaceMouseInvertZoom;
+            std::istringstream low("spaceMouseSpeed=-10\n"), high("spaceMouseSpeed=9999\n");
+            layoutOk &= Settings::read(low).spaceMouseSpeed == Settings::kMinSpaceMouseSpeed &&
+                        Settings::read(high).spaceMouseSpeed == Settings::kMaxSpaceMouseSpeed;
         }
         // A missing preference follows the battlefield like older versions.
         // Explicit front ends survive a preset change and a settings round trip.
@@ -2921,6 +3195,60 @@ int runMpSelfTest(const GameData& g) {
                 layoutOk &= back.menuStyle == style && back.enhancedMenus() == modern && back.graphics == pref.graphics;
             }
         }
+        // Classic follows the disc probe. The Custom model switch must survive a restart and
+        // changes to the disc. Reimagined always starts with the installed models.
+        {
+            using Models = Settings::Models3D;
+            Settings classic;
+            classic.applyPreset(Preset::ThreeDClassic);
+            layoutOk &= classic.models3d == Models::New && classic.activePreset() == Preset::ThreeDClassic;
+            classic.setPs1ModelsReady(true);  // the probe succeeded (no game data needed for this test)
+            layoutOk &= classic.models3d == Models::Ps1 && classic.activePreset() == Preset::ThreeDClassic;
+            layoutOk &= classic.terrain3d == Settings::Terrain3D::Tiles && !classic.reimagined;
+            std::stringstream config;
+            classic.write(config);
+            auto copy = Settings::read(config);
+            copy.setPs1ModelsReady(false);
+            layoutOk &= copy.activePreset() == Preset::ThreeDClassic && copy.models3d == Models::New;
+            copy.setPs1ModelsReady(true);
+            layoutOk &= copy.activePreset() == Preset::ThreeDClassic && copy.models3d == Models::Ps1;
+            const auto before = copy.presetValues();
+            copy.models3d = Models::New;
+            copy.noteGraphicsEdit(before);
+            copy.setPs1ModelsReady(false);
+            copy.setPs1ModelsReady(true);
+            layoutOk &= copy.activePreset() == Preset::Custom && copy.models3d == Models::New;
+            copy.applyPreset(Preset::ThreeDClassic);
+            layoutOk &= copy.activePreset() == Preset::ThreeDClassic && copy.models3d == Models::Ps1;
+            copy.applyPreset(Preset::ThreeD);
+            layoutOk &= copy.activePreset() == Preset::ThreeD && copy.models3d == Models::New;
+        }
+        {   // The presets of the rules and the controls (the owner, 2026-12-25): a look changes neither, a mix is Custom.
+            using Play = Settings::PlayPreset;
+            Settings p;
+            p.applyAll(Preset::ThreeD);
+            layoutOk &= p.rulesPreset() == Play::Modern && p.controlsPreset() == Play::Modern && p.autoSave == 10 && p.modernAnnouncer && !p.all1998();
+            const auto rules = lobbyRulesOf(p);
+            for (auto look : {Preset::Original, Preset::Enhanced, Preset::ThreeDClassic, Preset::ThreeD}) {
+                p.applyPreset(look);
+                layoutOk &= p.rulesPreset() == Play::Modern && p.controlsPreset() == Play::Modern && lobbyRulesOf(p) == rules && p.autoSave == 10;
+            }
+            p.onSite = true;
+            p.attackMove = false;
+            layoutOk &= p.rulesPreset() == Play::Custom && p.controlsPreset() == Play::Custom;
+            std::stringstream saved;
+            p.write(saved);
+            Settings back = Settings::read(saved);
+            layoutOk &= back.ruleValues() == p.ruleValues() && back.controlValues() == p.controlValues();
+            back.applyRules(Play::Original);
+            layoutOk &= back.rulesPreset() == Play::Original && back.controlsPreset() == Play::Custom && back.graphics == p.graphics;
+            back.applyAll(Preset::Original);
+            layoutOk &= back.all1998() && !back.modernAi && !back.attackMove && back.controls == Settings::Controls::Original && back.skirmishTimer;
+            // The rules an untouched installation has always had: none of our own.
+            layoutOk &= Settings{}.rulesPreset() == Play::Original;
+            const Settings fresh = Settings::newPlayer();
+            layoutOk &= fresh.rulesPreset() == Play::Modern && fresh.controlsPreset() == Play::Modern;
+        }
         layoutOk &= layout.menuStyle == Style::Auto && layout.enhancedMenus();
         layoutOk &= !layout.repairButtons;
         layout.repairButtons = true;
@@ -2934,7 +3262,7 @@ int runMpSelfTest(const GameData& g) {
         guided.write(afterGuide);
         const auto opened = Settings::read(afterGuide);
         layoutOk &= opened.setupGuideVersion == "0.0.7" && opened.presetValues() == guided.presetValues() && opened.controls == layout.controls;
-        layoutOk &= Settings::speedLabels() == std::vector<std::string>{"40%", "50%", "60%", "75%", "100%", "125%", "300%"};
+        layoutOk &= Settings::speedLabels() == std::vector<std::string>{"40%", "50%", "60%", "75%", "100%", "125%", "150%", "200%", "250%", "300%"};
         for (int i = 0; i <= 100; ++i) {
             const int pos = Settings::speedStep(i);
             layoutOk &= pos >= 0 && pos < int(Settings::speedValues.size()) &&
@@ -2993,6 +3321,130 @@ int runMpSelfTest(const GameData& g) {
             layout.setSidebarLayout("columns");
         }
         SDL_Log("mp-selftest: personal sidebar layout and legacy compact preference: %s", layoutOk ? "ok" : "FAILED");
+        {   // "Restore default settings": back to a new player's settings, the player's own things kept.
+            Settings mine;
+            mine.applyPreset(Settings::GraphicsPreset::Original);
+            mine.dataDir = "/data";
+            mine.ps1Image = "/disc.cue";
+            mine.enabledMods = {"mod"};
+            mine.playerName = "Paul";
+            mine.language = "fr";
+            mine.gameSpeed = 10;
+            mine.onSite = mine.fullscreen = true;
+            mine.smarterHarvesters = mine.imperialGuard = mine.repairAirlift = true;
+            mine.skirmishTimer = !mine.skirmishTimer;
+            mine.iconStyle = Settings::IconStyle::Pixel;
+            mine.buildingPlacement = Settings::BuildingPlacement::Site;
+            mine.subtitleLanguage = "de";
+            mine.achievementNotices = 2;
+            mine.splitScreen = true;
+            mine.splitLayout = SplitLayout::Stacked;
+            mine.splitRole = SplitRole::Rival;
+            mine.splitHouse = mine.splitColour = mine.splitOpponents = 3;
+            mine.mpLobbyVersus = "x";
+            std::istringstream bindings("keys.base=wasd\npad.preset=ps1\n");
+            const Settings bound = Settings::read(bindings);
+            mine.keys = bound.keys;
+            mine.pad = bound.pad;
+            const Settings fresh = Settings::newPlayer(), back = mine.restoredDefaults();
+            Settings want = fresh;  // the same text as a new player's file but for what is kept
+            want.dataDir = mine.dataDir;
+            want.ps1Image = mine.ps1Image;
+            want.enabledMods = mine.enabledMods;
+            want.playerName = mine.playerName;
+            want.language = mine.language;
+            want.firstRunArtPackAsked = want.controlsChosen = want.speedFromFile = true;
+            std::ostringstream a, b, c;
+            back.write(a);
+            want.write(b);
+            mine.write(c);
+            const bool restored = a.str() == b.str() && a.str() != c.str();
+            layoutOk &= restored;
+            SDL_Log("mp-selftest: restored default settings: %s", restored ? "ok" : "FAILED");
+        }
+        {  // A weak phone's settings (Settings::moveToBasicProfile): a preset moves once, the player's own choices never.
+            using S = Settings;
+            const auto light = [](const S& s) {
+                return s.terrain2d == S::Terrain2D::Upscaled && s.shroudLook == S::ShroudLook::Black && !s.hdr && s.msaa == 1 && s.weakDevice();
+            };
+            S fresh;
+            fresh.applyPreset(S::GraphicsPreset::Enhanced);
+            bool ok = fresh.terrain2d == S::Terrain2D::Faithful && fresh.hdr && fresh.msaa == 4 && !fresh.weakDevice();  // (as ever elsewhere)
+            fresh.deviceProfile = "standard";
+            ok &= fresh.moveToBasicProfile() && light(fresh) && fresh.activePreset() == S::GraphicsPreset::Enhanced;
+            ok &= fresh.groundDetail == S::GroundDetail::Dense && fresh.ambientOcclusion && fresh.aerialHaze;
+            // Chosen afterwards: kept through settings.ini, and through choosing nothing else.
+            fresh.applyQuality(S::Quality::High);
+            std::stringstream file;
+            fresh.write(file);
+            const S again = S::read(file);
+            ok &= again.hdr && again.msaa == 4 && again.deviceProfile == "basic" && again.terrain2d == S::Terrain2D::Upscaled;
+            // A new Basic installation and Restore defaults use Low's 3D detail. Enhanced 2D keeps its weather.
+            S phone = S::newPlayer();
+            const auto light3d = [](const S& s) {
+                return s.groundDetail == S::GroundDetail::Off && !s.ambientOcclusion && !s.aerialHaze && s.dustHaze && s.sandDrift;
+            };
+            const bool movedPhone = phone.moveToBasicProfile(true);
+            phone.applyPreset(S::GraphicsPreset::ThreeD);
+            bool basicDetails = movedPhone && light(phone) && light3d(phone);
+            phone.groundDetail = S::GroundDetail::Sparse;
+            phone.ambientOcclusion = true;
+            phone.applyPreset(S::GraphicsPreset::ThreeD);
+            std::stringstream saved;
+            phone.write(saved);
+            const S chosen = S::read(saved);
+            basicDetails &= chosen.groundDetail == S::GroundDetail::Sparse && chosen.ambientOcclusion && light3d(chosen.restoredDefaults());
+            S custom = S::newPlayer();
+            custom.groundDetail = S::GroundDetail::Sparse;
+            basicDetails &= custom.moveToBasicProfile(true) && custom.groundDetail == S::GroundDetail::Sparse;
+            phone.aniso = 4;
+            basicDetails &= !phone.lowQuality() && chosen.lowQuality() && phone.quality() == S::Quality::Custom;
+            SDL_Log("mp-selftest: Basic 3D defaults and personal choices: %s", basicDetails ? "ok" : "FAILED");
+            ok &= basicDetails;
+            // A lower quality chosen before stays; a Custom mix stays whole; Original is not touched.
+            S medium;
+            medium.applyPreset(S::GraphicsPreset::Enhanced);
+            medium.applyQuality(S::Quality::Medium);
+            ok &= medium.moveToBasicProfile() && medium.msaa == 2 && medium.hdr;
+            S own;
+            own.applyPreset(S::GraphicsPreset::Enhanced);
+            own.graphicsPreset = S::GraphicsPreset::Custom;
+            ok &= !own.moveToBasicProfile() && own.terrain2d == S::Terrain2D::Faithful && own.hdr && own.shroudLook == S::ShroudLook::Sandstorm;
+            S classic;
+            classic.applyPreset(S::GraphicsPreset::Original);
+            ok &= !classic.moveToBasicProfile() && classic.graphics == S::Graphics::Original;
+            // The presets chosen later, and the restored defaults, are the light ones too.
+            classic.applyPreset(S::GraphicsPreset::Enhanced);
+            ok &= light(classic) && light(own.restoredDefaults());
+            {  // The quality levels: each is recognised, kept through settings.ini, and High changes nothing of a new player's look.
+                using Q = S::Quality;
+                for (const Q q : {Q::Low, Q::Medium, Q::High, Q::Ultra}) {
+                    S l;
+                    l.applyPreset(S::GraphicsPreset::ThreeD);
+                    l.applyQuality(q);
+                    std::stringstream f;
+                    l.write(f);
+                    const S r = S::read(f);
+                    ok &= l.quality() == q && r.quality() == q && r.detail == l.detail && r.ambientOcclusion == (q != Q::Low) && l.activePreset() == S::GraphicsPreset::ThreeD;
+                }
+                S same;
+                same.applyPreset(S::GraphicsPreset::ThreeD);
+                std::ostringstream before, after;
+                same.write(before);
+                same.applyQuality(Q::High);
+                same.write(after);
+                ok &= before.str() == after.str() && same.detailValues().modelDetail == 1.0f && same.detailValues().shadowSize == 4096;
+                // A preset leaves what the player switched off alone; a file from before 0.0.8 keeps its level.
+                same.sandDrift = false;
+                same.applyPreset(S::GraphicsPreset::ThreeD);
+                ok &= !same.sandDrift;
+                std::stringstream old("graphics=3d\ngraphicsPreset=custom\nhdr=off\nmsaa=1\naniso=1\nambientOcclusion=on\n");
+                const S o = S::read(old);
+                ok &= o.quality() == Q::Low && o.ambientOcclusion;
+            }
+            SDL_Log("mp-selftest: settings of a weak phone, quality levels: %s", ok ? "ok" : "FAILED");
+            layoutOk &= ok;
+        }
         std::istringstream legacy("graphics=enhanced\nunitMovement=modern\n");
         Settings settings = Settings::read(legacy);
         const auto optional = mp_rules::kInfantryTurns | mp_rules::kVeterancy;

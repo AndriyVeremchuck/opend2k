@@ -157,6 +157,7 @@ private:
     void drawItem(const Item& it, const game::World& w, int side, bool hover);
     void drawSlotIcon(const SDL_FRect& rc, int frame, bool greyed, const game::QueueState& q, int house, UiSkin::Bezel st);
     void drawReadyText(const SDL_FRect& rc, bool ready);
+    void drawFootprint(const SDL_FRect& slot, const formats::BuildingTemplate& t);
     void drawPower(const game::World& w, int side);
     void drawFooter(float mouseX, float mouseY);
     int arrowAt(float x, float y) const;

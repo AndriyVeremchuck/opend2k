@@ -197,6 +197,24 @@ void editorSymbol(Ui& ui, const SDL_FRect& box, editor::Symbol symbol, Colour in
         p.path({{8, 14}, {17, 14}});
         p.path({{12.5f, 10}, {12.5f, 18}});
         break;
+    case kSymResize:
+        p.path({{3, 10}, {3, 3}, {10, 3}});
+        p.path({{14, 21}, {21, 21}, {21, 14}});
+        p.path({{3, 3}, {21, 21}}, 2);
+        break;
+    case kSymShare:
+        p.path({{6, 12}, {18, 5}});
+        p.path({{6, 12}, {18, 19}});
+        p.dot(5, 12, 3);
+        p.dot(18, 5, 3);
+        p.dot(18, 19, 3);
+        break;
+    case kSymClipboard:
+        p.path({{8, 5}, {4, 5}, {4, 22}, {20, 22}, {20, 5}, {16, 5}});
+        p.box(8, 2, 8, 5);
+        p.path({{8, 12}, {16, 12}});
+        p.path({{8, 16}, {14, 16}});
+        break;
     case kSymGenerate:
         p.box(3, 3, 18, 18);
         p.dot(7, 7, 1.6f);

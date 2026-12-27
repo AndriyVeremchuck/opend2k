@@ -20,6 +20,7 @@ Standard library only.  Usage:
     python3 tools/fetch_terrain_assets.py            # textures (about 30 MB), skips files present
     python3 tools/fetch_terrain_assets.py --force    # download again
     python3 tools/fetch_terrain_assets.py --rocks    # also rebuild the rock meshes (needs Blender)
+    python3 tools/fetch_terrain_assets.py --check    # verify the full local set without downloading
 """
 
 import argparse
@@ -135,7 +136,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--force", action="store_true", help="download again even if present")
     ap.add_argument("--rocks", action="store_true", help="rebuild the rock meshes with Blender")
+    ap.add_argument("--check", action="store_true", help="check for missing or empty terrain assets offline")
     a = ap.parse_args()
+    if a.check:
+        required = [f"materials/{role}/{texture}.jpg" for role in MATERIALS for texture in MAPS]
+        required += [f"rocks/{name}.{ext}" for name in ROCKS for ext in ("jpg", "glb")]
+        missing = [p for p in required if not os.path.isfile(os.path.join(OUT, p)) or not os.path.getsize(os.path.join(OUT, p))]
+        if missing:
+            sys.exit("Missing or empty terrain assets in assets/terrain/\n  " + "\n  ".join(missing))
+        return
     print("Terrain materials (ambientCG, CC0):")
     fetch_materials(a.force)
     print("Rock textures (Poly Haven, CC0):")

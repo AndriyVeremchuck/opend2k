@@ -9,7 +9,10 @@
 
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
+#include <dlfcn.h>
 #include <mach/mach.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -19,7 +22,7 @@
 #include <psapi.h>
 #elif defined(__linux__) || defined(__ANDROID__)
 #include <unistd.h>
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) || defined(__ANDROID__)
 #include <malloc.h>
 #endif
 #endif
@@ -40,6 +43,9 @@ const char* name(Cat c) {
     case Cat::ModelCpuImages: return "model CPU images";
     case Cat::ModelGpuTextures: return "model GPU textures";
     case Cat::ModelGpuBuffers: return "model GPU buffers";
+    case Cat::Poses: return "model poses";
+    case Cat::SpriteTextures: return "sprite textures";
+    case Cat::TerrainTextures: return "terrain textures";
     case Cat::Count: break;
     }
     return "?";
@@ -84,6 +90,19 @@ std::uint64_t peakFootprint() {
     return peakSeen(footprint());
 }
 
+std::uint64_t gpuAllocated() {
+#if defined(__APPLE__)
+    // The system's default device is one object per process: the one SDL's Metal backend uses on a Mac with one GPU.
+    using Create = id (*)();
+    static const id dev = [] {
+        const auto create = reinterpret_cast<Create>(dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice"));
+        return create ? create() : id{};
+    }();
+    if (dev) return reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(dev, sel_registerName("currentAllocatedSize"));
+#endif
+    return 0;
+}
+
 void releaseFreeMemory() {
 #if defined(__APPLE__)
     // (Does not empty malloc's large-block cache: platform/main.cpp turns that off.)
@@ -92,6 +111,10 @@ void releaseFreeMemory() {
     _heapmin();
 #elif defined(__GLIBC__)
     malloc_trim(0);
+#elif defined(__ANDROID__)
+    // bionic keeps what was freed: over 1 GB after reading the 3D models, and a phone with 4 GB ends the game (Galaxy A16,
+    // 2026-12-23). M_PURGE_ALL is known from Android 14 on, M_PURGE from 9; an older one refuses both.
+    if (mallopt(-104 /* M_PURGE_ALL */, 0) == 0) mallopt(-101 /* M_PURGE */, 0);
 #endif
 }
 
@@ -108,6 +131,7 @@ void checkpoint(const char* label) {
     const double mb = 1.0 / 1048576.0;
     const std::uint64_t now = footprint();
     SDL_Log("Memory [%s]: footprint %.0f MB (peak %.0f MB)", label, double(now) * mb, double(peakFootprint()) * mb);
+    if (const std::uint64_t gpu = gpuAllocated()) SDL_Log("Memory [%s]:   %-22s %8.1f MB", label, "all GPU memory", double(gpu) * mb);
     for (int c = 0; c < int(Cat::Count); ++c)
         if (const std::int64_t b = get(Cat(c))) SDL_Log("Memory [%s]:   %-22s %8.1f MB", label, name(Cat(c)), double(b) * mb);
 }

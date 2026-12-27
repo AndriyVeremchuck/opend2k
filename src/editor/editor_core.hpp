@@ -66,6 +66,8 @@ struct ShareInfo {
     int changedPercent = 0, neededPercent = 0;
     std::string original;     // that original's stem
     std::string stem;         // the package
+    std::string workshopProblem;  // why the workshop would decline it, in the player's language ("" = it is fine)
+    bool onlineWorkshop = false;  // otherwise offer the local .d2kwork file only
     bool shareable() const { return saved && !draft && !nearCopy; }
 };
 
@@ -73,6 +75,7 @@ struct ShareInfo {
 struct EditorRequest {
     enum Kind : std::uint8_t { None, New, Open, OpenRow, Save, SaveCopy, Test, Close, Recover, DiscardRecovery,
                                Share,           // measure ShareInfo, then core.showShare(info)
+                               Workshop,        // show the upload review for this saved package
                                Export,          // export the package (title = a folder chosen by the player, "" = ask)
                                StampsChanged,   // write the stamps (core.stamps()) to the user maps folder
                                BrowserPreview,  // the browser's selected row changed: make its preview (row)
@@ -208,7 +211,7 @@ public:
         kBtnNew = 1000, kBtnOpen, kBtnSave, kBtnSaveCopy, kBtnUndo, kBtnRedo, kBtnValidate, kBtnTest, kBtnClose, kBtnGenerate,
         kBtnResize, kBtnShare, kBtnAiAssistant,
         kBtnOk = 1100, kBtnCancel, kBtnDiscard, kBtnSaveFirst, kBtnRecover, kBtnDelete, kBtnStartTest, kBtnExport, kBtnNewSeed,
-        kBtnReplace,
+        kBtnReplace, kBtnWorkshop,
         // The Mission tab (EditorAction::ScriptButton).
         kBtnAddEvent = 1200, kBtnAddCondition, kBtnDeleteRow, kBtnMoveUp, kBtnMoveDown, kBtnDuplicate, kBtnPickPlace,
         kBtnPickArea, kBtnAttachNew, kBtnMakeExtended, kBtnTestMission, kBtnCancelPick, kBtnAddUnit, kBtnAttachCondition,
@@ -230,7 +233,7 @@ public:
     std::optional<CellRect> pickPreview() const { return pickDrag_ ? std::optional<CellRect>(pickRect_) : std::nullopt; }
     std::vector<ScriptMarkerModel> missionMarkers() const;
 
-    // Map text language shown in the Map tab (0 base .. 7).
+    // Map text language shown in the Map tab (0 = base).
     int textLanguage = 0;
     std::string newTitle;     // the Save copy dialog's title (typed)
     int newWidth = 64, newHeight = 64, newTileset = 0, newKind = 0;

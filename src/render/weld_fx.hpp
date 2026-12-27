@@ -104,6 +104,8 @@ private:
     struct Point {
         std::string name;
         float dx = 0, dy = 0, z = 0, size = 1;  // from the building's top-left (world px); height
+        // On a turret, dx/dy locate the pivot. Rotate this offset in the ground plane before projection.
+        float armX = 0, armZ = 0;
     };
     struct UnitPoint {
         std::string name;

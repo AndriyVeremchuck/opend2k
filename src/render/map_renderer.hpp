@@ -15,6 +15,7 @@
 #include "render/storm_lightning.hpp"
 #include "render/tileset.hpp"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -22,10 +23,13 @@ struct SDL_Renderer;
 struct SDL_FPoint;
 struct SDL_Texture;
 
+namespace d2k::render3d::sandworm { class Sequence; }
+
 namespace d2k::render {
 
 class Effects;
 class MuzzleTips;
+class Sandworm2D;
 class VehicleMotion;
 class SoftShroud;
 class ShroudHaze2D;
@@ -39,6 +43,8 @@ class OrderFeedback;
 class Hdr;
 struct SceneLight;
 struct InfantrySheet;
+struct UnitOverlay;
+struct BuildingTops;
 struct MachinerySheet;
 struct ModelSheet;
 
@@ -79,7 +85,7 @@ public:
 
     // Terrain + live objects from the world; misc markers from the scenario.
     void draw(const game::World& w, const game::Scenario& s, const Camera& cam, int viewW, int viewH);
-    int buildingArtTop(const game::World& w, const game::Building& b, int firstRow = 0);
+    BuildingTops buildingTopsFor(const game::World& w, const game::Building& b, int firstRow = 0);
     bool showMarkers = false;  // player starts / worm spawners / blooms as debug markers
     bool showShroud = true;
     // Decoration props (render/decor_sprites.hpp; Enhanced 2D): drawn on the ground before the objects (nullptr = none).
@@ -106,9 +112,8 @@ public:
     // Selection overlay: false = modern brackets + bar (default), true = the original
     // bar/bracket/pip images from DATA.R16 (BlitVehicles 0x428e30), also for buildings.
     bool classicSelection = false;
-    // Enhanced (classicSelection off): health bars. 0 Selected (selected units and buildings
-    // only), 1 Damaged (also buildings below full health), 2 Always (every building and unit).
-    // A selected building always shows corner brackets and its bar.
+    bool onSite = false;  // optional travelling crane for redesigned buildings
+    // Both styles use the same visibility rules. Only a selected object gets brackets.
     int healthBars = 3;  // Settings::healthBars: 0 selected, 1 damaged buildings, 2 + damaged units, 3 always, 4 + hover
     // Mode 4 ("Selected + hover"): the object under the pointer (side, pool index; -1 = none), set per frame by Session.
     int hoverUnitSide = -1, hoverUnit = -1, hoverBuildingSide = -1, hoverBuilding = -1;
@@ -121,19 +126,17 @@ public:
     int groupOf(const game::Unit& u) const { return groups ? groups->groupOf(u) : u.groupId; }
     // Infantry size (Settings::infantryScale, ROADMAP 0.0.4; Enhanced only, 1 in the Original mode): infantry
     // sprites drawn this much bigger about the soldier's feet (kInfantryFootY under the unit position); the
-    // selection box, health bar and group badge follow (infantryBox). Render only.
+    // click target (infantryBox), bar and badges (overlayFor) follow. Render only.
     float infantryScale = 1.0f;
     const InfantrySheet* infantrySheet = nullptr;
     const MachinerySheet* machinerySheet = nullptr;
     // The soldier's ground contact below the unit position (world px): the pivot the infantry scale grows about,
     // so the feet stay where they were and the figure grows upwards.
     static constexpr float kInfantryFootY = 4.0f;
-    // The selection box round a soldier at (ax, ay) (world px) drawn at scale s: its centre and half size.
-    static void infantryBox(float ax, float ay, float s, float& cx, float& cy, float& half) {
-        cx = ax;
-        cy = ay + kInfantryFootY * (1 - s);
-        half = 9.0f * s;
-    }
+    // The drawn position follows the doorway inset until the soldier has cleared the arch.
+    // Clicks come between two draws, when infantrySheet is no longer set: they use the insets kept from the last one.
+    float infantryAnchorY(const game::Unit& u) const;
+    void keepInfantryInsets(const game::World& w);  // after a draw with infantrySheet, before it is cleared
     // Enhanced "Modern" effects (render/effects.hpp): particles, glows, treads, shake, smooth
     // turning. Off = the original presentation (always off in the Original graphics mode).
     void setModernEffects(bool on);
@@ -152,11 +155,15 @@ public:
     // draw(); effects advance by its difference (paused = no change = frozen).
     void setEffectClock(double ticks) { effectClock_ = ticks; }
     void resetEffects();
+    void feedSandworms(const game::World& world, bool enabled, bool jaws, float dt);
+    const render3d::sandworm::Sequence* breaches2D() const;
     // Art preparation off the main thread (SpriteCache::setPrefetchGroups): the art groups of the
     // templates, then (each call) the groups of every unit / building in the world for its house.
     void enableArtPrefetch();
-    // view (world px x0, y0, x1, y1; nullptr = everything): only the objects there (touch profiles).
-    void prefetchArt(const game::World& w, const float* view = nullptr, const InfantrySheet* poses = nullptr);
+    // view (world px x0, y0, x1, y1; nullptr = everything): only the objects there. asModel(building, type): drawn as a
+    // 3D model, its frames are not needed.
+    void prefetchArt(const game::World& w, const float* view, const InfantrySheet* poses,
+                     const std::function<bool(bool, int)>& asModel);
     int effectParticles() const;
     // Time of day / Modern lighting (render/lighting.hpp; Enhanced only, nullptr = none - always
     // in the Original mode): the grade over the battlefield before the lights (the baked terrain
@@ -199,6 +206,12 @@ public:
     ~MapRenderer();
 
 private:
+    struct DoorInset {
+        int side, index;
+        std::uint32_t born;
+        float inset;
+    };
+    std::vector<DoorInset> doorInsets_;  // soldiers leaving a barracks at the last draw (keepInfantryInsets)
     // A unit coordinate (16.16) in world pixels for drawing. Original graphics: whole pixels
     // (fixToPixel, like the original blitter; classicSelection is set exactly in that mode).
     // Enhanced: the exact sub-pixel position, so blit() rounds once on the *screen* grid, as the
@@ -223,11 +236,15 @@ private:
     float buildupTickFrac(const game::World& w) const;
     float buildupCut(const Sprite& sp, float worldY, float baseY, const Camera& cam, float p) const;
     // Sets the building's look for the calls below (seed, reveal, footprint, terrain colour).
-    void prepareBuildup(const game::World& w, const game::Building& b, float p);
+    void prepareBuildup(const game::World& w, const game::Building& b, float p, float top);
+    void drawSiteRig(const Camera& cam, float p, bool ground);
     void blitBuildup(const Sprite& sp, float worldX, float worldY, const Camera& cam, float cutS);
     // pass 0: the ground stain (before the art); pass 1: the rock heap, dust puffs and sparks (after it).
     void drawBuildupRubble(const game::Building& b, float x0, float x1, float cutS, const Camera& cam, float p, int pass);
     struct BuildupLook {
+        bool site = false;
+        float top = 0, panelHeight = 0;
+        std::uint32_t house = 0;
         std::uint32_t seed = 0;
         float reveal = 0, artHeight = 0;
         float sand[3] = {0.78f, 0.63f, 0.44f};
@@ -237,22 +254,22 @@ private:
     SDL_Texture* puffTex_ = nullptr;
     void drawUnit(const game::World& w, const game::Unit& u, const Camera& cam);
     void drawModelTile(const ModelSheet& sheet, int tile, int cells, float x, float y, const Camera& cam,
-                       float scale, float opacity, bool translucent, float light);
+                       float scale, float opacity, bool translucent, float light, float lintel = 0);
     bool drawMachinery(int side, int index, const Camera& cam);
     // Modern effects + "Vehicle wrecks": the charred hulks of destroyed vehicles (Effects::vehicleHulks), under the
     // live objects (docs/enhanced-graphics.md "Vehicle wrecks").
     void drawHulks(const game::World& w, const Camera& cam);
     void drawDevastators(const Camera& cam, bool air);
     struct CharMod { float shade = 1, ember = 0, alpha = 1; } char_;  // Blend::Char's look
-    void drawSelection(const game::World& w, const game::Unit& u, const Camera& cam);
+    void drawSelection(const game::Unit& u, const Camera& cam);
     void drawHealthBars(const game::World& w, const Camera& cam);
-    float unitBarGap(const game::World& w, const game::Unit& u, float zoom, float z) const;
+    UnitOverlay overlayFor(const game::Unit& u, float zoom, float ox, float oy, float z) const;
     void drawPipRow(float x, float y, float w, float h, int filled, int n, float z);
     void drawBar(float x, float y, float w, float h, float frac);
     void drawClassicUnitSelection(const game::World& w, const game::Unit& u, const Camera& cam);
     void drawClassicBuildingSelection(const game::World& w, const game::Building& b, const Sprite* main,
                                       const Camera& cam);
-    void drawClassicBox(int x0, int y0, int hbSize, std::int32_t hp, std::int32_t maxHp, const Camera& cam);
+    void drawClassicBox(int x0, int y0, int hbSize, std::int32_t hp, std::int32_t maxHp, const Camera& cam, bool selected);
     void drawPips(int x0, int y, int filled, int total, const Camera& cam);
     void drawParticles(const game::World& w, const Camera& cam, int viewW, int viewH);
     void drawDecals(const game::World& w, const Camera& cam, int x0, int y0, int x1, int y1);
@@ -267,7 +284,8 @@ private:
     // rotated (Modern effects) about the anchor.
     void blitUnit(const Sprite& sp, float anchorX, float anchorY, const Camera& cam, Blend mode = Blend::Normal,
                   float degrees = 0);
-    void blitScreen(const Sprite& sp, float sx, float sy, float zoom, Blend mode, float degrees, SDL_FPoint centre);
+    void blitScreen(const Sprite& sp, float sx, float sy, float zoom, Blend mode, float degrees, SDL_FPoint centre,
+                    float heightScale = 1.f);
     void drawExplosions(const game::World& w, const Camera& cam, bool high);
     void drawCursorPuffs(const Camera& cam);
     void drawBullets(const game::World& w, const Camera& cam);
@@ -311,6 +329,7 @@ private:
     std::vector<int> collapseI_;
 
     std::unique_ptr<Effects> effects_;
+    std::unique_ptr<Sandworm2D> sandworms_;
     std::unique_ptr<CraterDecals> craters_;
     std::unique_ptr<SoftShroud> soft_;
     std::unique_ptr<ShroudHaze2D> haze2d_;  // Sandstorm shroud (render/shroud_haze.hpp)
@@ -370,7 +389,7 @@ private:
     void drawInfantryHalos(const game::World& w, const Camera& cam);
     SDL_Texture* haloTex_ = nullptr;
     // softMapEdge: a dark fade over the map's outermost cells (vertex-coloured strips; Nixon, Discord).
-    void drawSoftMapEdge(const game::World& w, const Camera& cam);
+    void drawSoftMapEdge(const game::World& w, const Camera& cam, int viewW, int viewH);
     std::uint32_t houseRgb(const game::World& w, int side) const;  // COLOURS.BIN shade 8 of the side's row (0xBBGGRR)
     void sweepSilhouette(const Sprite& sp, float anchorX, float anchorY, const Camera& cam, float degrees);
     // One shadow model for everything that stands in the sorted list (owner 2026-11-26; docs/enhanced-graphics.md

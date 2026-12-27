@@ -1126,6 +1126,9 @@ void service() {
         for (auto v : pts)
             CHECK(std::abs(v.y - 11) < .001f && std::abs((v.x - 5) * c - (v.z - 10) * s - 9) < .01f);
         CHECK(length(pts[0] - pts[1]) > 1 && length(pts[1] - pts[2]) > 1);
+        float spread = 0;
+        for (auto v : pts) spread = std::max(spread, length(v - pts[1]));
+        CHECK(spread > 9);  // out to the corners of the flank, not only its middle
     }
 
     auto point = [](const Mat4& m, Vec3 p) {
@@ -1206,6 +1209,18 @@ void service() {
     longCar.sides[0] = {{{-10, 4, -7}, {-11, 5, 0}, {-10, 4, 7}}};
     longCar.sides[1] = {{{12, 4, -3}, {11, 5, 0}, {12, 4, 3}}};
     for (Vec3 v : longCar.targets({}, {40, 7, 0}, .865f)) CHECK(v.x >= 11.f);
+    // Every place gets its weld, never the same one twice in a row, and another vehicle gets another order.
+    int same = 0;
+    for (std::uint32_t seed : {1u, 2u, 77u}) {
+        std::array<int, 7> welds{};
+        for (int i = 0; i < 70; ++i) {
+            ++welds[weldPoint(seed, i)];
+            CHECK(weldPoint(seed, i) != weldPoint(seed, i + 1));
+            same += weldPoint(seed, i) == weldPoint(seed + 1, i);
+        }
+        for (int count : welds) CHECK(count == 10);
+    }
+    CHECK(same < 105);
     CHECK(!mount({}, {}, {}));
     for (int i : {0, 1}) {
         const float side = i ? 1.f : -1.f;
@@ -1217,8 +1232,9 @@ void service() {
         if (!arm) continue;
         for (float size : {5.f, 9.f, 13.f, 17.f}) {
             const Vec3 mid{side * size * .707f, size * .62f, -size * .707f}, track{2.8f * side, 0, 2.8f};
-            Points targets{{mid - track, mid, mid + track}};
+            Points targets{{mid - track, mid, mid + track, mid + track * 1.6f, mid - track * 1.6f, mid + track * .5f, mid - track * .5f}};
             Cycle work;
+            work.seed = std::uint32_t(size) * 77;
             int hot = 0;
             Vec3 previous = wrist, lastElbow = elbow;
             for (int j = 0; j < 460; ++j) {
@@ -1243,8 +1259,9 @@ void service() {
                 ++hot;
                 CHECK(j < 406 && work.travel == 1);
                 CHECK(std::abs(length(p.tip - p.contact) - .72f * arm->scale) < .01f);
-                CHECK(std::min({length(p.contact - mid), length(p.contact - targets[0]),
-                                length(p.contact - targets[2])}) < .01f);
+                float off = 1e9f;
+                for (Vec3 v : targets) off = std::min(off, length(p.contact - v));
+                CHECK(off < .01f);
             }
             CHECK(hot > 65);
         }

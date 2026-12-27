@@ -4,6 +4,7 @@
 
 #include "platform/menu.hpp"
 #include "platform/platform_info.hpp"
+#include "platform/settings.hpp"
 #include "platform/ui.hpp"
 #include "render/ui_text.hpp"
 
@@ -54,6 +55,14 @@ MenuResult Menu::pageCommunity() {
             communityTab_ = t;
             listScroll_ = 0;
         }
+    }
+    if (ui_.button(st_.r(279, 44, 170, 20), settings_.onlineWorkshop() ? tr("Community workshop") : tr("Library"))) {
+        openWorkshop(false);
+        return res;
+    }
+    if (ui_.button(st_.r(454, 44, 166, 20), tr("Campaign editor"))) {
+        openWorkshop(true);
+        return res;
     }
     const SDL_FRect listR = st_.r(20, 70, 300, 286);
     const SDL_FRect info = st_.r(332, 70, 288, 286);

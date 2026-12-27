@@ -264,7 +264,8 @@ void EditorChrome::header(const Model& m) {
     // for paired actions first. Their icons and shortcut hints remain.
     using editor_ui::Core;
     for (const auto id : {Core::kBtnUndo, Core::kBtnRedo, Core::kBtnClose, Core::kBtnSaveCopy, Core::kBtnNew, Core::kBtnOpen,
-                          Core::kBtnGenerate, Core::kBtnValidate, Core::kBtnSave, Core::kBtnTest}) {
+                          Core::kBtnGenerate, Core::kBtnValidate, Core::kBtnResize, Core::kBtnShare, Core::kBtnSave,
+                          Core::kBtnTest, Core::kBtnAiAssistant}) {
         if (used + maxTitle + pad <= r.w) break;
         for (std::size_t i = 0; i < widths.size(); ++i)
             if (m.actions[i].id == id) {

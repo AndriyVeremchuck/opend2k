@@ -235,6 +235,8 @@ void Sidebar::drawFieldStrip(SDL_FRect credits, const game::World& w, int side, 
             skin_.fill({r.x, r.y + r.h - bar, progress, bar}, slot.building() ? kAmber : kReady);
         }
         skin_.outline(r, edge, targeting ? 2 * d : d);
+        // "Construction: On site": this one card stands for all the sites, their number on it.
+        if (const int n = slot.building() && w.onSite() ? int(w.sites(side).size()) : 0; n > 1) drawQueueCount(r, {n});
     }
 }
 
@@ -325,6 +327,21 @@ void Sidebar::drawQueueCount(const SDL_FRect& slot, const game::AutoQueueState& 
     }
 }
 
+// The tiles a building needs, as small squares in the card's top left corner. The original's icons have this mark in the
+// picture itself (concrete: the slabs it lays); the art packs' icons do not (MrChaser and strategyfun).
+void Sidebar::drawFootprint(const SDL_FRect& slot, const formats::BuildingTemplate& t) {
+    const std::uint32_t mask = t.specialBehavior == game::building_behaviour::kConcrete ? t.tilesOccupiedSolid : t.tilesOccupiedAll;
+    const SDL_FRect rc = compact_ ? slot : skin_.bezelInner(slot);
+    const float dot = std::max(2.0f, std::round(rc.w * 2 / 60)), gap = std::max(1.0f, std::round(rc.w / 60));
+    for (const bool ink : {false, true})  // (the dark ground of all the squares first)
+        for (int i = 0; i < 16; ++i) {
+            if (!(mask >> i & 1)) continue;
+            const float x = std::round(rc.x) + gap + float(i % 4) * (dot + gap), y = std::round(rc.y) + gap + float(i / 4) * (dot + gap);
+            if (ink) skin_.fill({x, y, dot, dot}, UiSkin::kSand);
+            else skin_.fill({x - gap, y - gap, dot + 2 * gap, dot + 2 * gap}, Colour{13, 9, 6, 225});
+        }
+}
+
 void Sidebar::drawItem(const Item& it, const game::World& w, int side, bool hover) {
     const int behaviour = it.kind == Item::Unit ? w.rules().templates->bin.units[it.type].specialBehavior : 0;
     const auto icon = buildPortrait(sprites_.artPack(), w, side, it.iconFrame,
@@ -408,12 +425,15 @@ void Sidebar::drawItem(const Item& it, const game::World& w, int side, bool hove
         const game::QueueState bq = w.buildingQueue(side);
         game::QueueState q;
         if (bq.active && bq.type == it.type) q = bq;
-        drawSlotIcon(rc, icon.frame, buildingIconGreyed(bq, it.type, extendedQueue), q, icon.colour, bz);
+        drawSlotIcon(rc, icon.frame, buildingIconGreyed(bq, it.type, extendedQueue || w.onSite()), q, icon.colour, bz);
         cornerText(std::to_string(it.cost), true, true, UiSkin::kGold);
+        const auto* pack = sprites_.artPack();
+        const bool shape = pack && pack->hasFrame(icon.frame);  // (the game's own icons have the mark in the picture)
+        if (shape) drawFootprint(rc, w.rules().templates->bin.buildings[it.type]);
         if (q.ready) drawReadyText(rc, true);
         else if (q.onHold) drawReadyText(rc, false);
         const int pending = w.buildingCountQueued(side, it.type);
-        if (pending > 0) drawQueueCount(rc, {pending + int(q.active)});
+        if (pending > 0) drawQueueCount(rc, {pending + int(q.active)}, shape);
         break;
     }
     case Item::Unit: {
@@ -845,7 +865,7 @@ SidebarAction Sidebar::itemAction(const Item& it, int button, const game::World&
         const bool mine = q.active && q.type == it.type;
         if (button == SDL_BUTTON_RIGHT)
             return mine || w.buildingCountQueued(side, it.type) ? SidebarAction{SidebarAction::CancelBuilding, it.type} : SidebarAction{};
-        if (mine && q.ready) return {SidebarAction::BeginPlacement, it.type};
+        if ((mine && q.ready) || w.onSite()) return {SidebarAction::BeginPlacement, it.type};
         return {SidebarAction::BuildBuilding, it.type};
     }
     case Item::Unit: {
@@ -991,6 +1011,8 @@ void Sidebar::drawRingIcon(const SDL_FRect& rc, const BuildRingItem& r, const ga
 // The names the original's tooltips show (FUN_0044b5c0): Text.UIB entry of the template's group
 // name (_UnitGroupTextIds / _BuildingGroupTextIds, GetTextID is case-insensitive).
 std::string unitDisplayName(const game::World& w, const formats::StringTable* strings, int type) {
+    if (type >= 0 && type == w.imperialGuardType())
+        return formats::lang::toCodepage(tr("Imperial Guard tank"), formats::lang::activeCodepage());
     const auto& T = *w.rules().templates;
     if (strings)
         if (const std::string* t = strings->findNoCase(T.bin.unitGroupNames[T.bin.units[type].unitGroup])) return *t;
@@ -1024,6 +1046,7 @@ std::string Sidebar::buildCostLine(const game::World& w, int side, int type, boo
 }
 
 std::string Sidebar::unitName(const game::World& w, int type) const {
+    if (type >= 0 && type == w.imperialGuardType()) return tr("Imperial Guard tank");
     if (w.rules().templates->bin.units[type].specialBehavior == game::behaviour::kSardaukarDrop) return tr("Sardaukar drop");
     return formats::lang::toUtf8(unitDisplayName(w, strings_, type), formats::lang::activeCodepage());
 }
@@ -1060,6 +1083,13 @@ void Sidebar::productionHints(std::vector<UiSkin::TipLine>& lines, const game::W
     const auto q = w.buildingQueue(side);
     const int pending = w.buildingCountQueued(side, type);
     const bool mine = q.active && q.type == type;
+    if (w.onSite()) {  // "Construction: On site"
+        if (mine) lines.push_back({trf("Building %d%%", int(q.fraction * 100)), good});
+        if (pending > 0) lines.push_back({trf("%d waiting to be built", pending), hint});
+        lines.push_back({tr(w.isWallType(type) ? "Left: draw a wall on the map" : "Left: place it on the map, it is built there"), hint});
+        if (mine || pending > 0) lines.push_back({tr("Right: cancel the last one, money back"), hint});
+        return;
+    }
     if (mine && pending == 0) {
         if (q.ready) lines.push_back({tr("Ready - left click, then place it"), good});
         else if (q.onHold) lines.push_back({tr("On hold - left: resume, right: cancel"), hint});

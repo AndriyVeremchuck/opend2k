@@ -34,6 +34,11 @@ public:
     // ambient occlusion and the volumetric sandstorm costs ~2 ms per MP at 4x on top of ~4 ms that does
     // not scale with it, so 3.5 MP keeps a 100 Hz display fed with room to spare (was 6 MP before
     // those features: the GPU ran flat out and the dynamic part kept stepping down to its floor).
+    // Phones, tablets and TV boxes get this share of it: their graphics chips are several times smaller, and get hot.
+    static constexpr float kDeviceShare = 0.5f;
+    // The older ones (no compressed model textures, render3d/gpu.hpp modelTextureCaps): half the screen's pixels per axis to begin
+    // with. iPhone 12 Pro Max: 53 instead of 37 fps, and hardly another picture on a screen that small.
+    static constexpr float kOldDeviceShare = 0.27f;
     static float budgetMp(int msaa) { return msaa >= 4 ? 3.5f : msaa >= 2 ? 4.5f : 5.5f; }
 
     // The lowest scale Auto uses: kMin of the window's real pixels (outputShare: the share of them the
@@ -42,11 +47,12 @@ public:
         if (!(outputShare > 0.0f) || outputShare >= 1.0f) return kMin;
         return std::min(1.0f, std::ceil(kMin / outputShare / kStep - 1e-3f) * kStep);
     }
-    // The highest scale Auto uses for a view of w x h pixels.
-    static float cap(int w, int h, int msaa, float outputShare = 1.0f) {
+    // The highest scale Auto uses for a view of w x h pixels. budgetShare: this view's part of the pixel budget (split
+    // screen: one half each).
+    static float cap(int w, int h, int msaa, float outputShare = 1.0f, float budgetShare = 1.0f) {
         const float mp = float(w) * float(h) / 1.0e6f;
         if (mp <= 0) return 1.0f;
-        const float c = std::sqrt(budgetMp(msaa) / mp);
+        const float c = std::sqrt(budgetMp(msaa) * budgetShare / mp);
         return c >= 1.0f ? 1.0f : std::max(floorFor(outputShare), std::floor(c / kStep) * kStep);
     }
 
@@ -56,12 +62,12 @@ public:
     // pause of the measuring (loading) - the scale stays at the cap / as it is. outputShare: see
     // floorFor (a fixed percentage is the player's choice and is used as it is).
     float update(int fixedPercent, int w, int h, int msaa, double frameMs, double cpuMs, double targetMs, bool measure,
-                 float outputShare = 1.0f) {
+                 float outputShare = 1.0f, float budgetShare = 1.0f) {
         if (fixedPercent > 0) {
             scale_ = std::clamp(float(fixedPercent) / 100.0f, 0.25f, 1.0f);
             return scale_;
         }
-        const float c = cap(w, h, msaa, outputShare), lo = std::min(c, floorFor(outputShare));
+        const float c = cap(w, h, msaa, outputShare, budgetShare), lo = std::min(c, floorFor(outputShare));
         if (w != w_ || h != h_ || msaa != msaa_ || outputShare != share_ || scale_ <= 0) {  // a new view: start at the cap
             w_ = w;
             h_ = h;
@@ -72,7 +78,11 @@ public:
             holdWait_ = 20;
         }
         scale_ = std::clamp(scale_, lo, c);
-        if (!measure || frameMs <= 0 || targetMs <= 0 || frameMs > 250) return scale_;
+        if (!measure || frameMs <= 0 || targetMs <= 0) return scale_;
+        // One long frame is a hitch (loading); several in a row are the speed (iPhone, 2026-12-23: 14 fps at 95 %).
+        huge_ = frameMs > 250 ? huge_ + 1 : 0;
+        if (huge_ > 0 && huge_ < 3) return scale_;
+        frameMs = std::min(frameMs, 250.0);
         ema_ = ema_ <= 0 ? frameMs : ema_ * 0.9 + frameMs * 0.1;
         cpuEma_ = cpuEma_ <= 0 ? cpuMs : cpuEma_ * 0.9 + cpuMs * 0.1;
         sinceChange_ += frameMs / 1000.0;
@@ -108,7 +118,7 @@ public:
             }
             ++runSteps_;
             checkStep_ = true;
-            scale_ = std::max(lo, scale_ - kStep);
+            scale_ = std::max(lo, scale_ - (ema_ > targetMs * 3 ? 3 * kStep : kStep));  // (far too slow: not in ten small steps)
             if (probing_) probeWait_ = std::min(60.0, probeWait_ * 2);  // the probe did not hold
             probing_ = false;
             changed();
@@ -127,6 +137,7 @@ public:
     float scale() const { return scale_; }
 
 private:
+    int huge_ = 0;  // frames over 250 ms in a row
     void reset() {
         ema_ = cpuEma_ = 0;
         slowFor_ = fastFor_ = sinceChange_ = 0;

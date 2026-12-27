@@ -437,10 +437,11 @@ void Session::drawNetOverlay(Ui& ui) {
     {
         float y = oh * 0.60f;
         const float lineH = ui.textHeight(s) + 6 * s;
-        const float maxW = std::min(W * 0.55f, 640 * s);
+        const auto bounds = overlayBounds(ow, oh);
+        const float maxW = std::min(bounds.width() * 0.55f, 640 * s);
         for (const NetNotice& n : netNotices_) {
             const std::string t = ui.ellipsize(n.text, maxW - 16 * s, s);
-            const SDL_FRect r{12 * s, y, ui.textWidth(t, s) + 16 * s, lineH};
+            const SDL_FRect r{bounds.left + 12 * s, y, ui.textWidth(t, s) + 16 * s, lineH};
             ui.fill(r, Colour{20, 13, 8, 190});
             ui.fill({r.x, r.y, 3 * s, r.h}, theme::kAccent);
             ui.text(t, r.x + 9 * s, r.y + 3 * s, Colour{255, 232, 180, 255}, s);
@@ -448,7 +449,7 @@ void Session::drawNetOverlay(Ui& ui) {
         }
         if (chatOpen_) {
             const std::string t = std::string(tr("Say:")) + " " + chatText_ + ((now / 500) % 2 ? "_" : " ");
-            const SDL_FRect r{12 * s, y + 4 * s, maxW, lineH + 4 * s};
+            const SDL_FRect r{bounds.left + 12 * s, y + 4 * s, maxW, lineH + 4 * s};
             ui.panel(r);
             ui.outline(r, theme::kAccent, 1);
             ui.text(ui.ellipsize(t, maxW - 16 * s, s), r.x + 8 * s, r.y + 5 * s, theme::kText, s);
@@ -474,12 +475,17 @@ void Session::drawNetPauseMenu(Ui& ui) {
     const float top = 104 * s;
     const float h = top + rows * bh + (rows - 1) * gap + 24 * s;
     const SDL_FRect box{std::round(outW_ / 2.0f - w / 2), std::round(outH_ / 2.0f - h / 2), w, h};
-    ui.panel(box);
-    const float ts = ui.textScale + 1;
-    ui.text(tr("MENU"), box.x + w / 2, box.y + 16 * s, theme::kTitle, ts, Align::Centre);
     const std::string sub = ns.paused() ? trf("Paused by %s", uiUtf8(ns.playerName(ns.pausedBy())).c_str()) : std::string(tr("The game goes on for everybody"));
-    ui.text(ui.ellipsize(sub, w - 30 * s, s), box.x + w / 2, box.y + 20 * s + ui.textHeight(ts) + 6 * s, theme::kDim, s, Align::Centre);
-    auto row = [&](int i) { return SDL_FRect{box.x + 24 * s, box.y + top + i * (bh + gap), w - 48 * s, bh}; };
+    std::vector<SDL_FRect> phoneRows;
+    if (phone_) {
+        phoneRows = phoneMenuButtons(ui, tr("MENU"), sub, rows);
+    } else {
+        ui.panel(box);
+        const float ts = ui.textScale + 1;
+        ui.text(tr("MENU"), box.x + w / 2, box.y + 16 * s, theme::kTitle, ts, Align::Centre);
+        ui.text(ui.ellipsize(sub, w - 30 * s, s), box.x + w / 2, box.y + 20 * s + ui.textHeight(ts) + 6 * s, theme::kDim, s, Align::Centre);
+    }
+    auto row = [&](int i) { return phone_ ? phoneRows[std::size_t(i)] : SDL_FRect{box.x + 24 * s, box.y + top + i * (bh + gap), w - 48 * s, bh}; };
     const bool running = ns.state() == net::NetSession::State::Running;
     const bool playing = running && myEndState() == game::GameEnd::None;
     if (ui.takeBack()) { setPaused(false); return; }
@@ -547,7 +553,7 @@ void Session::writeNetSave(int asker) {
 // The replay of a network game, written when the session ends (replays/ in the user data folder; a real game
 // only, not the one-frame runs).
 void Session::writeNetReplay() {
-    if (!net_ || !net_->session || !world_ || !cfg_.liveTiming) return;
+    if (!net_ || !net_->session || !world_ || !cfg_.liveTiming || (cfg_.split && cfg_.splitPlayer != 0)) return;  // (split screen: once)
     const net::NetSession& ns = *net_->session;
     if (world_->gameTicks() <= ns.start().startTick) return;
     game::Replay r = ns.replay();

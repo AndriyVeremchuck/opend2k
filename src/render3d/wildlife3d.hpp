@@ -58,6 +58,7 @@ public:
     SDL_GPUTexture* shadowTexture() const { return shadowTex_; }  // alpha = coverage (nullptr until the first shadow)
     // Uploads what collect() made (its own copy pass on `cmd`; call outside a render pass).
     void prepare(SDL_GPUCommandBuffer* cmd);
+    void warmPipelines(const ModelFrame& f, SDL_GPUTextureFormat depth);
     // Warm the tiled hide once when the first worm enters the world.
     void prepareHide(SDL_GPUCommandBuffer* cmd);
     // In the scene pass, after the terrain and the models: lit, depth-tested and depth-writing.

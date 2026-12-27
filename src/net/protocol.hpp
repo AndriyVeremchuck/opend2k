@@ -1,6 +1,6 @@
 #pragma once
 // OpenD2K network messages (docs/multiplayer.md "Phase B: wire protocol"). Every datagram starts
-// with the magic "D2KN" and a type byte. HELLO and REJECT keep their layout in every protocol
+// with the magic "D2KN" and a type byte. HELLO and REJECT keep their fixed prefix in every protocol
 // version, so a peer with another version still gets a readable "version mismatch" answer.
 
 #include "game/lockstep.hpp"
@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace d2k::net {
@@ -46,13 +47,31 @@ enum class MsgType : std::uint8_t {
 inline constexpr std::uint8_t kLastMsgType = 18;
 inline bool isTransferMessage(MsgType t) { return t >= MsgType::XferRequest && t <= MsgType::XferDone; }
 
+// The orders of one batch, packed: each order holds only what differs from the one before it (a group order repeats
+// everything but the unit). 0.0.7 sent about 37 bytes per order, so a large selection made a datagram that many routes
+// and the relay drop (issue #134). decodeBatchOrders fills side, seq and the order; throws SaveError.
+void encodeBatchOrders(game::SaveWriter& w, std::span<const game::StampedOrder> orders);
+std::vector<game::StampedOrder> decodeBatchOrders(game::SaveReader& r, std::size_t count);
+// How many of the first orders fit in `bytes` (at least one).
+std::size_t batchOrdersThatFit(std::span<const game::StampedOrder> orders, std::size_t bytes);
+
 std::optional<MsgType> messageType(std::span<const std::uint8_t> d);  // nullopt: not ours
+
+// Only the fingerprint controls admission. Names and versions explain a rejection to both
+// players. A cosmetic mod or a different display name cannot change the result.
+struct RulesInfo {
+    std::uint64_t hash;
+    std::string mods;
+    RulesInfo(std::uint64_t fingerprint = 0, std::string label = {}) : hash(fingerprint), mods(std::move(label)) {}
+};
 
 struct HelloMsg {
     std::uint32_t protocol = kNetProtocol;
     std::uint64_t rulesHash = 0;
     std::string name;
+    std::string rulesMods = {};  // optional tail after the old prefix (after round for REJOIN)
 };
+std::string rulesMismatch(const RulesInfo& host, const HelloMsg& guest);
 // REJOIN: a player of the last match returns to the room's lobby. Its own type, so a host still in the match (its
 // NetSession) ignores it instead of answering with that match's START, as it does for a HELLO.
 struct RejoinMsg {

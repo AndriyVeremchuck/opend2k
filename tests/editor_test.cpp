@@ -105,7 +105,8 @@ void testMisImage() {
     CHECK(m.parsed().startingMoney[3] == 12345 && m.parsed().houseId[2] == 5);
     // Our blank file holds no byte of any game file: everything outside the set fields is zero.
     std::size_t nonzero = 0;
-    for (std::uint8_t b : formats::MisImage::blank("BLOXBGBS", "TILEATR3").bytes()) nonzero += b != 0;
+    const formats::MisImage empty = formats::MisImage::blank("BLOXBGBS", "TILEATR3");  // (named: bytes() refers into it)
+    for (std::uint8_t b : empty.bytes()) nonzero += b != 0;
     CHECK(nonzero < 200);
 }
 
@@ -1145,6 +1146,13 @@ void testMissionScript() {
     set(EditorCore::kFieldEvMessage, 0, "Hold the ridge until help arrives.");
     core.apply({EditorAction::Language, 0, 2});
     set(EditorCore::kFieldEvMessage, 0, "Haltet den Kamm, bis Hilfe kommt.");
+    constexpr int korean = 8;
+    CHECK(std::string(kLanguageSuffix[korean]) == "ko-KR");
+    core.apply({EditorAction::Language, 0, korean});
+    set(EditorCore::kFieldEvMessage, 0, "지원군이 올 때까지 능선을 지켜라.");
+    constexpr int polish = 9;
+    core.apply({EditorAction::Language, 0, polish});
+    set(EditorCore::kFieldEvMessage, 0, "Utrzymaj wzgórze do nadejścia posiłków.");
     core.apply({EditorAction::Language, 0, 0});
     addEvent("Reinforcements (carryall)");
     core.apply({EditorAction::FieldChanged, EditorCore::kFieldEvAddCondition, 3});
@@ -1171,6 +1179,10 @@ void testMissionScript() {
     const formats::MissionIni mi = formats::parseMissionIni(formats::parseIni(core.document().ini().text()));
     CHECK(mi.text.count(1) && mi.text.at(1) == "Hold the ridge until help arrives.");
     CHECK(messageText(core.document().overlay(2), 1) == "Haltet den Kamm, bis Hilfe kommt.");
+    const auto reloaded = importClassic(exportClassic(core.document(), st), st);
+    CHECK(messageText(reloaded.overlay(korean), 1) == "지원군이 올 때까지 능선을 지켜라.");
+    CHECK(std::string(kLanguageSuffix[polish]) == "pl");
+    CHECK(messageText(reloaded.overlay(polish), 1) == "Utrzymaj wzgórze do nadejścia posiłków.");
     // Sentences.
     ScriptNames names;
     names.message = [&](std::uint32_t id) { return messageText(core.document().ini(), id); };
@@ -1275,7 +1287,37 @@ void testMissionCorpus() {
     CHECK(files > 0 && bad == 0);
 }
 
+static void testWorkshopShare() {
+    editor::EditorCore core;
+    // The disabled controls must also reject direct actions, including keyboard shortcuts.
+    for (int reason = 0; reason < 3; ++reason) {
+        editor::ShareInfo info;
+        info.saved = reason != 0;
+        info.draft = reason == 1;
+        info.nearCopy = reason == 2;
+        core.showShare(info);
+        core.apply({editor::EditorAction::DialogButton,editor::EditorCore::kBtnWorkshop});
+        CHECK(core.takeRequest().kind == editor::EditorRequest::None);
+        core.apply({editor::EditorAction::DialogButton,editor::EditorCore::kBtnExport});
+        CHECK(core.takeRequest().kind == editor::EditorRequest::None);
+    }
+    editor::ShareInfo own;
+    own.saved = true;
+    core.showShare(own);
+    bool localFile = false;
+    for (const auto& b : core.model().dialog.buttons) {
+        if (b.id == editor::EditorCore::kBtnWorkshop) localFile = std::string(b.label) == "Save workshop file..." && b.enabled;
+    }
+    CHECK(localFile);
+    core.apply({editor::EditorAction::DialogButton,editor::EditorCore::kBtnWorkshop});
+    CHECK(core.takeRequest().kind == editor::EditorRequest::Workshop);
+    core.showShare(own);
+    core.apply({editor::EditorAction::DialogButton,editor::EditorCore::kBtnExport});
+    CHECK(core.takeRequest().kind == editor::EditorRequest::Export);
+}
+
 int main() {
+    testWorkshopShare();
     std::fprintf(stderr, "editor_test: testIniDoc\n");
     testIniDoc();
     std::fprintf(stderr, "editor_test: testMisImage\n");

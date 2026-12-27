@@ -13,6 +13,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -27,7 +28,7 @@ public:
     // (render::ArtPack::searchDirs() / "photo-terrain").
     static std::string packDir();
     static bool installed() { return !packDir().empty(); }
-    static std::unique_ptr<PhotoTerrain> create(SDL_GPUDevice* dev, int aniso);
+    static std::unique_ptr<PhotoTerrain> create(SDL_GPUDevice* dev, int aniso, bool androidLow);
     ~PhotoTerrain();
     PhotoTerrain(const PhotoTerrain&) = delete;
     PhotoTerrain& operator=(const PhotoTerrain&) = delete;
@@ -41,8 +42,9 @@ public:
 
 private:
     explicit PhotoTerrain(SDL_GPUDevice* dev) : dev_(dev) {}
-    bool load(const std::string& dir, int aniso);
+    bool load(const std::string& dir, int aniso, bool androidLow);
     SDL_GPUDevice* dev_;
+    std::int64_t textureBytes_ = 0;
     SDL_GPUTexture* tex_[3] = {nullptr, nullptr, nullptr};
     SDL_GPUSampler* sampler_ = nullptr;
     float layerU_[kLayers][4] = {};

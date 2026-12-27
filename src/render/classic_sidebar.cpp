@@ -1,5 +1,7 @@
 #include "render/classic_sidebar.hpp"
+#include "render/shown_timer.hpp"
 #include "render/large_radar.hpp"
+#include "render/house_mark.hpp"
 
 #include "render/sidebar.hpp"
 
@@ -247,9 +249,11 @@ void ClassicSidebar::frameRect(int x0, int y0, int x1, int y1, SDL_Color c) {
     fill(x0, y0, x1 - x0, 1, c);
 }
 
-void ClassicSidebar::layout(int gameW, int gameH) {
+void ClassicSidebar::layout(int gameW, int gameH, HudBounds limits) {
     scale_ = 1;
-    const int gw = std::max(kBaseW, gameW), gh = std::max(kBaseH, gameH);
+    screenW_ = std::max(kBaseW, gameW);
+    hudLeft_ = limits.left;
+    const int gw = std::clamp(limits.right, kBaseW, screenW_), gh = std::max(kBaseH, gameH);
     const bool changed = gw != gw_ || gh != gh_ || !frame_.t;
     gw_ = gw;
     gh_ = gh;
@@ -319,15 +323,16 @@ void ClassicSidebar::buildFrame() {
 }
 
 SDL_Rect ClassicSidebar::battlefield() const {
-    return SDL_Rect{0, kOptionsBarH * scale_, (gw_ - kSidebarW) * scale_, (gh_ - kOptionsBarH) * scale_};
+    return SDL_Rect{0, kOptionsBarH * scale_, viewWidth() * scale_, (gh_ - kOptionsBarH) * scale_};
 }
 
 bool ClassicSidebar::inBattlefield(float sx, float sy) const {
     const SDL_Rect b = battlefield();
-    return sx >= b.x && sy >= b.y && sx < b.x + b.w && sy < b.y + b.h;
+    return sx >= b.x && sy >= b.y && sx < b.x + b.w && sy < b.y + b.h &&
+           (sx < (gw_ - kSidebarW) * scale_ || sx >= gw_ * scale_);
 }
 
-int ClassicSidebar::bx(int i) const { return buttons_[i].x >= 480 ? buttons_[i].x + dx_ : buttons_[i].x; }
+int ClassicSidebar::bx(int i) const { return buttons_[i].x + (buttons_[i].x >= 480 ? dx_ : hudLeft_); }
 int ClassicSidebar::by(int i) const { return buttons_[i].y >= 370 ? buttons_[i].y + extraRows_ : buttons_[i].y; }
 
 bool ClassicSidebar::radarOn(const game::World& w, int side) const { return w.radarActive(side); }
@@ -347,7 +352,7 @@ void ClassicSidebar::updateButtons(const game::World& w, int side) {
         vis[kUpgrade] = !w.upgradableBuildings(side).empty();
         const auto& s = w.sides()[side];
         for (int i = s.firstBuilding; i != -1; i = s.nextObject(i))
-            if (w.buildingTemplate(s.buildings[i]).specialBehavior == game::building_behaviour::kStarport) vis[kStarport] = true;
+            if (!game::isSite(s.buildings[i]) && w.buildingTemplate(s.buildings[i]).specialBehavior == game::building_behaviour::kStarport) vis[kStarport] = true;
     } else if (page_ == Page::Starport) {
         // STARPORT click (0x4433a0): the scroll arrows and STARPORT give way to MAIN / PURCHASE.
         vis[kMainStarport] = vis[kPurchase] = true;
@@ -381,13 +386,16 @@ int ClassicSidebar::buttonAt(float gx, float gy) const {
 
 void ClassicSidebar::drawBackdrop() {
     if (!frame_.t) {
-        fill(0, 0, gw_, kOptionsBarH, {60, 40, 25, 255});
+        fill(0, 0, screenW_, kOptionsBarH, {60, 40, 25, 255});
         fill(gw_ - kSidebarW, 0, kSidebarW, gh_, {60, 40, 25, 255});
         return;
     }
     // The options bar and the sidebar (the battlefield part of the picture is under the map).
     blitPart(frame_, 0, 0, gw_ - kSidebarW, kOptionsBarH, 0, 0);
     blitPart(frame_, gw_ - kSidebarW, 0, kSidebarW, gh_, gw_ - kSidebarW, 0);
+    // Continue the decorative strip over the exposed right side. The
+    // active controls and credits stay inside the centered bounds.
+    if (screenW_ > gw_) blitPart(frame_, 0, 0, screenW_ - gw_, kOptionsBarH, gw_, 0);
 }
 
 // FUN_00426000 (radar on: outpost and power >= 100 %) / FUN_00425fa0 (off: the house logo
@@ -398,11 +406,20 @@ void ClassicSidebar::drawRadar(const game::World& w, int side, float camX, float
     const bool on = radarOn(w, side);
     if (!on && navigateWithoutRadar) radarFade_ = 1;  // (a switch back to Original fades the logo in again)
     if (!on && !navigateWithoutRadar) {
-        int house = w.sides()[side].house;
-        if (house < 0 || house > 2) house = 0;
-        const Tex& logo = uiFrame(kFrameRadarLogo + house);
-        if (logo.t) {
-            const int a = std::min(radarFade_, 64);
+        const int house = w.sides()[side].house;
+        const int a = std::min(radarFade_, 64);
+        if (house == game::kSkirmishEmperor) {
+            // The Emperor campaign and Play as use the same fourth house
+            // as skirmish and co-op. The PC data has only three insignia.
+            drawHouseMark(r_, house, rx + kRadarSize * .5f, ry + kRadarSize * .5f, kRadarSize * .77f, true);
+            // Fade through the radar glass once, after compositing all the
+            // overlapping triangles. Leave the scanlines faintly visible.
+            if (const Tex& glass = uiFrame(kFrameRadarBack); glass.t) {
+                SDL_SetTextureAlphaMod(glass.t, Uint8(255 - a * 194 / 64));
+                blit(glass, rx, ry);
+                SDL_SetTextureAlphaMod(glass.t, 255);
+            }
+        } else if (const Tex& logo = uiFrame(kFrameRadarLogo + (house >= 0 && house <= 2 ? house : 0)); logo.t) {
             SDL_SetTextureAlphaMod(logo.t, Uint8(a * 255 / 64));
             blit(logo, rx, ry);
             SDL_SetTextureAlphaMod(logo.t, 255);
@@ -415,7 +432,7 @@ void ClassicSidebar::drawRadar(const game::World& w, int side, float camX, float
     if (mw <= 0 || mh <= 0) return;
     if (radar::largeMap(mw, mh)) {
         static_assert(kRadarSize == radar::kClassicSpan);
-        const int vw = gw_ - kSidebarW, vh = gh_ - kOptionsBarH;
+        const int vw = viewWidth(), vh = gh_ - kOptionsBarH;
         const int cx = int(camX + vw * .5f) / 32, cy = int(camY + vh * .5f) / 32;
         radarWindow_ = radar::windowAt(mw, mh, cx, cy);
         if (!radar_.t || radar_.w != kRadarSize || radar_.h != kRadarSize) {
@@ -497,7 +514,11 @@ void ClassicSidebar::drawRadar(const game::World& w, int side, float camX, float
     }
     // View rectangle (Image__DrawRectClip, colour 0x00c800).
     const int x0 = int(camX) / 32 + ox + rx, y0 = int(camY) / 32 + oy + ry;
-    const int x1 = (gw_ - kSidebarW) / 32 - 1 + x0, y1 = (gh_ - kOptionsBarH) / 32 + y0;
+    int x1 = viewWidth() / 32 - 1 + x0, y1 = (gh_ - kOptionsBarH) / 32 + y0;
+    if (gw_ < screenW_) {
+        x1 = std::min(x1, rx + ox + mw - 1);
+        y1 = std::min(y1, ry + oy + mh - 1);
+    }
     const SDL_Color green{0, 200, 0, 255};
     fill(x0, y0, x1 - x0 + 1, 1, green);
     fill(x0, y1, x1 - x0 + 1, 1, green);
@@ -605,7 +626,7 @@ void ClassicSidebar::drawStrips(const game::World& w, int side) {
                 const auto& opt = list[std::size_t(idx)];
                 const int pending = anim ? 0 : w.buildingCountQueued(side, opt.type);
                 if (!q.active || q.type != opt.type) {
-                    blitClipped(icon(opt.iconFrame, house, buildingIconGreyed(q, opt.type, extendedQueue)), x, y);
+                    blitClipped(icon(opt.iconFrame, house, buildingIconGreyed(q, opt.type, extendedQueue || w.onSite())), x, y);
                     if (pending) drawCount({pending}, house, x, y);
                     continue;
                 }
@@ -741,7 +762,7 @@ void ClassicSidebar::drawRingIcon(const BuildRingItem& it, int x, int y, const g
         const game::QueueState q = w.buildingQueue(side);
         const int pending = w.buildingCountQueued(side, it.type);
         if (!q.active || q.type != it.type) {
-            blit(icon(it.iconFrame, house, buildingIconGreyed(q, it.type, extendedQueue)), x, y);
+            blit(icon(it.iconFrame, house, buildingIconGreyed(q, it.type, extendedQueue || w.onSite())), x, y);
             if (pending) drawCount({pending}, house, x, y);
             break;
         }
@@ -869,6 +890,8 @@ void ClassicSidebar::drawTooltip(const game::World& w, int side, float camX, flo
     auto unitName = [&](int type) {
         if (T.units[type].specialBehavior == game::behaviour::kSardaukarDrop)  // (not original: no Text.UIB entry)
             return formats::lang::toCodepage(tr("Sardaukar drop"), formats::lang::activeCodepage());
+        if (type >= 0 && type == w.imperialGuardType())
+            return formats::lang::toCodepage(tr("Imperial Guard tank"), formats::lang::activeCodepage());
         return text(T.unitGroupNames[T.units[type].unitGroup]);
     };
     auto buildingName = [&](int type) { return text(T.buildingGroupNames[T.buildings[type].buildingGroup]); };
@@ -877,7 +900,7 @@ void ClassicSidebar::drawTooltip(const game::World& w, int side, float camX, flo
         drawTooltipBox(name, price, x0, y0, limitX, gh_, c);
         shown = true;
     };
-    const int bfW = gw_ - kSidebarW;
+    const int bfW = gx >= gw_ ? screenW_ : gw_ - kSidebarW;
     const int lx = kPanelLeftX + dx_, rx = kPanelRightX + dx_;
     const int stripH = kIconH * iconCount_;
     if (gx >= 1 && gx < bfW && gy > kOptionsBarH && gy < gh_) {
@@ -1009,14 +1032,14 @@ void ClassicSidebar::draw(const game::World& w, int side, float camX, float camY
     drawButtons();
     if (tooltips) drawTooltip(w, side, camX, camY, mouseX, mouseY);
     // Display__DrawMissionTimer 0x4255e0: timer, then the message lines (newest first).
-    if (w.missionTimer() >= 0) {
-        const int t = w.missionTimer();
+    if (shownMissionTimer(w) >= 0) {
+        const int t = shownMissionTimer(w);
         char buf[32];
         std::snprintf(buf, sizeof buf, "%02d:%02d", t / 0x5dc, (t / 0x19) % 0x3c);
         drawText(buf, kTimerX + dx_, kOptionsBarH + 4);
     }
     int y = kOptionsBarH + 4;
-    for (auto it = messages.rbegin(); it != messages.rend(); ++it, y += 0x14) drawText(*it, 8, y);
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it, y += 0x14) drawText(*it, hudLeft_ + 8, y);
     if (cursorMode == 2 || cursorMode == 3) {
         const int mx = int(mouseX) / scale_ + 10, my = int(mouseY) / scale_ + 10;
         if (cursorMode == 2) blit(icon(kDataFrameRepairIcon, -1, false), mx, my);
@@ -1155,6 +1178,7 @@ ClassicAction ClassicSidebar::mouseDown(float sx, float sy, int button, const ga
             const game::QueueState q = w.buildingQueue(side);
             if (button == SDL_BUTTON_RIGHT)
                 return idx < int(list.size()) ? A{A::CancelBuilding, list[std::size_t(idx)].type} : A{};
+            if (w.onSite()) return idx < int(list.size()) ? A{A::BeginPlacement, list[std::size_t(idx)].type} : A{};
             if (q.active && q.ready && (!extendedQueue || (idx < int(list.size()) && list[std::size_t(idx)].type == q.type)))
                 return {A::BeginPlacement, q.type};
             return idx < int(list.size()) ? A{A::BuildBuilding, list[std::size_t(idx)].type} : A{};

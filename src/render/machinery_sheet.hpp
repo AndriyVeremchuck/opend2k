@@ -9,6 +9,9 @@
 namespace d2k::render {
 
 struct MachinerySheet : ModelSheet {
+    // A meal is keyed by its index in this frame's strike list, outside
+    // all eight sides. The old unit index is free for immediate reuse.
+    static constexpr int kPrey = 8;
     struct Slot {
         int tile = -1, cells = 1;
         float x = 0, y = 0;  // map position of the centre of the tile
@@ -17,6 +20,7 @@ struct MachinerySheet : ModelSheet {
         int host = -1;        // vehicle drawn in its workshop's depth buffer
         int pose = -1;        // unshifted transforms for the current frame
         float alpha = 1;
+        float lift = 0;  // centre height of an airborne meal, otherwise zero
         // A cloaked vehicle must still depth-test against the bay floor
         // and lintel. Fade the entire tile only when it belongs to the unit.
         float meshAlpha() const { return host >= 0 ? alpha : 1.f; }

@@ -1,4 +1,5 @@
 #include "platform/uil_view.hpp"
+#include "formats/mod_layer.hpp"
 #include "platform/pointer.hpp"
 
 #include "platform/language.hpp"
@@ -65,14 +66,14 @@ void OriginalUi::setData(const std::string& dataDir, const formats::StringTable*
     dataUiDir_.clear();
     text_ = text;
     if (dataDir.empty()) return;
-    gfxDir_ = formats::findFileNoCase(dataDir, "UI_GFX");
-    dataUiDir_ = formats::findFileNoCase(dataDir, "UI_DATA");
+    gfxDir_ = formats::findGameFile(dataDir, "UI_GFX");
+    dataUiDir_ = formats::findGameFile(dataDir, "UI_DATA");
     if (dataUiDir_.empty()) return;
     try {
-        if (auto p = formats::findFileNoCase(dataUiDir_, "menus.uib"); !p.empty()) {
+        if (auto p = formats::findGameFile(dataUiDir_, "menus.uib"); !p.empty()) {
             for (auto& [k, v] : formats::parseMenus(formats::readFile(p))) menus_[upper(k)] = v;
         }
-        if (auto p = formats::findFileNoCase(dataUiDir_, "colours.uib"); !p.empty())
+        if (auto p = formats::findGameFile(dataUiDir_, "colours.uib"); !p.empty())
             colours_ = formats::parseUiColours(formats::readFile(p));
     } catch (const std::exception& e) {
         SDL_Log("UI tables: %s", e.what());
@@ -95,7 +96,7 @@ const render::Texture* OriginalUi::image(const std::string& name, float hue) {
         for (const std::string& dir : {uiGfxOverlayDir(), gfxDir_}) {
             if (dir.empty() || *t) continue;
             for (const char* ext : {".tga", ".bmp"}) {
-                if (formats::findFileNoCase(dir, name + ext).empty()) continue;
+                if (formats::findGameFile(dir, name + ext).empty()) continue;
                 *t = render::Texture::load(r_, dir, name + ext, smooth_, true, hue);
                 if (*t) break;
             }
@@ -111,8 +112,8 @@ const render::Texture* OriginalUi::imageIn(const std::string& sub, const std::st
     auto it = images_.find(key);
     if (it == images_.end()) {
         auto t = std::make_unique<render::Texture>();
-        const std::string dir = formats::findFileNoCase(gfxDir_, sub);
-        if (!dir.empty() && !formats::findFileNoCase(dir, name + ".bmp").empty())
+        const std::string dir = formats::findGameFile(gfxDir_, sub);
+        if (!dir.empty() && !formats::findGameFile(dir, name + ".bmp").empty())
             *t = render::Texture::load(r_, dir, name + ".bmp", smooth_, true, hue);
         it = images_.emplace(key, std::move(t)).first;
     }
@@ -125,7 +126,7 @@ const formats::UilPage* OriginalUi::page(const std::string& file) {
     auto it = pages_.find(key);
     if (it == pages_.end()) {
         std::unique_ptr<formats::UilPage> p;
-        const std::string path = formats::findFileNoCase(dataUiDir_, file + ".uil");
+        const std::string path = formats::findGameFile(dataUiDir_, file + ".uil");
         if (!path.empty()) {
             try {
                 p = std::make_unique<formats::UilPage>(formats::loadUil(path));
@@ -191,6 +192,33 @@ int UilView::wrapped(Ui& ui, const UiStage& st, const std::string& s, float x, f
     return static_cast<int>(lines.size());
 }
 
+void UilView::drawZoomedText(Ui& ui, const formats::UilPage& page, const formats::UilWidget& w, const UiStage& st, const UilOverrides& ov,
+                             const std::string& s, render::Colour c) {
+    float bottom = ov.textBottom;
+    for (const formats::UilWidget& o : page.widgets)
+        if (&o != &w && o.y > w.y && o.x < w.x + w.w && o.x + o.w > w.x && !ov.hidden.count(o.name)) bottom = std::min(bottom, float(o.y) - 3);
+    const float room = bottom - float(w.y), line0 = float(std::max(w.h, int(ui.textHeight(1))));
+    // The largest size that fits without scrolling, but not much smaller than asked; else the asked size, scrolling.
+    float f = ov.textZoom;
+    auto height = [&](float k) { return float(wrapLines(ui, s, float(w.w) / k).size()) * line0 * k; };
+    const float least = std::max(1.0f, ov.textZoom * 0.9f);
+    while (f > least && height(f) > room) f = std::max(least, f - 0.03f);
+    if (height(f) > room) f = ov.textZoom;
+    TextScroll& sc = textScroll_[w.name];
+    if (sc.text != s) sc = {s, 0};
+    const auto lines = wrapLines(ui, s, float(w.w) / f);
+    const float lineH = line0 * f * st.s;
+    const SDL_FRect view = st.r(float(w.x), float(w.y), float(w.w), room);
+    const float contentH = float(lines.size()) * lineH;
+    if (contentH > view.h) sc.offset += float(ui.vertical()) * lineH * 2;
+    float y = ui.beginScroll(view, sc.offset, contentH, 4 * st.s);
+    for (const auto& l : lines) {
+        if (y + lineH > view.y && y < view.y + view.h) ui.text(l, view.x, y, c, st.s * f, Align::Left, false);
+        y += lineH;
+    }
+    ui.endScroll();
+}
+
 void drawAnimation(OriginalUi& res, Ui& ui, const UiStage& st, const formats::UilWidget& w, Uint64 nowMs) {
     const std::string& spec = w.field(0);
     const auto sp = spec.find(' ');
@@ -245,8 +273,18 @@ std::string UilView::draw(OriginalUi& res, Ui& ui, const formats::UilPage& page,
             const bool left = w.suffix.rfind("_L", 0) == 0;
             const bool right = w.suffix.rfind("_R", 0) == 0;
             const int align = left ? 0 : right ? 2 : 1;
+            if (ov.textZoom > 1 && left) {
+                drawZoomedText(ui, page, w, st, ov, s, fc);
+                continue;
+            }
             const float lineH = float(std::max(w.h, int(ui.textHeight(1))));
             const auto lines = wrapLines(ui, s, float(w.w));
+            const float f = std::min({ov.textZoom, 1.4f, 220 / std::max(1.0f, ui.textWidth(s, 1))});
+            if (ov.textZoom > 1 && align == 1 && f >= 0.9f && s.find('\n') == std::string::npos) {  // a title: larger, on one line
+                const SDL_FRect p = st.r(float(w.x) + w.w / 2.0f, float(w.y) + (float(w.h) - ui.textHeight(1) * f) / 2, 0, 0);
+                ui.text(s, p.x, p.y, fc, st.s * f, Align::Centre, false);
+                continue;
+            }
             float yy = float(w.y);
             if (lines.size() == 1) yy += std::max(0.0f, (float(w.h) - ui.textHeight(1)) / 2);
             for (const auto& l : lines) {
@@ -305,7 +343,15 @@ std::string UilView::draw(OriginalUi& res, Ui& ui, const formats::UilPage& page,
             if (!label.empty()) {
                 render::Colour fc = res.colour(down ? w.field(6) : w.field(5));
                 if (disabled) fc.a = 120;
-                text(ui, st, label, float(w.x) + bw / 2, float(w.y) + std::round((bh - ui.textHeight(1)) / 2), fc, 1);
+                const float f = ov.textZoom > 1 ? std::max(1.0f, std::min({ov.textZoom, (bw - 8) / std::max(1.0f, ui.textWidth(label, 1)),
+                                                                                       (bh - 4) / std::max(1.0f, ui.textHeight(1))}))
+                                                : 1.0f;
+                if (f > 1) {
+                    const SDL_FRect p = st.r(float(w.x) + bw / 2, float(w.y) + (bh - ui.textHeight(1) * f) / 2, 0, 0);
+                    ui.text(label, p.x, p.y, fc, st.s * f, Align::Centre, false);
+                } else {
+                    text(ui, st, label, float(w.x) + bw / 2, float(w.y) + std::round((bh - ui.textHeight(1)) / 2), fc, 1);
+                }
             }
         } else if (w.kind == "ANIMATION") {
             drawAnimation(res, ui, st, w, now);

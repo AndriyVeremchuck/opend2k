@@ -1,4 +1,5 @@
 #include "platform/campaign_screens.hpp"
+#include "formats/mod_layer.hpp"
 
 #include "formats/io.hpp"
 #include "formats/language.hpp"
@@ -83,8 +84,8 @@ void CampaignScreens::setData(const std::string& dataDir, const Catalog* catalog
     playPagesBuilt_ = {};
     table_ = {};
     if (dataDir.empty()) return;
-    const std::string ui = formats::findFileNoCase(dataDir, "UI_DATA");
-    const std::string path = ui.empty() ? std::string() : formats::findFileNoCase(ui, "campaign.uib");
+    const std::string ui = formats::findGameFile(dataDir, "UI_DATA");
+    const std::string path = ui.empty() ? std::string() : formats::findGameFile(ui, "campaign.uib");
     try {
         if (!path.empty()) table_ = game::CampaignTable::parse(formats::readFile(path));
     } catch (const std::exception& e) {
@@ -93,8 +94,8 @@ void CampaignScreens::setData(const std::string& dataDir, const Catalog* catalog
     emperorBriefingBuilt_ = false;
     // OpenD2K's Emperor campaign (not original): its territory table from campaigns/emperor/campaign.ini.
     if (const std::string camp = builtinCampaignsDir(); !camp.empty()) {
-        const std::string dir = formats::findFileNoCase(camp, kEmperorCampaignFolder);
-        const std::string ini = dir.empty() ? std::string() : formats::findFileNoCase(dir, "campaign.ini");
+        const std::string dir = formats::findGameFile(camp, kEmperorCampaignFolder);
+        const std::string ini = dir.empty() ? std::string() : formats::findGameFile(dir, "campaign.ini");
         if (!ini.empty()) {
             try {
                 const auto bytes = formats::readFile(ini);
@@ -657,6 +658,9 @@ CampaignAction CampaignScreens::frame() {
     if (page >= playPages_.data() && page < playPages_.data() + playPages_.size())  // "Play as" (not original)
         ov.text["yourHouse"] = formats::lang::toCodepage(render::trf("Play as: %s", render::tr(houseName(shownHouse(house_)))),
                                                          formats::lang::activeCodepage());
+    // A phone's picture-book briefing (GitHub #109): the page font at 1 stage pixel per pixel is ~13 dp there.
+    if (labelScale > 0 && !page->widgets.empty() && page->widgets.front().name == "pictbook")
+        ov.textZoom = std::max(1.0f, labelScale / st_.s);
     const std::string hit = view_.draw(res_, ui_, *page, st_, ov);
     const formats::UilWidget* pressed = hit.empty() ? nullptr : page->find(hit);
     // Keyboard: Enter = the button marked EnterActions (else Yes); Esc = Cancel / No / back.
@@ -708,6 +712,11 @@ CampaignAction CampaignScreens::drawDialog() {
     CampaignAction out;
     switch (a.kind) {
     case InGameAction::Load:
+        if (!a.loadBlock.empty()) {
+            out.kind = CampaignAction::Error;
+            out.message = a.loadBlock;
+            break;
+        }
         dialogOpen_ = false;
         out.kind = CampaignAction::LoadSlot;
         out.slot = a.slot;

@@ -116,7 +116,11 @@ std::string ArtPack::userDir() {
     return pref.empty() ? std::string() : (fs::path(pref) / "artpacks").string();  // (pref may be an 8.3 ASCII path: user_data.hpp)
 }
 
-void ArtPack::setUserDirOverride(const std::string& dir) { userDirOverride() = dir; }
+void ArtPack::setUserDirOverride(const std::string& dir) {
+    if (userDirOverride() == dir) return;
+    userDirOverride() = dir;
+    invalidate();
+}
 void ArtPack::setExclusiveDir(const std::string& dir) {
     exclusiveDir() = dir;
     invalidate();
@@ -153,6 +157,12 @@ std::vector<std::string> ArtPack::searchDirs() {
         // A zip extracted into artpacks/<zipname>/<pack>/ works too (art_pack_layout.hpp).
         for (const fs::path& c : packlayout::nestedContainers(fs::path(user))) add(c);
     }
+    // Phones and tablets: also the folder the player reaches with a cable or a file manager, next to the game's data.
+#if defined(__ANDROID__)
+    if (const char* d = SDL_GetAndroidExternalStoragePath()) add(fs::path(d) / "artpacks");
+#elif defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_TVOS)
+    if (const char* d = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS)) add(fs::path(d) / "artpacks");
+#endif
     if (const std::string p = platform::portablePath("artpacks"); !p.empty()) add(fs::path(p));
     if (const char* base = SDL_GetBasePath()) {
         // SDL returns ".../Dune 2000.app/Contents/Resources/" (trailing slash): without the slash every parent_path()
@@ -186,11 +196,16 @@ std::vector<std::string> ArtPack::available() {
 }
 
 std::string ArtPack::threeDPack(const std::string& preferred) {
-    static std::vector<std::string> packs;  // folders with models/ and DATA/, sorted
-    static Uint64 scanned = 0;
+    // The menu and the background model loader can both look up a pack. A completed
+    // download must be visible to the very next lookup, even inside the polling interval.
+    static thread_local std::vector<std::string> packs;
+    static thread_local int scannedGeneration = -1;
+    static thread_local Uint64 scanned = 0;
+    const int gen = generation();
     const Uint64 now = SDL_GetTicks();
-    if (scanned == 0 || now - scanned > 2000) {
-        scanned = now + 1;
+    if (scannedGeneration != gen || now - scanned >= 2000) {
+        scannedGeneration = gen;
+        scanned = now;
         packs.clear();
         for (const auto& d : searchDirs()) {
             std::error_code ec;
@@ -295,7 +310,8 @@ std::unique_ptr<ArtPack> ArtPack::open(const std::string& name) {
     return nullptr;
 }
 
-void ArtPack::setDataLayout(const formats::Templates& t) {
+void ArtPack::setDataLayout(const formats::Templates& t, GuardFrames guard) {
+    guard_ = guard;
     layout_ = {};
     const auto& b = t.bin;
     if (b.buildingCount == 0 || t.unitArtFirstFrame.empty() || t.buildingArtFirstFrame.empty() ||
@@ -322,6 +338,9 @@ int ArtPack::baseFrame(int frame) const {
 }
 
 int ArtPack::packFrame(int frame) const {
+    // The supplemental sprites were appended after loading the player's game data.
+    // Neither CD numbering nor a mod's redirects apply to their pack slots.
+    if (const int extra = guard_.packFrame(frame); extra >= 0) return extra;
     if (!mod_ && !layout_.active) return frame;
     if (frame >= kHouseVariantBase) {  // a house variant: follows the template's frame
         const int m = packFrame(frame - kHouseVariantBase);

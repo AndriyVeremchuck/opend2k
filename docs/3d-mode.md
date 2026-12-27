@@ -8,8 +8,9 @@ sprites" below; without the pack the mode is not offered). The simulation is unt
 
 **Presets** (owner decision 2026-11-18, docs/ROADMAP.md): Options → Graphics offers Original / Enhanced /
 **3D (Reimagined)** / **3D Classic** / Custom. 3D = Faithful terrain (terrain v3) with the Reimagined look; 3D Classic =
-the original 1998 tiles on the heightfield ("3D terrain: Original tiles"), Reimagined off; both use the art pack's models
-and sun shadows. The **Designed** terrain (v2) and plain non-Reimagined **Faithful** are legacy modes, still selectable in
+the original PC tiles on 3D terrain with sun shadows. Since 0.0.8, Classic automatically uses models from a
+configured PS1 disc image when it can read them. Otherwise it uses the installed 3D pack. Both presets
+require the pack. See [Using a PlayStation disc](#using-a-playstation-disc). The **Designed** terrain (v2) and plain non-Reimagined **Faithful** are legacy modes, still selectable in
 Custom but frozen: new visual upgrades target Reimagined (and 3D Classic where trivial), not them. The sections below
 describe all terrain modes as they were built.
 
@@ -28,6 +29,15 @@ view size).
 | `shaders.hlsl` | The same shaders in HLSL → SPIR-V (`shaders_spirv.inc`, checked in) and DXIL (dxc on Windows) |
 | `shader_blobs.*` | Picks MSL / DXIL / SPIR-V per GPU device and creates the shaders |
 | `cinematic_fx.*`, `cinematic_msl.hpp` | "Reimagined" cinematic particles (see "Reimagined (experimental)") |
+
+## Using a PlayStation disc
+
+Open **Options > Graphics > 3D Classic > Import PS1 disc...**. Choose an image of your own disc.
+On desktop, select the `.cue` file with its `.bin` alongside it, or select a raw `.bin` directly.
+Keep the files in place. If you already selected a compatible image for movies, the game can reuse it.
+
+With these models you can zoom and tilt. For free camera rotation, select
+**Custom > 3D models > New (art pack)**. Reimagined uses the pack by default.
 
 ## SDL_gpu + SDL_Renderer on one window
 
@@ -141,7 +151,8 @@ the shroud but no battlefield (terrain triangles flashing for single frames). Wh
   `vkAcquireNextImageKHR` wait forever). opend2k.log says `Vulkan full-screen exclusive: disallowed|default|unsupported`
   once at the first swapchain. **`D2K_VK_FSE=default`** (env) turns the patch's behaviour off (A/B comparison); the default
   is `disallowed`. `fullscreenGap` auto is back to **0** (the window is exactly the monitor, the taskbar hides normally);
-  1 / 2 stay for testers. Metal / Direct3D are untouched. Direct3D 12 3D: the 3D renderer uses no R11G11B10 / typed UAV
+  1 / 2 stay for testers. Metal / Direct3D are untouched. A second patch, `sdl-vulkan-minimized-start.patch` (2026-12-23): a game started
+  minimised crashed in the NVIDIA driver, because SDL did not register a window whose surface is still 0 x 0. Direct3D 12 3D: the 3D renderer uses no R11G11B10 / typed UAV
   (storage) textures (formats: RGBA8, RGBA16F, R32F, R16F, D32S8 / D24S8 / D32 depth, BC1/3/5), so the "no battlefield" suspect
   is not a format problem; testers on D3D12 3D may also try `msaa=0` in settings.ini (not changed by default).
   Test build 4 switches (settings.ini; the startup line `AMD test switches:` in opend2k.log lists every one with its effective
@@ -249,7 +260,11 @@ Two sources, kept in step by hand (same entry points, uniform blocks and maths):
 - **HLSL** in `shaders.hlsl` (every entry point: `terrain_vs/fs`, `sprite_vs/fs`, `model_vs`,
   `model_shadow_vs`, `model_fs`, `shadow_fs`, the designed terrains' `terrain2_fs`, `terrain3_fs`, `rock_vs/fs`,
   `depth_fs`), registers per SDL's rules (vertex uniforms `b0 space1`; fragment
-  textures/samplers `t[n]/s[n] space2`, uniforms `b0 space3`; attributes `TEXCOORD<location>`). Built offline:
+  textures/samplers `t[n]/s[n] space2`, uniforms `b0 space3`; attributes `TEXCOORD<location>`). Some entry points are another one with
+  parts left out: `ground_fs` and `groundbake_fs` are the two halves of `terrain3_fs` ("Ground cache"), `modelsolid_fs` and
+  `modelpbrsolid_fs` are `model_fs` and `model_pbr_fs` without everything that can discard a pixel (for models of which nothing is
+  cut out, built up, burnt or left out). In HLSL both build scripts define `D2K_ENTRY_<name>` for each entry point, in MSL
+  `shader_blobs.cpp` puts a `#define` in front of the source. Built offline:
   - **SPIR-V** (Vulkan: Windows, Linux; also MoltenVK) — `tools/compile_shaders.sh` runs glslangValidator with
     `--auto-sampled-textures` (each texture + sampler pair becomes the combined image sampler SDL's Vulkan backend
     binds; spaces become descriptor sets) and writes `shaders_spirv.inc`, which is checked in, so no build needs a
@@ -705,7 +720,7 @@ twin in `shaders.hlsl`, SPIR-V regenerated).
 - *Never on* buildings, walls, concrete, building footprints (`Terrain::foundationAt`) or spice: excluded at placement
   and re-checked every frame (`hidden_`, the piece's centre + 4 points of its circle) - a building placed later or
   spice that grows hides the clutter under it. Foundations re-level the ground: the pieces follow
-  (`refreshHeights`). Shrouded like the terrain (fragments under full shroud discarded, the edge fade, the haze).
+  (`refreshHeights`). Shrouded like the terrain (the edge fade, the haze).
   Not pickable: picking reads the terrain mesh only; the simulation never sees it.
 - *Drawing*: welded indexed meshes, one instanced draw per piece type per pass; instances sorted into 8 x 8-cell
   chunks, frustum-culled per chunk (box with the chunk's height range) for the camera and the sun's view, uploaded per
@@ -1144,9 +1159,8 @@ on a modern screen a small map looked like a tabletop standing in a black void. 
 larger desert: a decorative, non-playable landscape around the map, a subtle boundary, and a little camera travel
 past the edges. Setting **World beyond the map** (Options -> Graphics -> 3D, and in the in-game options next to
 Aerial haze in 3D; settings.ini `mapSurroundings` on|off, on by default, not part of a preset; `--map-surroundings
-on|off`; env `D2K_SURROUND_OFF=1`). Off - and in Original, Enhanced and the plain 3D - everything is as before (black
-void, the 8 px edge fade, the old camera clamp): one-frame screenshots of those are byte-identical to the build
-before it. Nothing in src/game changed.
+on|off`; env `D2K_SURROUND_OFF=1`). Turning the surround off removes the extra scenery and the five-cell
+margin. The shroud setting still determines how the camera handles map edges (see **Camera** below).
 
 **Geometry** (`render3d/surround.*`, class `Surround`; built once per terrain build, ~40-50 ms, by
 `Renderer3D::render` right after the terrain):
@@ -1231,10 +1245,11 @@ on sand, rubble and boulders at the foot of its rock, flat stones on rock tops (
 list and chunks, never hidden by a cell, the shroud of the edge through the shader, greyed like the ground). The
 faithful terrain's boulder meshes, models, effects and track marks stay inside the map.
 
-**Camera** (3D only, only while the setting is on - `Session::surroundWanted`): the scroll clamp lets the view go
-`Session::kSurroundScroll` = 5 cells past each map edge (the yaw-turned half extents as before, so every edge
-stays reachable at any yaw), so a base on the edge is no longer jammed against the screen border or under the
-sidebar. 2D (Original, Enhanced) and 3D without the surround keep the old clamp exactly.
+**Camera** (3D, Sandstorm shroud). The camera can centre on any tile, even when the map fits across the
+screen on just one axis. With the surround on, the centre can travel up to five cells into the storm
+(`Session::kSurroundScroll`), less at close zoom in a small window. Zooming out opens up extra room to
+pan a small map, but a map that fits on screen stays whole on it (the owner). Turning or zooming keeps a target on the map in reach. Black shroud keeps the previous
+view-based limits. The Original and Enhanced 2D cameras are unchanged.
 
 **Input** - unchanged game logic: `Session::screenToWorld` / `Renderer3D::pick` do not know the ring (a ray past
 the map still ends on the y = 0 plane as before, and no object lives out there), so a click outside the map gives
@@ -1354,12 +1369,20 @@ by the picture's grade. Asset work (baked AO / wear, gap 2) and SSAO are later b
 
 ### Epic sandworm
 
-Reimagined and 3D Classic with Modern effects, since 0.0.7. **Epic sandworm** is on by default in
-Options → Graphics → Custom → 3D and in the in-game Graphics menu. A change persists across presets
-(`settings.ini` key `epicSandworm`, command line `--epic-sandworm on|off`). The switch also controls the travelling
-worm's raised sand and compact blue sparks in 3D. Enhanced 2D with Modern effects always shows the
-[shifting sand](enhanced-graphics.md) and keeps its 2D swallow. Original and Classic effects stay unchanged. The separate **Worms eat thumpers** rule governs a deployed thumper. Ordinary
-infantry remain safe from worms.
+With Modern effects, **Epic sandworm** offers **Off**, **Round** (default) and **Three jaws**. It is under
+Options → Graphics → Custom → Effects, on the 3D page and in the in-game Graphics menu. Round keeps the
+0.0.7 head. Three jaws has three hinged sections of hide that spread around the target, flex as it falls in
+and meet at the tip before the dive. Both use the same path, victim pose, lighting and timing. Since 0.0.8
+the same option controls [feeding in Enhanced 2D](enhanced-graphics.md#epic-sandworm-in-enhanced-2d).
+Off keeps the earlier feeding animation and in 3D also restores the earlier travelling crest and sparks.
+Original graphics and Classic effects stay unchanged. Only the separate **Worms eat thumpers** rule can
+make a deployed thumper a target. Ordinary infantry remain safe from worms.
+
+The choice survives a preset change. The `epicSandworm` key in `settings.ini` accepts `off`, `on` (Round)
+or `jaws`. Old `0` and `1` values still work. The command line accepts `--epic-sandworm off|on|round|jaws`.
+To test one target, set `D2K_VFX_DEMO_ONLY="HARVESTER"`, `"HARKONNEN COMBAT TANK"` or `"THUMPER"` in
+the worm demo. The last deploys the thumper and respects the current rule. `D2K_VFX_DEMO_LOG=1` lists each
+swallow with the tick, unit type and location.
 
 To watch a swallow with the local game and art pack, run this from the checkout. The camera looks at H5V1,
 where the demo wakes a worm near three parked vehicles.
@@ -1381,7 +1404,11 @@ D2K_VFX_DEMO=worm D2K_VFX_DEMO_SITE=42,38 build/d2k --map H5V1.MAP \
   remaining frames. Up to six strikes share a frame. Additional attacks use the existing maw sprite.
 - `render/worm_sand.cpp` records the sand pushed aside along the rendered course. `Renderer3D::uploadWormSand`
   submits the raised surface to the terrain passes. The mesh follows the map grid so it can share the underlying
-  tile material, shadows and lighting. Collision, picking and the heights sampled by units stay on the original ground.
+  tile material, shadows and lighting. A short strip of the worm's back rises through the ridge in the same lit pass
+  as the breach. The course and the height of the sand determine where each plate appears. A missed catch can
+  briefly switch the worm to Eating with zero delay. The renderer keeps the trail until the worm really stops.
+  Collision, picking and the heights sampled by units stay on the original ground.
+  For a bend, use `D2K_VFX_DEMO=worm-chase` with `--vfx-demo --map H5V1.MAP --at 40 40 --reveal --seed 7`.
 - `sandworm_mesh.cpp` builds the continuous segmented body and throat along a curved spine. The lit wildlife
   pass draws them, the broken ground and falling pieces, even with decorative wildlife off. Close views get
   finer folds and six rows of teeth. `ModelRenderer::addSwallowed` lifts the unit in its own colours, bends the
@@ -1779,6 +1806,62 @@ tall); the stony scan carries a little dark organic debris (its darkest values a
 facets show as faint straight tone edges on the calmer rock; the scans' roughness is used only for the sun sheen;
 Reimagined with the photo terrain off differs from the previous build in a handful of pixels by 1 / 255 (the shader
 was recompiled; Original, Enhanced and 3D without Reimagined are byte-identical).
+
+### Ground cache (Reimagined, 2026-12-22)
+
+What the ground looks like - materials, scans, spice, concrete, roads - depends on the place only, but `terrain3_fs` worked it out for
+every pixel of every frame: half of the graphics chip's time (docs/performance.md, change 14). Now it is drawn once into square tiles seen
+from above, and each frame only lights them. Same picture, no option in the menus: `settings.ini groundCache=auto|on|off` (auto = on;
+Android too since `soft`, 2026-12-23); `D2K_GROUND_CACHE=0|1` wins. 3D Classic, the Designed styles and Enhanced's baked ground do
+not use it.
+
+**Tiles** (`render3d/ground_tiles.hpp`, no SDL, tested by `ground_tiles_test`). A tile has 256 x 256 texels and a border of 8 for the filter.
+On level l it has 2^(l / 2) texels per world px (l = -6 .. 8). A pixel reads the level that has at least one texel per pixel at its depth, so
+a tilted view shows bands of two to four levels, and they follow the zoom. A small page texture (64 x 64 entries per level, repeating) says in
+which slot a tile is; the slot nobody has asked for the longest is used again.
+
+**What a tile holds**, 5 bytes per texel in two texture arrays with one layer per tile: at full size (RGB10A2) the brightness, the normal and
+where open sand is (for the sand drift); at half size (RGBA8) the colour as two ratios to the brightness, the gloss, and the spice's glow or
+the cavity light on slopes.
+
+**Baking** (`render3d/ground_cache.*`, in the frame's own command buffer before the shadow map). `groundbake_fs` draws the ground's mesh from
+above into two float textures (8 tiles in one pass), `groundpack_fs` sharpens it slightly, because the picture filters it once more (measured
+per level so that the detail stays that of the old picture; Quality: Low, without an anisotropic filter, was always softer and gets softer
+tiles; a device without that filter - Direct3D 12 - at any quality reads the scans still softer) and packs it, and it is copied into the slots. Per frame about 0.2 texels per pixel of the picture, 4 to 12 tiles. First what changed, then what
+is in view and missing, from the middle outwards, then what the camera will see a quarter of a second later.
+
+**Nothing is ever missing or blurred.** The ground is drawn in blocks of 8 x 8 cells (`Terrain::blockRange`, `Surround::blocks`). A block
+whose tiles are not all there is drawn by `terrain3_fs` as before, only slower. After a jump of the camera that is all of them, for a few
+frames. While the minimap is dragged about nothing is baked at all.
+
+**On phones, tablets and TV boxes (`GroundTiles::Params::soft`, 2026-12-23).** There "only slower" was half a second per frame: on an
+iPhone 16 Pro Max the direct ground costs about 30 times what the tiles cost, so every pinch froze the game. With `soft` the base of
+the view is always there: the tiles two to five levels coarser (every fourth level: -6, -2, 2, 6), baked at once whatever the budget
+says, and `ground_fs` reads them when nothing better is there. The ground is soft for some frames instead; 6 tiles per frame at most.
+`D2K_GROUND_SOFT=0|1` wins. There "3D resolution: Auto" also starts with half the pixel budget and aims at 60 fps.
+
+The minimap's ground picture (`Renderer3D::drawRadarTerrain`) is drawn by the same slow shader. Only the 8 x 8 cell blocks that changed are
+drawn again (`markRadar`), on these devices two per frame and the first picture in parts of four (the minimap shows its tiles until it is
+complete): the whole map at once took 550 ms on the iPhone. The depth pre-pass draws only the ground blocks in view (`GroundCache::inView`;
+`D2K_DEPTH_SKIP` leaves parts of that pass out).
+
+**What stays live**: the shadow map, the sun and the sky, ambient occlusion, point lights, sand drift, dust haze, the shroud, fog, the tint
+beyond the map; the sandstone of steep cliffs (`reimCliff`: seen from above there would be too few texels), bridges, and the sand the worm
+lifts. The baked relief of the spice knows the direction of the sun: when that has moved by 2 degrees the tiles are baked again, one per frame.
+
+**Changes.** `DesignedTerrain::update` names the cells whose look changed (spice, blooms, concrete, buildings, walls) and `Terrain::takeChanges`
+the places whose height did (foundations, spice relief). There the tiles in view are baked again first, the old picture stays until then,
+and the mirror image beyond the map's edge follows. A rebuilt terrain (a scripted bridge, another map) and another look (photo terrain,
+grade, the world beyond the map) start from nothing.
+
+**Memory.** One tile is 0.35 MB. The pool starts with about as many tiles as the view needs (1920 x 1080: 118 tiles, 42 MB) and grows by half when a view
+needs more for ten frames, which happens with a low camera; at most 384 tiles (136 MB), 256 with less than 12 GB of memory and 128 with less
+than 6 GB. When that is too few the picture gets fewer texels per pixel until it fits. Without memory for it the ground is drawn as before.
+
+**Checks.** `D2K_MODEL_TEST=direct-ground D2K_MODEL_AB=1`: every second frame the old way (`tools/perf/measure.py --ab direct-ground`).
+`D2K_GROUND_SYNC=1` bakes everything in view at once, `=2` everything anew in every frame: two recordings of the same scene with 1 and with 2
+must be equal, else something changed and was not baked again. `D2K_GROUND_TILES=N` fixes the size of the pool, `D2K_GROUND_LOOK` tunes the look.
+`D2K_FRAME_LOG` has `groundBaked`, `groundWanted` and `groundBias` (1 = full sharpness).
 
 ### Ambient occlusion (Reimagined, 2026-11-18)
 
@@ -2708,8 +2791,8 @@ Timeline over the progress p (`render/building_rise.hpp`):
 Not original, render only, Graphics: 3D with building models (the art pack's and, with Reimagined, the
 `models-reimagined` ones). Owner: Drop-in "doesn't look good" - buildings should be built up from the ground
 part by part like in *Defcon Zero* (reference analysis: d2k-compare/building-assemble/README.md (private review notes)).
-Settings "Building placement" Rise from rock / Drop-in / **Assemble** (settings.ini `buildingPlacement`
-rise|dropin|assemble, `--building-placement`); Assemble is the Enhanced / 3D presets' default (Original: Rise;
+Settings "Building placement" Rise from rock / Drop-in / **Assemble** / On site (settings.ini `buildingPlacement`
+rise|dropin|assemble|site, `--building-placement`); Assemble is the Enhanced / 3D presets' default (Original: Rise;
 not part of the preset match). A settings.ini from before that names the Enhanced / 3D preset and still has the
 old preset default `dropin` (no `buildingPlacementRev=2` marker, written since) moves to Assemble.
 
@@ -2752,6 +2835,28 @@ ticks): the duration is exact, the pose a pure function of the counter; selling 
   --zoom 2.4 --camera-tilt 50 --at 31 18 --building-placement assemble --record DIR --frames 150`
   (+ `--reimagined on` for the Reimagined models); `D2K_BUILDUP=<p>g` for one pose.
 
+### On-site construction
+
+Choose **Building animation → On site** under Graphics → 3D, or pass
+`--building-placement site`. With Enhanced 2D the option is in Graphics → Effects
+and needs [redesigned building art](enhanced-graphics.md#build-up).
+
+Two tracked carriers roll in along the edges of the site and deploy four
+temporary steel panels. The panels withdraw as the foundation takes shape.
+Two half beams meet above the site. The trolley lowers its lifting bar,
+then the bridge splits before the masts descend. The crane follows the highest
+accessible roof section that descends within its travel window. If the
+model has no suitable section, the lifting head runs over the roof instead.
+Sales unwind the same pose in reverse. The animation uses the existing
+build counter. Power, construction time, placement, concrete, collision,
+fog and the network rules are unchanged. The crane cannot be targeted.
+
+The crane kit is built locally from `src/render/site_crane.cpp` once the option
+is enabled. Its parts share the building's visibility, shadows and lighting.
+Models still use the Assemble animation. Walls, slabs and buildings with
+no model keep their normal behaviour. Run `site_crane_test` to check the
+counter, retraction, roof travel, 2D sections and mesh limits.
+
 ### Smooth driving in 3D (2026-11-15)
 
 With Smooth driving on (Options → Graphics → Effects row, on in the Enhanced / 3D presets; docs/STATUS.md
@@ -2777,6 +2882,15 @@ are skipped by the sprite path (billboard, shadow, base) and left to the model p
 `yawUnlocked()` = `active()`.
 
 ## Camera and input
+
+**SpaceMouse on Windows.** Options → Controls → SpaceMouse camera is on by default. Slide the cap to pan in
+screen coordinates, press down to zoom in, lift to zoom out, twist to turn and tilt to change the viewing angle.
+Roll stays level. In Enhanced mode the cap controls pan and zoom. Original mode supports pan only.
+SpaceMouse speed scales motion from 25% to 300% (default 100%). Invert zoom changes only the cap's zoom direction.
+The existing Smooth camera option also eases SpaceMouse motion.
+
+The focused game window reads 3Dconnexion multi-axis reports via Windows Raw Input. Menus and focus loss
+clear motion. Tactical pause allows camera movement just like the keyboard. No driver profile is required.
 
 **Tilt with zoom** (Settings::tiltWithZoom, Options -> Graphics -> 3D, settings.ini `tiltWithZoom`, `--tilt-with-zoom on|off`
 in screenshot runs; on in 3D (Reimagined) / 3D Classic, off in Original / Enhanced; TAK02, Discord, as in Emperor: Battle for
@@ -2809,9 +2923,9 @@ scroll clamping and centring on the base work unchanged. Yaw and tilt are sessio
 (`Session::viewFootprint3D`: the visible battlefield's edges through `Camera3D::groundPoint`, on the
 flat plane through the look-at point, rays past the horizon stopped at the far plane, clipped to the
 map), a trapezoid turned with the yaw; a minimap click puts the clicked point under the visible
-centre (`Session::centreViewOn`, yaw / tilt kept). The scroll clamp turns the view's half extents
-with the yaw, so every map edge stays reachable at any yaw (yaw 0 = the 2D clamp; with Reimagined's World beyond the map on, 5 cells past each edge -
-"World beyond the map"). `Camera3D` eases towards that pose (~60–90 ms time constants; snapped on
+centre (`Session::centreViewOn`, yaw / tilt kept). With Sandstorm, panning and zooming share the same
+limits on the camera target (see **World beyond the map**). Black shroud limits the view using
+the half extents rotated with the camera. `Camera3D` eases towards that pose (~60–90 ms time constants; snapped on
 the first frame, loads, restarts and graphics switches). Distance = the 2D zoom's visible height at
 a 30° FOV, so zoom levels match the 2D mode at the look-at point.
 
@@ -3042,6 +3156,11 @@ places a repair pad, a refinery, a damaged tank and a harvester, then for 9 came
 click and Modern right click) sends synthetic SDL mouse events through `Session::handleEvent` over a grid of screen points on each
 building (its 3D model included) and checks the order is queued and the cursor is Enter; finally real docking is run. Exit code 0 =
 pass. A unit drawn in front of a cell takes the click (as in the original), so it is not counted as a failure.
+
+Run with `D2K_INPUT_CHECK=mcv` to check only deployment on H5V1.MAP. The test tries both control schemes,
+sites with and without room, the edges and centre of the MCV, a quick second click and a small pointer slip.
+It also checks that selection, a drag and clicks with Shift or Ctrl never issue a deploy order. In 3D only
+points where the cursor actually picks the vehicle count towards this check.
 
 ## Stereo (side by side / top-bottom)
 

@@ -67,6 +67,19 @@ void controls() {
     CHECK(chrome::command(1000) == A::New && chrome::command(1007) == A::Test);
     CHECK(chrome::command(1008) == A::Close && chrome::command(1009) == A::Generate);
     CHECK(chrome::command(999) == A::None && chrome::command(1111) == A::None);
+    // The sample workspace has fewer actions than a real editor with an open document.
+    chrome::Core core;
+    core.aiAssistantButton = true;
+    core.setDocument(editor::MapDocument::blank(64, 64, 48, "BLOXBGBS", "TILEATR3"));
+    const auto live = core.model();
+    for (const auto& a : live.actions) CHECK(chrome::command(a.id) != A::None);
+    core.apply({chrome::command(chrome::Core::kBtnResize)});
+    CHECK(core.model().dialog.kind == editor::Dialog::Resize);
+    core.apply({A::DialogButton, chrome::Core::kBtnCancel});
+    CHECK(core.model().dialog.kind == editor::Dialog::None);
+    core.apply({chrome::command(chrome::Core::kBtnShare)});
+    CHECK(core.takeRequest().kind == editor::EditorRequest::Share);
+    CHECK(chrome::command(chrome::Core::kBtnAiAssistant) == A::AiAssistant);
     CHECK(chrome::dialogCancel(editor::fakeModel("unsaved").dialog) == 1101);
     // Escape must never silently discard the recovery copy.
     CHECK(chrome::dialogCancel(editor::fakeModel("recover").dialog) == 0);

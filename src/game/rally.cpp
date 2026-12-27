@@ -21,7 +21,7 @@ bool World::canHaveRallyPoint(int side, int buildingIndex) const {
     const Side& s = sides_[side];
     if (s.links[buildingIndex].kind != SlotKind::Building) return false;
     const Building& b = s.buildings[buildingIndex];
-    if (!b.alive) return false;
+    if (!b.alive || isSite(b)) return false;
     const int beh = buildingTemplate(b).specialBehavior;
     return (beh >= building_behaviour::kLightFactory && beh <= building_behaviour::kStarport) ||
            beh == building_behaviour::kRepairPad;
@@ -84,10 +84,14 @@ void World::updateRally() {
             case UnitState::Idle:
             case UnitState::Guarding:
                 processOrder({Order::Move, p.side, p.unit, p.x, p.y});
+                if (repairAirlift_) tryRepairAirlift(*u);
                 break;
             case UnitState::Harvesting:
             case UnitState::MovingToHarvest:  // harvesters only follow a rally point on spice
-                if (cell(p.x, p.y).flags & kSpiceMask) processOrder({Order::Move, p.side, p.unit, p.x, p.y});
+                if (cell(p.x, p.y).flags & kSpiceMask) {
+                    processOrder({Order::Move, p.side, p.unit, p.x, p.y});
+                    if (repairAirlift_) tryRepairAirlift(*u);
+                }
                 break;
             default: break;  // given another order meanwhile
             }

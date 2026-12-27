@@ -3,6 +3,10 @@
 Use the same Blender command as reimagined_harkonnen_ram.py with a dedicated
 --out directory. Both life states retain the horn lights, braziers, steam,
 searchlight, fan and animated cut stones.
+
+--head b (default for 0.0.8) raises the ram's face to 15 degrees below horizontal and gives it
+a wider muzzle. Use --head a for the intermediate 24 degree version or --head round7 to build the
+0.0.7 model. The hall, gate and lamps retain their rig. See "Barracks round 8" in docs/3d-models.md.
 """
 
 import itertools
@@ -22,19 +26,89 @@ import reimagined_harkonnen_ram as H
 BC, K, HS = H.BC, H.K, H.HS
 UP = H.UP
 YAW = math.radians(32.0)
-PITCH = math.radians(38.1)
+# pitch: how far the face looks down. seat: where the skull hangs on the horns' roots (px along, up). sections: (f, middle,
+# half width, half height) from the poll to the nose, None = the shared ram's. horn: turn (deg), decay and its power (how
+# fast the spiral closes), rise (px the coil climbs). gloss: how far horn / bone go to a polished surface.
+# brow: how much later (px) the iron brow starts on the higher forehead. blunt: the nasal bone ends on the dark nose
+# instead of hooking over it.
+HEADS = {
+    "round7": dict(pitch=38.1, seat=(0.0, 0.0), sections=None, horn=(424, 10.1, 1.0, 0.21), gloss=None, brow=0.0, blunt=False),
+    "a": dict(
+        pitch=24.0,
+        seat=(0.3, -0.5),
+        sections=(
+            (-13.0, 32.2, 3.2, 5.2),
+            (-10.0, 33.9, 6.8, 8.6),
+            (-6.0, 35.7, 8.9, 10.9),
+            (-2.0, 36.9, 9.9, 12.0),
+            (2.5, 37.1, 10.1, 11.9),
+            (6.2, 36.0, 9.1, 10.0),
+            (9.5, 34.3, 7.7, 8.4),
+            (13.0, 32.8, 6.6, 7.8),
+            (16.5, 31.2, 5.4, 7.2),
+            (19.9, 29.7, 4.6, 5.6),
+            (21.9, 29.2, 3.9, 4.1),
+            (22.65, 29.3, 2.7, 2.7),
+        ),
+        horn=(424, 13.0, 0.75, 7.0),
+        gloss=(0.50, 0.40),
+        brow=1.0,
+        blunt=False,
+    ),
+    "b": dict(
+        pitch=15.0,
+        seat=(0.5, -1.2),
+        sections=(
+            (-13.0, 32.2, 3.2, 5.2),
+            (-10.0, 34.1, 7.0, 9.1),
+            (-6.0, 36.1, 9.1, 11.9),
+            (-2.0, 37.5, 10.2, 13.3),
+            (2.5, 37.7, 10.4, 13.2),
+            (6.2, 36.3, 9.3, 10.8),
+            (9.5, 34.4, 7.8, 8.7),
+            (13.0, 32.9, 6.8, 8.1),
+            (16.5, 31.3, 5.8, 7.6),
+            (19.9, 29.9, 5.0, 5.9),
+            (21.9, 29.3, 4.2, 4.3),
+            (22.65, 29.35, 2.9, 2.9),
+        ),
+        horn=(432, 12.8, 0.68, 8.6),
+        gloss=(0.62, 0.52),
+        brow=1.2,
+        blunt=True,
+    ),
+}
+HEAD_NAME = "b"
+if "--head" in sys.argv:
+    _i = sys.argv.index("--head")
+    HEAD_NAME = sys.argv[_i + 1]
+    del sys.argv[_i : _i + 2]
+    if HEAD_NAME not in HEADS:
+        raise SystemExit("--head: one of " + ", ".join(HEADS))
+HEAD = HEADS[HEAD_NAME]
+if HEAD["sections"]:
+    H.SECTIONS = HEAD["sections"]
+    H._SECTION[:] = [HS.curve([(row[0], row[k]) for row in H.SECTIONS]) for k in (1, 2, 3)]
+
+
+def _down(degrees):
+    p = math.radians(degrees)
+    return ALONG * math.cos(p) - UP * math.sin(p), ALONG * math.sin(p) + UP * math.cos(p)
+
+
 ALONG = Vector((math.sin(YAW), -math.cos(YAW), 0.0))
 CROSS = Vector((math.cos(YAW), math.sin(YAW), 0.0))
-FORWARD = ALONG * math.cos(PITCH) - UP * math.sin(PITCH)
-VERTICAL = ALONG * math.sin(PITCH) + UP * math.cos(PITCH)
 CENTRE = Vector((-3.91, 15.72, 0.0))
-PIVOT = CENTRE + 12.85 * ALONG + 31.52 * UP
+# The horns' roots stay where they are under the yoke in every variant. The skull turns about them.
+FORWARD, VERTICAL = _down(HEADS["round7"]["pitch"])
+ROOT = CENTRE + 12.85 * ALONG + 31.52 * UP - 11.6 * FORWARD + 14.15 * VERTICAL
+FORWARD, VERTICAL = _down(HEAD["pitch"])
+PIVOT = ROOT + 11.6 * FORWARD - 14.15 * VERTICAL + HEAD["seat"][0] * ALONG + HEAD["seat"][1] * UP
 # Keep the horn bases embedded in the inclined cranium but carry
 # the great curls in a shallower plane, alongside the cheeks.
 HORN_CANT = math.radians(8.35)
 HORN_F = ALONG * math.cos(HORN_CANT) - UP * math.sin(HORN_CANT)
 HORN_Z = ALONG * math.sin(HORN_CANT) + UP * math.cos(HORN_CANT)
-ROOT = PIVOT - 11.6 * FORWARD + 14.15 * VERTICAL
 ARCH = (2.52, 1.64)
 HORN_STEPS = 1600
 DISTANCE = {}
@@ -51,19 +125,20 @@ def position(s, f, z):
 
 def path(side, t):
     """The root rises and flares before the return winds around the cheek."""
-    theta = math.radians(49 + 424 * t)
-    radius = 13.86 - 10.1 * t + 1.61 * math.sin(math.pi * t)
+    turn, decay, power, rise = HEAD["horn"]
+    theta = math.radians(49 + turn * t)
+    radius = 13.86 - decay * t**power + 1.61 * math.sin(math.pi * t)
     h = radius * math.sin(theta)
     root = max(0.0, 1.0 - t / 0.19) ** 2
     arch = H._ss(t, 0.0, 0.135) * (1.0 - H._ss(t, 0.14, 0.53))
     s = 9.35 + 11.4 * (1 - (1 - t) ** 2.07) - 0.42 * h - 1.4 * root + ARCH[1] * arch
     f = -5.42 + radius * math.cos(theta) + (2.24 + 1.08 * side) * t * t
-    z = 34.76 + 0.74 * h - 2.53 * root + ARCH[0] * arch + 0.21 * t
+    z = 34.76 + 0.74 * h - 2.53 * root + ARCH[0] * arch + rise * t
     return ROOT + s * side * CROSS + (f - 3.4) * HORN_F + (z - 40.15) * HORN_Z
 
 
 def radial(t):
-    angle = math.radians(49 + 424 * t)
+    angle = math.radians(49 + HEAD["horn"][0] * t)
     return HORN_F * math.cos(angle) + HORN_Z * math.sin(angle)
 
 
@@ -221,7 +296,15 @@ def muzzle(main, anchors):
         (23.37, 29.43, 0.84, 0.53),
     )
     rings = []
+    # (the tip and the bridge were drawn on the shared ram's nose: they follow this head's)
+    mid, wide, high = H.section_at(19.9)
+    wide, high = wide / 3.9, high / 5.05
+
+    def fitted(z):
+        return mid + (z - 29.4) * high if HEAD["sections"] else z
+
     for f, z, w, h in rows:
+        z, w, h = fitted(z), w * wide, h * high
         ring = []
         for j in range(28):
             a = math.tau * j / 28
@@ -230,7 +313,7 @@ def muzzle(main, anchors):
         rings.append(ring)
     main.append(H.V3.loft("nasal_tip", rings, "ram_iron"))
     bridge = []
-    for f, z, w, deep, theta in (
+    stations = (
         (19.58, 34.58, 1.79, 0.8, 22),
         (20.39, 34.11, 1.89, 0.922, 37),
         (21.42, 33.25, 1.53, 0.947, 47),
@@ -238,7 +321,11 @@ def muzzle(main, anchors):
         (23.28, 30.72, 0.77, 0.619, 73),
         (23.55, 29.63, 0.39, 0.31, 82),
         (23.49, 29.04, 0.071, 0.07, 97),
-    ):
+    )
+    if HEAD["blunt"]:
+        stations = stations[:3] + ((22.20, 32.42, 1.25, 0.86, 54), (22.72, 31.62, 0.82, 0.62, 64), (22.98, 31.02, 0.28, 0.24, 76))
+    for f, z, w, deep, theta in stations:
+        z, w = fitted(z), w * wide
         ang = math.radians(theta)
         band = []
         for j in range(16):
@@ -352,13 +439,14 @@ def mask(main, moving, anchors):
             bpy.data.objects.remove(part, do_unlink=True)
             continue
         main.append(part)
+    brow = HEAD["brow"]
     for side in (-1, 1):
         # The dark eyebrow frames the upward plan view of the socket.
         def strip(name, row, mat, lift, side=side):
             main.append(H.panel(name, [(f, side * a, side * b) for f, a, b in row], mat, lift, True))
 
-        strip("brow_cap", [(3.0, 40, 43), (4.8, 40, 50), (7.4, 46, 61), (9.63, 54, 67), (10.4, 62, 65)], "ram_edge", 0.48)
-        strip("brow_rim", [(3.1, 45, 46), (5.0, 49, 53), (7.4, 57, 61), (9.7, 64, 69)], "ram_shadow", 0.56)
+        strip("brow_cap", [(3.0 + brow, 40, 43), (4.8 + brow / 2, 40, 50), (7.4, 46, 61), (9.63, 54, 67), (10.4, 62, 65)], "ram_edge", 0.48)
+        strip("brow_rim", [(3.1 + brow, 45, 46), (5.0 + brow / 2, 49, 53), (7.4, 57, 61), (9.7, 64, 69)], "ram_shadow", 0.56)
         strip("cheek_blade", [(11.1, 85, 89), (12.7, 69, 87), (16.4, 56, 76), (19.9, 49, 55)], "ram_alloy", 0.39)
         strip("cheek_spline", [(11.6, 86, 89), (14.5, 65, 72), (19.3, 53, 56)], "ram_edge", 0.52)
 
@@ -576,6 +664,13 @@ def keep(main, moving, anchors):
     detail.fire_points(main, moving, anchors, burners, H.DAMAGED, "hk_coal", "ram_shadow")
 
 
+def sheen(T, ctx, low, high):
+    """0..1 where the surface looks at the game's camera from below the sand line (lights_msl.hpp sandDustK: normal z 0.5)."""
+    n = ctx["nrm"].outputs
+    dot = T.opf("ADD", T.opf("ADD", T.opf("MULTIPLY", n["X"], -0.28), T.opf("MULTIPLY", n["Y"], -0.80)), T.opf("MULTIPLY", n["Z"], 0.53))
+    return T.remap(dot, low, high, 0.0, 1.0)
+
+
 def temper(T, name, kind, ctx, cur, rough, metal, W):
     """Let the bleached crown grade into a smoke-darkened nose."""
     cur, rough, metal = H.surface_extra(T, name, kind, ctx, cur, rough, metal, W)
@@ -586,6 +681,9 @@ def temper(T, name, kind, ctx, cur, rough, metal, W):
         if not H.DAMAGED:
             crown = T.mul(T.remap(f, 3.0, 14.0, 0.41, 0.0), T.remap(ctx["nrm"].outputs["Z"], -0.2, 0.6, 0.0, 1.0))
             cur = T.mix(crown, cur, T.rgb((0.94, 0.911, 0.82)), "SCREEN")
+        if HEAD["gloss"]:
+            rough = T.mixf(T.value(HEAD["gloss"][1]), rough, 0.25)
+            cur = T.mix(T.mul(sheen(T, ctx, 0.93, 0.998), HEAD["gloss"][1]), cur, T.rgb((1.0, 0.985, 0.94)))
     elif name == "ram_horn":
         _, t, psi, facing = H._attr(T, "horn_k")
         # A porous core on the inside of the curl, rubbed ridges outside.
@@ -598,6 +696,12 @@ def temper(T, name, kind, ctx, cur, rough, metal, W):
         crest = T.mul(T.remap(band, 0.21, 0.45, 0.0, 0.22), T.remap(facing, -0.17, 0.76, 0.0, 1.0))
         cur = T.mix(crest, cur, T.rgb((0.925, 0.718, 0.476)), "SCREEN")
         rough = T.mixf(crest, rough, 0.47)
+        if HEAD["gloss"]:
+            # A polished horn. The game lays matt sand on whatever faces up, so its own highlight hardly shows
+            # there: a streak on the side below the sand is painted, broken by the furrows.
+            rough = T.mixf(T.value(HEAD["gloss"][0]), rough, 0.22)
+            streak = T.mul(sheen(T, ctx, 0.88, 0.99), T.remap(band, 0.16, 0.40, 0.05, 1.0))
+            cur = T.mix(T.mul(streak, 0.75 * HEAD["gloss"][0]), cur, T.rgb((1.0, 0.90, 0.70)))
     elif name in ("ram_iron", "ram_shadow", "hk_shell", "hk_black"):
         # Keep the large castings legible through the warm dust layer.
         cur = T.mix(0.35, cur, T.rgb((0.49, 0.61, 0.84)), "MULTIPLY")
@@ -617,6 +721,8 @@ def configure():
     H._F1 = HS.curve([(0.0, 20.9), (15.0, 20.6), (27.0, 20.35), (45.0, 20.52), (60.0, 20.3), (110.0, 20.3)])
     H.EYE.update(r=(2.16, 1.66), h=1.49)
     H.HORN.update(step=(0.98, 0.51), vein=(0.54, 0.91))
+    if HEAD_NAME != "round7":
+        H.HORN["vein_lift"] = 0.17  # (the tighter curl's ridges swallowed the ember line here and there)
     H.SCORCH = tuple((x, y, z, r * 1.26) for x, y, z, r in H.SCORCH) + ((-20.28, -11.9, 13.31, 7.6), (25.01, -7.43, 11.8, 6.2))
     H.H_DARK = (0.194, 0.118, 0.066)
     H.B_VEIL = (0.756, 0.685, 0.577)

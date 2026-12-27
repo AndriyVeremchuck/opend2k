@@ -157,8 +157,11 @@ the player's own map. Exact copies are never sent either. The test reads only th
 Share... (toolbar, owner 2026-12-19): the platform measures `ShareInfo` (saved user map without unsaved changes, not a
 draft, the near-copy test above with the original's name and the changed percent) and the dialog says which of them
 stops the sharing ("You changed 3% of this map; change at least 5% to share it.") or that the map can be shared. It
-also says that shareable user maps are sent in a multiplayer lobby automatically and that opend2k.com sharing comes
-later. Export... (only when shareable) asks for a folder with the system's folder dialog (`SDL_ShowOpenFolderDialog`)
+also says that shareable user maps are sent in a multiplayer lobby automatically. **Save workshop file...** opens a
+[local preview](workshop.md) of the saved map. The player can save a portable file there.
+When a map fails the package checks (a start without room for a base, a hidden character or a web address in
+the text), the Share dialog names the place and disables the package button.
+Export... (only when shareable) asks for a folder with the system's folder dialog (`SDL_ShowOpenFolderDialog`)
 and copies the package's game files to `<folder>/<STEM>/data/Missions/` (`exportPackage`: a new folder, `_2` ... when
 taken, never an original name, nothing overwritten).
 
@@ -256,7 +259,7 @@ community format (a note: OpenD2K and the patched game, not the original 1.06).
 4. Click to replace just that flag. Undo restores the flag and removes the entire placement. Right-click
    to return to **Flag only**. Save a copy or choose **Test** to play it.
 
-Kits use the [skirmish placement rules](map-generator.md#ready-bases-spec-67-and-the-owners-full-base).
+Kits use the same placement rules as skirmish starts.
 The preview protects existing objects, other flags and spice. A unit that would share a cell moves to a
 nearby free one for the map file. A blocked start leaves the map intact. Symmetry does not duplicate
 a kit. The resulting objects can be selected and moved like any other mission buildings and units.

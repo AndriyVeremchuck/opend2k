@@ -162,6 +162,9 @@ condition frig      Interval first=7000 every=6000
 condition our_frig  Interval inactive=1 first=600 every=6000      # started by the capture (Activate Timer)
 condition topup     Interval inactive=1 first=2000 every=2000   # after the capture: +2 Sardaukar every 2000 (owner 2026-11-27)
 condition burn      Timer inactive=1 op== ticks=400
+condition pay       Interval inactive=1 first=1500 every=1500   # after the capture: the company's pay (owner 2026-12-24)
+condition hiring    Timer inactive=1 op== ticks=900
+condition merc_barr BuildingExists side=6 building=barracks_o
 condition port_seen TileRevealed at=41,42 runs=1                  # the top of the mesa's south-western slope
 condition lift      Timer op== ticks=45000
 
@@ -218,8 +221,19 @@ event SetStarportStock   if !merc_port my_port !bought side=3 unit=sardaukar op=
 event ActivateTimer      if !merc_port my_port !bought timer=our_frig
 event ActivateTimer      if !merc_port my_port !bought timer=topup
 event ActivateTimer      if !merc_port my_port !bought timer=burn
+event ActivateTimer      if !merc_port my_port !bought timer=pay
+event ActivateTimer      if !merc_port my_port !bought timer=hiring
+event SetBuildingUpgrades if !merc_port my_port !bought side=6 group=4 op=set value=1
+event SetCash            if !merc_port my_port !bought side=6 op=set value=1500
+event SetBuildRate       if !merc_port my_port !bought side=6 op=set value=600
 event ShowMessage        if !merc_port my_port !bought duration=600 text=9606
 event SetFlag            if !merc_port my_port !bought flag=bought value=1
+
+# The company's pay (the owner's idea, 2026-12-24): 1500 at the capture, 500 every 1500 ticks while the port is ours.
+# Its barracks, if it still stands, trains one soldier every 600 ticks; they guard the mesa and never march
+# (FirstAttackBuildingDelay above, which AI: Modern keeps to as well).
+event SetCash     if pay my_port side=6 op=add value=500
+event ShowMessage if hiring my_port merc_barr duration=500 text=9613
 
 # 400 ticks later: the Ordos come for it (their attack clock from 5500 / 6500 to 4000 / 4500, band
 # 4000-8000; the port is their first target, AttackBuildingPriority[48] above).

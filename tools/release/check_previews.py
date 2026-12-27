@@ -3,7 +3,7 @@
 
   check_previews.py [--previews assets/previews] [--pack DIR ...] [--pack-root artpacks]
       Checks that assets/previews/index.json still matches this engine and the art pack(s) it was
-      rendered with: the engine version (CMakeLists.txt project VERSION), and for every pack in the
+      rendered with: the full engine version (project VERSION and D2K_VERSION_SUFFIX), and for every pack in the
       index its fingerprint (file names + sizes + pack.ini / models.ini text; the game computes the
       same, GraphicsPreviews::packFingerprint) and its content sha256 (every file of DATA/, models/,
       variants/ + the two .ini files). Exit 0 = up to date, 1 = stale (a big warning with the command
@@ -41,6 +41,11 @@ def pack_files(pack):
             for f in fn:
                 if f == ".DS_Store":
                     continue
+                # Match package_artpack.sh and GraphicsPreviews::packFingerprint. A legacy
+                # fallback is only redundant when this model has its own level file.
+                if sub == "models" and f.endswith(("_lod1.glb", "_lod1.sides")):
+                    if os.path.isfile(os.path.join(dp, f.rsplit("_lod1.", 1)[0] + ".lods")):
+                        continue
                 p = os.path.join(dp, f)
                 if os.path.isfile(p):
                     out.append((os.path.relpath(p, pack).replace(os.sep, "/").encode("utf-8"), p))
@@ -60,7 +65,10 @@ def fingerprint(pack):
     parts = []
     for ini in INIS:
         p = os.path.join(pack, ini)
-        text = open(p, "rb").read() if os.path.isfile(p) else b""
+        text = b""
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                text = f.read()
         parts.append(ini.encode() + b"\n" + text + b"\n")
     for rel, p in pack_files(pack):
         parts.append(rel + b"\t" + str(os.path.getsize(p)).encode() + b"\n")
@@ -80,9 +88,14 @@ def content_sha256(pack):
 
 
 def engine_version():
-    t = open(os.path.join(REPO, "CMakeLists.txt"), encoding="utf-8").read()
+    with open(os.path.join(REPO, "CMakeLists.txt"), encoding="utf-8") as f:
+        t = f.read()
     m = re.search(r"^project\(d2k VERSION ([0-9.]+)", t, re.M)
-    return m.group(1) if m else ""
+    if not m:
+        return ""
+    # Match the game's D2K_VERSION and tools/release/common.sh for release, test and dev builds.
+    suffix = re.search(r'^set\(D2K_VERSION_SUFFIX "([^"]*)"\)', t, re.M)
+    return m.group(1) + (suffix.group(1) if suffix else "")
 
 
 def find_pack(name, explicit, pack_root):

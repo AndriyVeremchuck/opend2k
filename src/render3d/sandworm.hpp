@@ -48,6 +48,7 @@ struct Pose {
     float age, bend, shoulder, gape, lift, crush, swallow, grip;
     bool caught;
     float twist = 0;
+    float nearSide = 1;  // chosen on emergence, independent of later camera movement
     Section section(float s) const;  // arc length s back from the lip
     Vec3 carry(Vec3 from, float halfHeight) const;  // starts at the actual unit, also next to the mouth
     Vec3 prey(float halfHeight) const;  // centre of the swallowed model

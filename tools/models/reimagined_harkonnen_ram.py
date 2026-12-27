@@ -790,7 +790,11 @@ def great_horn(main, moving, side, index):
                 loop[own] = (us[ii], (mm / segs - 0.5) * girth[ii], 1.0)
     horn = V3.new_obj("ram_horn", bm, "ram_horn")
     horn.data.materials.append(V3.mat("ram_horn_core"))
-    main.append(face_out(horn, horn_path(side, 0.0)))
+    # (all faces vote which way is out: on a tight spiral the first face alone, on a growth ring's flank, can be wrong)
+    votes = sum(p.area * Vector(p.normal).dot(Vector(p.center) - horn_path(side, t_at(us[p.index // segs]))) for p in horn.data.polygons)
+    if votes < 0.0:
+        horn.data.flip_normals()
+    main.append(horn)
     # the tip: a bronze ferrule with a bead round its foot; the horn ends inside it
     cap = []
     for t, k in ((0.908, 1.02), (0.914, 1.30), (0.926, 1.30), (0.932, 1.13), (0.955, 1.15), (0.972, 1.30), (0.978, 1.10)):
@@ -814,6 +818,7 @@ def great_horn(main, moving, side, index):
         t0 = HORN["chip_t"][1] + 0.012
     u0, u1 = u_at(t0), u_at(t1)
     m = max(8, int((u1 - u0) / 1.1))
+    lift = HORN.get("vein_lift", 0.08)
     bm = bmesh.new()
     course = []
     for q in range(m + 1):
@@ -827,7 +832,7 @@ def great_horn(main, moving, side, index):
         if nrm.dot(looks) < 0.0:
             nrm = -nrm
         w = 0.21 * min(1.0, 0.2 + q / 3.0) * (1.0 - 0.3 * q / m)
-        course.append([bm.verts.new(x) for x in (p - e * w - nrm * 0.10, p - e * w + nrm * 0.08, p + e * w + nrm * 0.08, p + e * w - nrm * 0.10)])
+        course.append([bm.verts.new(x) for x in (p - e * w - nrm * 0.10, p - e * w + nrm * lift, p + e * w + nrm * lift, p + e * w - nrm * 0.10)])
     for a, b in zip(course, course[1:]):
         for j in range(3):
             bm.faces.new((a[j], a[j + 1], b[j + 1], b[j]))

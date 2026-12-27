@@ -5,18 +5,26 @@
 #include "platform/gamepad_bindings.hpp"
 #include "platform/keybindings.hpp"
 #include "platform/platform_info.hpp"
+#include "platform/split_logic.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <string_view>
 #include <vector>
 
 namespace d2k::platform {
 
 struct Settings {
+    std::vector<std::string> enabledMods;  // user mod folder names in priority order, empty on a clean install
+    std::optional<std::vector<std::string>> modOverride;  // --mods or --no-mods, never written to disk
+    const std::vector<std::string>& modsForRun() const { return modOverride ? *modOverride : enabledMods; }
+    std::uint64_t modRevision = 0;  // apply on leaving the Mods page or returning from a game
     std::string dataDir;       // last working "Dune 2000/data" folder (empty = not chosen yet)
     // Presentation: Original = pixel-exact sprites/tiles (nearest scaling), the original selection
     // overlays and the original in-game sidebar/HUD (UIBB.R16 + UI_ENG.R16, integer-scaled);
@@ -116,7 +124,7 @@ struct Settings {
     // The Enhanced / 3D presets' 2D terrain: the baked Faithful terrain, except on "lite" devices (under 3.5 GB of RAM,
     // e.g. 2 GB Android TVs): its bake (render3d/terrain_bake.*, ~0.5 GB of GPU memory with the terrain materials)
     // ran them out of memory (Android 0.0.5; 0.0.4 had no terrain assets in the APK, so it drew the upscaled tiles).
-    Terrain2D presetTerrain2d() const { return deviceProfile == "lite" ? Terrain2D::Upscaled : Terrain2D::Faithful; }
+    Terrain2D presetTerrain2d() const { return weakDevice() ? Terrain2D::Upscaled : Terrain2D::Faithful; }
     // Graphics: 3D only (docs/3d-mode.md "Sun shadows"): a real sun shadow map (terrain, rocks and
     // models cast; everything receives) instead of the baked heightfield shadows. settings.ini "shadows3d".
     bool shadows3d = true;
@@ -185,9 +193,18 @@ struct Settings {
     // stays as a charred hulk for the same few seconds, then fades (render/effects_hulks.cpp).
     // Off = the vehicle vanishes in its explosion as before. settings.ini "vehicleWrecks" on|off.
     bool vehicleWrecks = true;
-    // 3D with Modern effects. The breach, lift and dive are local to the renderer
-    // and independent of the "Worms eat thumpers" game rule and graphics presets.
-    bool epicSandworm = true;
+    // Enhanced 2D and both 3D views with Modern effects. Render only, independent
+    // of the "Worms eat thumpers" rule. Keep the 0.0.7 on/off values readable.
+    enum class Sandworm { Off, Round, ThreeJaws };
+    Sandworm epicSandworm = Sandworm::Round;
+    static Sandworm sandwormFrom(const std::string& v) {
+        if (v == "jaws" || v == "three-jaws") return Sandworm::ThreeJaws;
+        if (v == "off" || v == "0") return Sandworm::Off;
+        return Sandworm::Round;
+    }
+    static const char* sandwormName(Sandworm v) {
+        return v == Sandworm::Off ? "off" : v == Sandworm::ThreeJaws ? "jaws" : "on";
+    }
     // Headlights (not original; Enhanced 2D with Modern effects and Reimagined 3D; docs/3d-mode.md "Headlight beams"):
     // Warm = the warm cones on the ground in front of the vehicles (the look before 2026-11-27, owner's choice:
     // the default), Natural = soft cool-white beams with light shafts in the air and white-hot lamps. Both start at
@@ -274,8 +291,9 @@ struct Settings {
     // the thin marks blended into the ground). Off = the thin marks of 0.0.6. settings.ini "boldSelection" on|off.
     bool boldSelection = true;
     // A soft ring on the ground under every visible soldier, in the house colour, so small infantry stand out against
-    // dark ground (Module, Discord). settings.ini "infantryHalo" on|off.
-    bool infantryHalo = true;
+    // dark ground (Module, Discord). settings.ini "infantryHalo" on|off. Off by default since 2026-12-24 (stream viewers,
+    // the owner: only selected soldiers should have a mark).
+    bool infantryHalo = false;
     // A health bar over a sandworm on a visible cell (MrChaser, strategyfun; ROADMAP 0.0.7). settings.ini "wormHealthBar".
     bool wormHealthBar = false;
     // The name of the unit under the pointer as a tooltip, as buildings already have (DaveKing12345, GitHub #96).
@@ -316,6 +334,17 @@ struct Settings {
         if (value == "on" || value == "1" || value == "true") productionMenu = ProductionPopup::On;
         else if (value == "off" || value == "0" || value == "false") productionMenu = ProductionPopup::Off;
         else if (value == "auto") productionMenu = ProductionPopup::Auto;
+    }
+    // Personal production portraits in the modern interface. Independent of the battlefield art and presets.
+    enum class IconStyle { Redesign, Sharp, Pixel };
+    IconStyle iconStyle = IconStyle::Redesign;
+    const char* iconStyleName() const {
+        return iconStyle == IconStyle::Pixel ? "pixel" : iconStyle == IconStyle::Sharp ? "sharp" : "redesign";
+    }
+    void setIconStyle(std::string_view value) {
+        if (value == "redesign") iconStyle = IconStyle::Redesign;
+        else if (value == "sharp") iconStyle = IconStyle::Sharp;
+        else if (value == "pixel") iconStyle = IconStyle::Pixel;
     }
     // Personal, preserved across presets. Field keeps the radar and shortcuts
     // and moves the order grid to the selected building.
@@ -441,8 +470,29 @@ struct Settings {
     // linear otherwise (render3d/upscale_mode.hpp).
     enum class Upscale3D { Smooth, Sharp };
     Upscale3D upscale3d = Upscale3D::Smooth;
-    enum class Quality { Low, Medium, High, Custom };
-    void applyQuality(Quality q);
+    // Quality levels (docs/enhanced-graphics.md "Quality"): High is the look every machine had before 0.0.8. `extras`: also what has
+    // its own switch in Options (ambient occlusion, haze, sand drift, ground clutter): the player picked the level, not a preset.
+    enum class Quality { Low, Medium, High, Ultra, Custom };
+    void applyQuality(Quality q, bool extras = true);
+    // What a level sets in 3D beyond the switches ("detail" low|medium|high|ultra). A level's own values: detailValues.
+    enum class Detail { Low, Medium, High, Ultra };
+    Detail detail = Detail::High;
+    // Checked every frame by the Android renderer. Custom filtering still wins when detail alone is Low.
+    bool lowQuality() const { return detail == Detail::Low && !hdr && msaa == 1 && aniso == 1; }
+    struct DetailValues {
+        bool softGround;     // ground whose tiles are not ready: coarse at once, sharp a moment later (GroundTiles::Params::soft)
+        float pixelShare;    // of Resolution3D::budgetMp, for 3D resolution: Auto
+        float modelDetail;   // ModelRenderer::setLevelDetail
+        int textureLimit;    // texels of a model texture's side, 0 = all of them (from the next game on)
+        int shadowSize;      // texels of the sun's shadow map
+    };
+    DetailValues detailValues() const;
+    static const char* detailName(Detail d) {
+        return d == Detail::Low ? "low" : d == Detail::Medium ? "medium" : d == Detail::Ultra ? "ultra" : "high";
+    }
+    static Detail detailFrom(const std::string& v) {
+        return v == "low" ? Detail::Low : v == "medium" ? Detail::Medium : v == "ultra" ? Detail::Ultra : Detail::High;
+    }
     Quality quality() const;  // the level the values match, else Custom
     // Display (not part of a preset): VSync On / Off / Adaptive ("vsync" on|off|adaptive; Adaptive =
     // late frames tear instead of waiting, falls back to On) and a frame limit ("fpsLimit" 0 =
@@ -485,6 +535,10 @@ struct Settings {
     // (auto = fence on Windows + AMD + Direct3D 12). settings.ini only; D2K_FULLSCREEN_GAP / D2K_3D_SYNC win.
     std::string fullscreenGap = "auto";
     std::string gpuSync3d = "auto";
+    // 3D Reimagined: the ground's look kept in tiles instead of worked out for every pixel of every frame (docs/3d-mode.md
+    // "Ground cache"; the same picture, much faster, up to 90 MB more graphics memory): auto | on | off. auto = on, but not on
+    // Android. settings.ini only; D2K_GROUND_CACHE=0 / 1 wins.
+    std::string groundCache = "auto";
     // AMD test build 4 (all settings.ini only, logged in the "AMD test switches:" line): "vkExclusiveFullscreen"
     // auto | disallow | allow | default (the patched SDL's Vulkan full-screen-exclusive choice, env D2K_VK_FSE wins; auto =
     // disallow wherever VK_EXT_full_screen_exclusive exists), "vkMinImages" auto | 2 | 3 (swapchain images; auto =
@@ -567,6 +621,27 @@ struct Settings {
     GraphicsPreset activePreset() const;
     // Sets the values of preset `p` (Original / Enhanced / ThreeD / ThreeDClassic) and remembers it.
     void applyPreset(GraphicsPreset p);
+    // The presets of Options -> Game rules and Options -> Controls (the owner, 2026-12-25: a graphics preset changes only the
+    // look). Nothing is stored: a page whose values are exactly one of the two shows its name, every other mix is Custom.
+    enum class PlayPreset { Original, Modern, Custom };
+    void applyRules(PlayPreset p);  // (Custom: nothing)
+    void applyControls(PlayPreset p);
+    PlayPreset rulesPreset() const;
+    PlayPreset controlsPreset() const;
+    // The look, the rules, the controls, the announcer and auto save together: Original = everything as in 1998, else the
+    // modern game. New players, "--graphics-preset", the Graphics page's "1998 rules and controls too".
+    void applyAll(GraphicsPreset p);
+    bool all1998() const;
+    // What those two presets set and compare.
+    auto ruleValues() {
+        return std::tie(modernMovement, modernAi, unlimitedOrders, unlimitedUnits, starportRetry, buildTopRow, wallRepair, ignoreLastHarvesters,
+                        wormsEatThumpers, freeHarvester, starportOrderLimit, noBuildingDecay, fireOnTheMove, buildSpeed, noMpOnlyUnits,
+                        idleHarvesters, sharedStarts, repairAirlift, smarterHarvesters, imperialGuard, onSite, pushInfantry, fogOfWar,
+                        infantryTurns, veterancy, factoryQueues, aiScaleToPlayer);
+    }
+    auto controlValues() {
+        return std::tie(controls, attackMove, tacticalPause, smoothCamera, upgradeReminder, skirmishTimer, showLastEnemies);
+    }
     // The values a preset sets, for change detection: an option row that changes any of them
     // marks the preset Custom (noteGraphicsEdit).
     struct PresetValues {
@@ -575,6 +650,7 @@ struct Settings {
         Terrain2D terrain2d;
         Terrain3D terrain3d;
         bool shadows3d;
+        Models3D models3d;
         Effects effects;
         Shroud shroud;
         ShroudLook shroudLook;
@@ -623,6 +699,8 @@ struct Settings {
     Stereo stereo = Stereo::Off;
     int stereoSeparation = 50, stereoConvergence = 100;
     bool stereoSwap = false;
+    //   "stereoWholePointer" the mouse pointer covers the whole window, not each picture (platform/pointer.hpp).
+    bool stereoWholePointer = false;
     static constexpr int kMinStereoSeparation = 0, kMaxStereoSeparation = 400, kMinStereoConvergence = 50,
                          kMaxStereoConvergence = 200;
     static const char* stereoName(Stereo v) {
@@ -656,6 +734,7 @@ struct Settings {
     // settings.ini "musicShuffle".
     bool musicShuffle = true;
     float soundVolume = 0.8f;  // 0..1
+    bool wormElectricity = true;  // only the travelling worm's crackle, independent of graphics and rules
     // Original options (dune2000.ini [Options]; re/notes/timing.md):
     // GameSpeed 0..100 (default 75) picks the model tick rate (gameTicksPerSecond()),
     // ScrollRate 4..40 (default 20) = pixels the view scrolls per drawn frame.
@@ -675,7 +754,8 @@ struct Settings {
     // Options "Frame time". settings.ini "perfOverlay".
     bool perfOverlay = false;
     // iPad: the device performance profile applied once to the defaults ("" = not yet; "lite" for
-    // A10/A12-class iPads, "standard" otherwise; platform_info.hpp deviceTier()). "deviceProfile".
+    // A10/A12-class iPads and under 3.5 GB of memory, "basic" for a small graphics chip, "standard" otherwise;
+    // platform/device_class.hpp). "deviceProfile".
     std::string deviceProfile;
     // Render resolution (not original): Full = the window's real pixels on a Retina display
     // (SDL_WINDOW_HIGH_PIXEL_DENSITY: 2160x1620 on a 10.2" iPad, 2x on a Retina Mac), Half = the
@@ -697,6 +777,15 @@ struct Settings {
     // The lighter defaults for a slow device: Classic effects, classic shroud, 3D -> Enhanced, the
     // built-in upscaled art (not a pack), panel transparency off (docs/ios.md "Performance").
     void applyLiteProfile();
+    // The device class turned out to be "basic" (the graphics chip is known only after the renderer is made): a named preset
+    // moves to what it means on such a device. A Custom mix, and everything the player changes afterwards, stays.
+    // False: the player's own mix, left as it is.
+    bool moveToBasicProfile(bool freshDefaults = false);
+    // A phone, tablet or TV with little memory ("lite") or a small graphics chip ("basic", platform/device_class.hpp). There
+    // the Enhanced / 3D presets have the plain soft shroud instead of the sandstorm, and Quality Low (no half-float drawing).
+    bool weakDevice() const { return deviceProfile == "lite" || deviceProfile == "basic"; }
+    ShroudLook presetShroudLook() const { return weakDevice() ? ShroudLook::Black : ShroudLook::Sandstorm; }
+    Quality presetQuality() const { return weakDevice() ? Quality::Low : Quality::High; }
     // Unit production clicks (not original; re/notes/economy.md §10): Original = the original's
     // pick / hold / cancel. Extended adds counts and repeating turns (Alt+left),
     // right cancels the type, Ctrl+right removes one. settings.ini "productionQueue" (original|extended).
@@ -739,6 +828,11 @@ struct Settings {
     static ScrollDevice scrollDeviceFrom(const std::string& v) {
         return v == "trackpad" ? ScrollDevice::Trackpad : v == "mouse" ? ScrollDevice::Mouse : ScrollDevice::Auto;
     }
+    // "Invert trackpad scroll" (GitHub #131, not original): the two-finger trackpad pan moves the view the other way
+    // (fingers towards the bottom-left: the view goes to the top-right, like flight controls), on top of the system's
+    // scroll direction. Only the trackpad pan (Session::panByScroll), not the wheel zoom. Input only, not part of the
+    // preset match. settings.ini "invertTrackpadScroll" (0|1).
+    bool invertTrackpadScroll = false;
     // Tactical pause (not original; docs/STATUS.md "Tactical pause"): Space (or the touch Pause
     // button) stops the battle while every order, selection, build and placement still works; the
     // orders wait in the world's order queue and run on the first tick after the resume. Single-player
@@ -814,6 +908,10 @@ struct Settings {
     // buildings and at most 5 ground units left, they pulse on the minimap / radar and markers at the screen edge
     // point at them. Never for human opponents. On in the Enhanced / 3D presets. settings.ini "showLastEnemies".
     bool showLastEnemies = false;
+    // "Skirmish timer" (mrcalhoun, CTLN7 and X3M, Discord; render/shown_timer.hpp): the countdown in skirmish and
+    // multiplayer battles, which only serves as a reference. Presentation only; missions always show theirs. Shown in the
+    // Original preset, hidden in Enhanced / 3D. settings.ini "skirmishTimer".
+    bool skirmishTimer = true;
     // "Show partner's cursor / pings / camera" (co-op awareness; strategyfun and MrChaser, YouTube co-op stream; the owner;
     // presentation only, docs/multiplayer.md section 17): an allied player's building placement footprint, map pings and
     // camera frame on the minimap. On in every preset. settings.ini "showPartnerAwareness".
@@ -823,6 +921,11 @@ struct Settings {
     // other picture and edge scrolling works at that picture's edges. Off by default, not part of a preset. settings.ini
     // "mouseConfine".
     bool mouseConfine = false;
+    // 3Dconnexion camera controls are independent of mouse scrolling and graphics presets.
+    bool spaceMouse = true;
+    bool spaceMouseInvertZoom = false;
+    static constexpr int kMinSpaceMouseSpeed = 25, kMaxSpaceMouseSpeed = 300;
+    int spaceMouseSpeed = 100;  // percent
     // "Worms eat thumpers" (X3M, Discord #general 2026-12-05; game World::wormsEatThumpers): Original / On - a worm that
     // reaches a deployed thumper eats it after a short wait (the original never eats infantry, so the worm only sits
     // there). A per-game rule (GameStart / SaveMeta / mp_rules::kWormsEatThumpers); on in the Enhanced / 3D presets,
@@ -855,6 +958,12 @@ struct Settings {
     // walk off a building placed over them). New games; multiplayer: the lobby's rule (mp_rules2::kPushInfantry).
     // Original in every preset. settings.ini "pushInfantry".
     bool pushInfantry = false;
+    // "Construction" (the owner, after X3M, TAK02, TheVekToR, CTLN7, Nanakio and Module, Discord; World::onSite): Original /
+    // On site (placed first, then built on its place). New games; multiplayer: the lobby's rule. Original in every preset.
+    bool onSite = false;
+    bool repairAirlift = false;  // Repair Pad flag, optional return flight. Off in every preset.
+    bool smarterHarvesters = false;
+    bool imperialGuard = false;  // Skirmishes with an Imperial player only.
     // "Fog of war" (Mihail, Discord; snowgoos and strategyfun, YouTube; game/fog.hpp): single player and skirmish
     // (multiplayer: the lobby's rule mp_rules::kFogOfWar). Off in every preset. settings.ini "fogOfWar".
     bool fogOfWar = false;
@@ -941,6 +1050,10 @@ struct Settings {
     // only harvesters / MCVs still takes them; render/selection.hpp skipEconomyUnits). Every selection box, Original controls
     // included since 0.0.7 (GitHub #92); the default Yes keeps the 1998 box. settings.ini "boxSelectHarvesters".
     bool boxSelectHarvesters = true;
+    // "Long press: Attack-move" (not original; Tempgame, Discord 2026-12-22; platform/touch_logic.hpp): on a touch
+    // screen, a long press released without dragging gives the selected armed units an attack-move there. The row shows
+    // only with a touch screen. settings.ini "longPressAttackMove".
+    bool longPressAttackMove = true;
     // "Drag scrolling" (not original; a ModDB guest 2026-12-07; older wishes "Reverse mouse scrolling" / "right-mouse
     // scrolling like C&C"): how a right-button drag moves the view. Grab = the map follows the pointer (as before);
     // Push = the view scrolls in the drag's direction, faster the farther the pointer is from where the button went
@@ -973,19 +1086,22 @@ struct Settings {
     // the Enhanced / 3D presets, off in Original (not part of the preset match). settings.ini
     // "smoothDriving".
     bool smoothDriving = false;
-    // Building placement (Graphics: 3D with models only; not original; docs/3d-mode.md "Drop-in
+    // Building placement (Graphics: 3D models or Enhanced with the redesign pack, docs/3d-mode.md "Drop-in
     // build-up", "Assemble build-up"): how a placed building's model appears during the original's
     // build-up time - Rise = up out of the rock (render/building_rise.hpp), DropIn = it
     // comes down folded, lands in a dust cloud and unfolds (render/building_dropin.hpp), Assemble = it
-    // is built up from the ground part by part (render/building_assemble.hpp). Render only, same
+    // is built up from the ground part by part (render/building_assemble.hpp). Site adds the crane
+    // and section assembly on redesigned 2D art (render/site_crane.hpp). Render only, same
     // duration. Assemble in the Enhanced / 3D presets, Rise in Original (not part of the preset match).
-    // settings.ini "buildingPlacement" (rise|dropin|assemble); --building-placement for one run.
-    enum class BuildingPlacement { Rise, DropIn, Assemble };
+    // settings.ini "buildingPlacement" (rise|dropin|assemble|site); --building-placement for one run.
+    enum class BuildingPlacement { Rise, DropIn, Assemble, Site };
     BuildingPlacement buildingPlacement = BuildingPlacement::Rise;
     static const char* buildingPlacementName(BuildingPlacement v) {
+        if (v == BuildingPlacement::Site) return "site";
         return v == BuildingPlacement::DropIn ? "dropin" : v == BuildingPlacement::Assemble ? "assemble" : "rise";
     }
     static BuildingPlacement buildingPlacementFrom(const std::string& v) {
+        if (v == "site") return BuildingPlacement::Site;
         if (v == "assemble") return BuildingPlacement::Assemble;
         return v == "dropin" || v == "drop-in" ? BuildingPlacement::DropIn : BuildingPlacement::Rise;
     }
@@ -1000,6 +1116,8 @@ struct Settings {
     // Cutscenes (platform/movies.hpp): play the VQA movies where the original does (house
     // selection, briefings, endings, ...). settings.ini "cutscenes".
     bool cutscenes = true;
+    // Local SubRip track to show. Empty leaves the movie untouched.
+    std::string subtitleLanguage;
     // Startup movie: the original plays the full intro (MVE_INTRO1) the first time and the short
     // title movie (MVE_INTRO3 = mve_fast) on later starts. "introOnStartup", "introSeen".
     bool introOnStartup = true;
@@ -1007,6 +1125,15 @@ struct Settings {
     // PS1 disc image (.cue or .bin) used for movies that have no PC VQA file; the Russian disc
     // also gives the "Русский (PS1)" speech and cutscenes. "ps1Image".
     std::string ps1Image;
+    // The local disc may have movies but no usable 3D models. Probe on startup / import and keep
+    // the result in memory. Preset detection and drawing previews run every frame.
+    std::string ps1Override;  // --ps1 applies to this run only
+    const std::string& ps1ModelImage() const { return ps1Override.empty() ? ps1Image : ps1Override; }
+    bool ps1ModelsReady = false;
+    Models3D classicModels() const { return ps1ModelsReady ? Models3D::Ps1 : Models3D::New; }
+    void setPs1ModelsReady(bool ready);
+    void refreshPs1Models();
+    bool setPs1Image(const std::string& image, bool requireModels = false);
     // Game language (platform/language.hpp, docs/languages.md): "en", "fr", "de", "es", "ru-ps1",
     // "ru-pc", "ru-ai" switches text, fonts, speech and cutscenes together; the Advanced overrides
     // languageText / languageVoices / languageMovies ("" = follow `language`) mix them.
@@ -1042,10 +1169,29 @@ struct Settings {
     // "auto" (window height / 540 in quarter steps: 1.5 at 800 rows, 2 at 1080) or a percentage
     // "100".."300" (100 = the original 640x400 UI size). The battlefield is not scaled (zoom).
     std::string uiScale = kTouchPlatform ? "175" : "auto";
+    // Center the battlefield HUD within at most this many ninths of the output height.
+    // Zero lets the HUD use the full width, including on wider displays.
+    static constexpr std::array<int, 4> kHudAspects{0, 32, 21, 16};
+    int hudAspect = 0;
+    int hudWidthRatio = 0;  // custom width per 100000 units of height, zero uses hudAspect
+    static int hudAspectFrom(std::string_view value) {
+        if (value == "32" || value == "32:9") return 32;
+        if (value == "21" || value == "21:9") return 21;
+        if (value == "16" || value == "16:9") return 16;
+        return 0;
+    }
     static const std::vector<std::string>& uiScaleChoices();
     static std::string uiScaleLabel(const std::string& v);  // "Auto", "125%"
     // The UI scale for a window (outW x outH pixels); auto = autoK. Kept below ~40 % of the width.
     static float uiScaleFor(const std::string& v, float autoK, int outW);
+    // The same setting in the menus of a phone (GitHub #109): a factor on their dp sizes. Auto and up to 175 (the touch
+    // default) = 1, 300 = the largest the page layouts take: as if the screen were only kPhoneMenuMinW x H dp large.
+    static constexpr float kPhoneMenuMinW = 620, kPhoneMenuMinH = 300;
+    static float phoneMenuScale(const std::string& v, float wDp, float hDp) {
+        const float pct = v.empty() || v[0] < '1' || v[0] > '9' ? 175.0f : float(std::atoi(v.c_str()));  // ("auto")
+        const float maxK = std::clamp(std::min(wDp / kPhoneMenuMinW, hDp / kPhoneMenuMinH), 1.0f, 1.5f);
+        return 1.0f + (maxK - 1.0f) * std::clamp((pct - 175.0f) / 125.0f, 0.0f, 1.0f);
+    }
     // Touch layout (Enhanced / 3D, not original; docs/ios.md "Phone layout"): Phone = the full-screen
     // battlefield with a slim top bar, a small transparent radar and the sidebar as a right-edge
     // drawer (Session::phoneLayout); Tablet = the iPad column; Auto = Phone on an iPhone or a screen
@@ -1074,11 +1220,31 @@ struct Settings {
     static PhoneUiSize phoneUiSizeFrom(const std::string& v) {
         return v == "tiny" ? PhoneUiSize::Tiny : v == "normal" ? PhoneUiSize::Normal : PhoneUiSize::Small;
     }
+    // The on-screen touch buttons (platform/touch_controls.hpp; GitHub #130, not original): On = where they appear
+    // without this option, Off = never, Auto = as On, but hidden while a hardware keyboard is connected and a mouse /
+    // trackpad was the last pointer used (an iPad with a Magic Keyboard); touching the screen shows them again. Only the
+    // buttons: the touch gestures keep working. Input / presentation only. settings.ini "touchButtons" (auto|on|off).
+    enum class TouchButtons { Auto, On, Off };
+    TouchButtons touchButtons = TouchButtons::Auto;
+    static const char* touchButtonsName(TouchButtons v) {
+        return v == TouchButtons::On ? "on" : v == TouchButtons::Off ? "off" : "auto";
+    }
+    static TouchButtons touchButtonsFrom(const std::string& v) {
+        return v == "on" ? TouchButtons::On : v == "off" ? TouchButtons::Off : TouchButtons::Auto;
+    }
+    // Whether the touch buttons are drawn. `standard` = they would be without this option (a touch device outside the TV
+    // layout, elsewhere once the screen was touched); `pointerInUse` = a mouse / trackpad was used after the last touch.
+    bool touchButtonsShown(bool standard, bool pointerInUse, bool hardwareKeyboard) const {
+        if (touchButtons == TouchButtons::Off) return false;
+        if (touchButtons == TouchButtons::Auto && pointerInUse && hardwareKeyboard) return false;
+        return standard;
+    }
     // Phone layout quick-build strip: pinned unit types ("12,5") and how often each type was
     // ordered ("12:30,5:4"; most-built first). settings.ini "quickBuildPins" / "quickBuildCounts".
     std::string quickBuildPins, quickBuildCounts;
-    // Game resolution (>= 640x400) for an output size in pixels.
-    static void gameResolution(const std::string& r, int outW, int outH, int& gameW, int& gameH);  // interpolate unit/projectile positions between model ticks (render only)
+    // Game resolution (>= 640x400) for an output size in pixels. half: one half of a split screen, "auto" is then the
+    // largest scale at which 640 x 400 fits, fractional too.
+    static void gameResolution(const std::string& r, int outW, int outH, int& gameW, int& gameH, bool half = false);  // interpolate unit/projectile positions between model ticks (render only)
     // Skirmish lobby choices, remembered between runs.
     std::string skirmishMap = "2PLAY1";
     int skirmishHouse = 0, skirmishAi = 1, skirmishTech = 7, skirmishCredits = 5000, skirmishDifficulty = 1;
@@ -1099,6 +1265,17 @@ struct Settings {
     };
     int skirmishTeam = 0;
     std::array<SkirmishAiSlot, 7> skirmishAiSlots{};
+    // Split screen (not original; docs/split-screen.md section 10): the lobby's switch, the halves, what player 2 is to
+    // player 1, player 2's house and colour, the computer players of a split screen game.
+    bool splitScreen = false;
+    SplitLayout splitLayout = SplitLayout::Side;
+    SplitRole splitRole = SplitRole::Ally;
+    int splitHouse = 1, splitColour = 1, splitOpponents = 1;
+    // Its co-op missions: whether that tab was used last, the mission's map file, the co-op mode (game::CoopMode; -1 = the
+    // best one the mission offers) and the house of player 2's own base (-1 = the mission's).
+    bool splitMission = false;
+    std::string splitMissionMap;
+    int splitCoopMode = -1, splitPartnerHouse = -1;
     std::string playerName = "Player";
     // Multiplayer page (docs/multiplayer.md Phase C): the last address joined, the host's port and mode
     // (0 Versus, 1 Co-op skirmish, 2 Co-op mission).
@@ -1118,15 +1295,21 @@ struct Settings {
     // (mpRelayOnly: no NAT punching, for players whose routers misbehave).
     std::string mpRegion;
     std::string mpServers;  // runtime only (--server): never read from or written to settings.ini; empty = the built-in regions
+    // The website of the community workshop, for tests only (settings.ini "workshopServer", --workshop-server): https, or
+    // http on this computer. Empty = opend2k.com. A signed-in game's key belongs to one address (workshop_account.hpp).
+    std::string workshopServer, workshopServerRun;  // the second: --workshop-server, never saved
+    const std::string& workshopAddress() const { return workshopServerRun.empty() ? workshopServer : workshopServerRun; }
+    // 0.0.8 has a local library. Only an explicit test server enables the online workshop until the site opens.
+    bool onlineWorkshop() const { return !workshopAddress().empty(); }
     bool mpOnlinePublic = true;
     std::string mpRoomCode;
     bool mpRelayOnly = false;
 
     // ScrollRate was 4..40. Both menu styles now offer up to 150 (Slon and CTLN7 on Discord).
-    static constexpr int kMinGameSpeed = 0, kMaxGameSpeed = 100, kMinScrollRate = 4, kMaxScrollRate = 150;
+    static constexpr int kMinGameSpeed = 0, kMaxGameSpeed = 103, kMinScrollRate = 4, kMaxScrollRate = 150;
     // Model ticks per second for GameSpeed (RecalcModelRate 0x45b610).
-    // Representative legacy slider positions, one per distinct tick rate.
-    static constexpr std::array<int, 7> speedValues{0, 15, 30, 40, 75, 80, 100};
+    // Representative legacy slider positions, one per distinct tick rate; 101..103 are ours (150, 200 and 250 %).
+    static constexpr std::array<int, 10> speedValues{0, 15, 30, 40, 75, 80, 101, 102, 103, 100};
     static int speedStep(int gameSpeed);
     static const std::vector<std::string>& speedLabels();
     static int gameTicksPerSecond(int gameSpeed);
@@ -1148,10 +1331,18 @@ struct Settings {
     bool firstRunArtPackAsked = true;
     // Last release for which Setup guide was completed or skipped. Empty on upgrades from 0.0.6.
     std::string setupGuideVersion;
+    int achievementNotices = 0;  // 0 auto (quiet in Original), 1 always, 2 off
+    bool showAchievementNotices() const {
+        return achievementNotices == 1 || (achievementNotices == 0 && graphics != Graphics::Original);
+    }
     std::string appUpdateUrl;
 
     static std::string path();  // empty if SDL has no pref path
-    static Settings load();
+    static Settings load(bool& firstStart);  // firstStart means there was no settings.ini, even if setup is unfinished
+    static Settings newPlayer();        // what load() gives without a settings.ini
+    // Options -> "Restore default settings" (nithanoz, Discord): a new player's settings for this device, with this
+    // player's data folder, disc images, packs, mods, name, network addresses and language.
+    Settings restoredDefaults() const;
     // The settings.ini text as load() reads it (the new-player defaults are load()'s; this is a file that exists).
     // newPlayer: the file is a first start's template (the portable settings-default.ini): a missing key takes the
     // new player's default instead of the behaviour an existing settings.ini had before that key.

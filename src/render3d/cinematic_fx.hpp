@@ -149,7 +149,8 @@ public:
         float sunCol[3] = {1, 1, 1}, ambCol[3] = {1, 1, 1};
         float fogColor[3] = {}, fogStart = 0, fogEnd = 0;
         float hazeCut = 0;    // Aerial haze: 1 - the fog's cap (0 = the fog as always; docs/3d-mode.md "Aerial haze")
-        float projScale = 0;  // screen px per world px x view depth (D2K_FX_STATS)
+        float projScale = 0;  // screen px per world px x view depth
+        float viewW = 0, viewH = 0;  // nonzero when choosing the particle pass by screen coverage
     };
     // Sort and upload (its own copy pass on cmd; before the render pass), then draw inside it.
     // Two sets: the full-resolution one (ground marks, sparks, debris, muzzle stars: drawn in the scene's own
@@ -164,6 +165,7 @@ public:
     // The half-resolution pass: wanted this frame (prepare() found puffs); its targets for a w x h scene with
     // the depth format of the renderer's depth-only pipelines (false: not available - draw() draws the puffs).
     bool wantsHalf() const { return halfCount_ > 0 && texUploaded_ && vb_; }
+    bool preferHalf() const { return preferHalf_; }
     bool ensureHalf(int w, int h, SDL_GPUTextureFormat depthFmt);
     SDL_GPUTexture* halfColor() const { return halfColor_; }
     SDL_GPUTexture* halfDepth() const { return halfDepth_; }
@@ -358,7 +360,7 @@ private:
     SDL_GPUTexture* halfDepth_ = nullptr;
     SDL_GPUSampler* linear_ = nullptr;
     int halfW_ = 0, halfH_ = 0;
-    bool halfFailed_ = false, halfActive_ = false;
+    bool halfFailed_ = false, halfActive_ = false, preferHalf_ = true;
     std::uint32_t mainCount_ = 0, halfCount_ = 0;
     float halfBounds_[4] = {1, 1, 0, 0};  // instances: [0, mainCount_) scene pass, then the half set
     SDL_GPUTexture* tex_ = nullptr;  // 3D noise (kNoiseSize^3, RGBA8: value + gradient)

@@ -181,6 +181,7 @@ static int checkedMapSide(int v) {
 
 World::World(int width, int height, Rules rules, int mySide)
     : width_(checkedMapSide(width)), height_(checkedMapSide(height)), rules_(rules), mySide_(mySide) {
+    onSite_ = rules_.onSite;
     noBuildingDecay_ = rules_.concreteNotNeeded;  // "Concrete: Not needed" (not original)
     cells_.resize(static_cast<std::size_t>(width_) * height_);
     initSides(nullptr);
@@ -193,7 +194,9 @@ World::World(const formats::MapFile& map, const formats::MisFile& mission, const
              int yourHouse)
     : width_(checkedMapSide(map.width)), height_(checkedMapSide(map.height)), rules_(rules), mySide_(mySide & 7) {
     difficulty = std::clamp(difficultyLevel, 0, 2);  // gDifficultyLevel, read by ActivateAI (initEconomy)
+    onSite_ = rules_.onSite;
     noBuildingDecay_ = rules_.concreteNotNeeded;  // "Concrete: Not needed" (not original): before the map objects
+    rng_.reseed(rules_.seed);     // srand 0x4480f0, before Game_Init
     cells_.resize(static_cast<std::size_t>(width_) * height_);
     initSides(&mission);
     aiInit(&mission);             // InitAI per side, then Mission__LoadObjectives copies the AI segments
@@ -217,15 +220,12 @@ World::World(const formats::MapFile& map, const formats::MisFile& mission, const
              const formats::TileData& tileData, Rules rules, const SkirmishSetup& setup)
     : width_(checkedMapSide(map.width)), height_(checkedMapSide(map.height)), rules_(rules), mySide_(0) {
     skirmish = true;
+    onSite_ = rules_.onSite;
     noBuildingDecay_ = rules_.concreteNotNeeded;  // "Concrete: Not needed" (not original; multiplayer: the lobby bit below)
     // The Sardaukar drop (not original): an Emperor side in this skirmish / multiplayer game gets the palace power's
     // template (before anything reads the templates; no RNG).
-    {
-        bool emperor = setup.playerHouse == kSkirmishEmperor;
-        for (const auto& h : setup.humans) emperor = emperor || h.house == kSkirmishEmperor;
-        for (int h : setup.aiHouses) emperor = emperor || h == kSkirmishEmperor;
-        if (emperor) addSardaukarDropTemplate();
-    }
+    if (setup.hasEmperor())
+        configureImperialRoster(setup.humans.empty() ? setup.imperialGuard : (setup.mpRules2 & mp_rules2::kImperialGuard) != 0);
     netWorms_ = setup.worms != 0;
     difficulty = setup.difficulty;
     // Game__MainLoopFrame: srand, then the colour loop (draws rand), then Game_Init.
@@ -240,7 +240,7 @@ World::World(const formats::MapFile& map, const formats::MisFile& mission, const
         cells_.resize(static_cast<std::size_t>(width_) * height_);
         setHumanSides(static_cast<std::uint8_t>((1u << humans) - 1u));
         rules_.unlimitedObjects = (setup.mpRules & mp_rules::kUnlimitedUnits) != 0;  // lobby rule, not the caller's
-        setMpRules(setup.mpRules);
+        setMpRules(setup.mpRules, setup.mpRules2);
     }
     // Computer players with a colour chosen in the lobby (not original; none = the original's draws).
     for (std::size_t i = 0; i < setup.aiColors.size(); ++i) {
@@ -412,12 +412,12 @@ const Building* World::selectedBarrelBuilding(int side) const {
     if (side < 0 || side >= kMaxSides) return nullptr;
     const Side& s = sides_[side];
     for (int i = s.firstBuilding; i != -1; i = s.nextObject(i))
-        if (s.buildings[i].selected && buildingTemplate(s.buildings[i]).barrelArt != -1) return &s.buildings[i];
+        if (s.buildings[i].selected && !isSite(s.buildings[i]) && buildingTemplate(s.buildings[i]).barrelArt != -1) return &s.buildings[i];
     return nullptr;
 }
 
 // The order part of the battlefield click handler 0x4433a0 (mode 0) for `side`; see world.hpp.
-SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool forceMove) {
+SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool forceMove, bool unseen) {
     const int tx = px >> 5, ty = py >> 5;
     if (!inBounds(tx, ty) || side < 0 || side >= kMaxSides) return SmartOrder::None;
     Side& s = sides_[side];
@@ -466,7 +466,7 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
     const bool skipCloaked = static_cast<int>(cf & kOwnerMask) != side && (cf & kAnyUnit) != 0;
     int us = 0, ui = 0;
     Unit* target = getUnitOnTile(px, py, us, ui, skipCloaked);
-    if (target && ((target->flags & kExcluded) || ((target->flags & kCloaked) && diplomacy(side, us) != 0)))
+    if (target && (unseen || (target->flags & kExcluded) || ((target->flags & kCloaked) && diplomacy(side, us) != 0)))
         target = nullptr;
     if (target) {
         if ((us == side || diplomacy(side, us) == 0) && !forceAttack) return SmartOrder::Friendly;
@@ -490,7 +490,7 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
         return SmartOrder::TurretAttackUnit;
     }
     int bs = 0, bi = 0;
-    if (const Building* cb = buildingAt(tx, ty, bs, bi)) {
+    if (const Building* cb = unseen ? nullptr : buildingAt(tx, ty, bs, bi)) {
         Building& b = sides_[bs].buildings[bi];
         // Own refinery (harvesters) / repair pad (vehicles): the dock / repair order (0x4433a0, before the selection).
         if (bs == side && !forceAttack && !forceMove && orderEnterBuilding(side, bi)) return SmartOrder::Enter;
@@ -545,7 +545,7 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
 // (Building__AdjustState 0x49e120 refuses state 17).
 void World::processBuildingAttackOrder(const Order& o) {
     Building* b = building(o.side, o.unitIndex);
-    if (!b || buildingTemplate(*b).barrelArt == -1 || b->state == 17) return;
+    if (!b || buildingTemplate(*b).barrelArt == -1 || b->state == 17 || isSite(*b)) return;
     if (o.side == o.targetSide && o.unitIndex == o.targetIndex) return;
     if (o.kind == Order::BuildingAttackUnit) {
         const Unit* t = unit(o.targetSide, o.targetIndex);
@@ -565,7 +565,7 @@ void World::processOrder(const Order& o) {
     switch (o.kind) {  // economy / production orders (production.cpp)
     case Order::SetPrimary: setBuildingAsPrimary(o.side, o.unitIndex); return;  // case 0xd
     case Order::RepairBuilding:  // FUN_00456fb0
-        if (Building* b = building(o.side, o.unitIndex)) b->flags ^= building_flags::kRepairing;
+        if (Building* b = building(o.side, o.unitIndex); b && !isSite(*b)) b->flags ^= building_flags::kRepairing;
         return;
     case Order::SellBuilding: sellBuilding(o.side, o.unitIndex); return;
     case Order::BuildingPick: buildingPick(o.side, o.x); return;
@@ -592,7 +592,10 @@ void World::processOrder(const Order& o) {
     case Order::AttackMove: processAttackMoveOrder(o); return;  // not original (attack_move.cpp)
     case Order::QueueOrder: processQueueOrder(o); return;      // not original (order_queue.cpp)
     case Order::GiveUnits: processGiveUnits(o); return;        // not original (transfer.cpp)
+    case Order::AskAlly: processAllyOrder(o); return;
     case Order::SendCredits: processSendCredits(o); return;    // not original (transfer.cpp)
+    case Order::PlaceWalls: if (onSite_) placeWalls(o); return;  // not original (on_site.cpp)
+    case Order::CancelSite: cancelSite(o.side, o.x, o.y); return;
     case Order::RecallHarvesters:
     case Order::RetreatArmed: dispatchBaseOrders(o.side, o.kind, true); return;
     default: break;
@@ -1473,11 +1476,12 @@ void World::wormSwallow(Unit& u, Unit& v, int vs) {
     unitAdjustState(u, UnitState::Eating);
     const int de = t.deathExplosion;
     if (de >= 0 && static_cast<std::size_t>(de) < explosionCount())
-        playSound(explosionTemplate(de).sound, px2 / 32, py2 / 32);
+        playSound(explosionTemplate(de).sound, px2 / 32, py2 / 32, true);
     mentat(vs, "WORMATTACK", true);
     meal.maw = addExplosion(u.side, static_cast<std::uint8_t>(de), px2, py2, 0);
     addExplosion(u.side, static_cast<std::uint8_t>(de + 1), px2, py2, 0);
     wormMeals_.push_back(meal);
+    if (unitTemplate(v).specialBehavior == behaviour::kHarvester) ++battleEvents_[vs].meals;
     ++u.byte29;  // units eaten
 }
 
@@ -1561,8 +1565,9 @@ void World::updateWormWandering(Unit& u) {
                     e.side = h;
                     sounds_.push_back(e);
                     if (static_cast<std::size_t>(ex) < explosionCount()) {
-                        playSoundIfVisible(explosionTemplate(ex).sound, wx, wy);
+                        playSoundIfVisible(explosionTemplate(ex).sound, wx, wy, true);
                         sounds_.back().side = h;
+                        sounds_.back().wormElectricity = true;
                     }
                 }
             }
@@ -1707,6 +1712,31 @@ void World::updateThumper(Unit& u) {
 // ---------------------------------------------------------------------------------------
 // Unit repair pads (UpdateUnit cases 0x16..0x18; ProcessOrder case 0xe sets state 24).
 
+// Modern movement, not original (SgtTibs, GitHub #136): a crowd sent to one pad queues. The vehicle nearest to the dock
+// goes first; the others stop in a ring round the pad, with room left for the one that drives off. The place in the
+// queue follows from the positions, so nothing is stored and every peer agrees.
+bool World::waitsForRepairPad(const Unit& u, const Building& pad, int dockX, int dockY) const {
+    if (!isModernVehicle(u)) return false;
+    const int d = chebyshev(u.blockFromX, u.blockFromY, dockX, dockY);
+    const int free = (2 * d + 1) * (2 * d + 1) - 25;  // cells between the space next to the pad and this vehicle
+    const Side& s = sides_[u.side];
+    if (d > 40) return false;  // (no queue is that long: no need to count)
+    auto far = [&](const Unit& v) {
+        const int dx = v.blockFromX - dockX, dy = v.blockFromY - dockY;
+        return dx * dx + dy * dy;
+    };
+    const int mine = far(u);
+    int ahead = 0;
+    for (int i = s.firstUnit; i != -1; i = s.nextObject(i)) {
+        const Unit& v = s.units[i];
+        if (i == u.index || v.repairPadIndex != pad.index) continue;
+        // (one on the pad does not count: the next may wait at the pad's edge)
+        if (v.state != UnitState::MovingToRepairPad || (v.flags & kFlying) || v.mm.stall >= 50) continue;  // (a stuck one holds nobody up)
+        if (far(v) < mine || (far(v) == mine && v.index < u.index)) ++ahead;
+    }
+    return ahead > 0 && free <= 4 * ahead;
+}
+
 // State 24 (case 0x16): drive to the repair pad's dock (exit point 1); a missing pad is
 // replaced by the nearest one; far away (> RepairDriveDistance) the unit asks for a carryall.
 void World::updateMovingToRepairPad(Unit& u) {
@@ -1736,6 +1766,13 @@ void World::updateMovingToRepairPad(Unit& u) {
         const auto& bt = buildingTemplate(*pad);
         const int x = coords().t8(pad->posX / 65536 / 32 + bt.exitPoint1X);
         const int y = coords().t8((pad->posY / 65536 - bt.artHeight) / 32 + bt.exitPoint1Y);
+        if (waitsForRepairPad(u, *pad, x, y)) {
+            const bool step = (u.flags & kBlockToMarked) != 0;
+            u.targetX = step ? u.blockToX : u.blockFromX;
+            u.targetY = step ? u.blockToY : u.blockFromY;
+            moveUnit(u);
+            return;
+        }
         u.targetX = x;
         u.targetY = y;
         if (!moveUnit(u) || (u.blockFromX == x && u.blockFromY == y) ||
@@ -1753,6 +1790,35 @@ void World::updateMovingToRepairPad(Unit& u) {
         airliftRequested(u);
         unitAdjustState(u, UnitState::AwaitingAirlift);
     }
+}
+
+// Without a flag a repaired vehicle would park at the exit, in the way of the queue: it drives a few tiles on, to the
+// side away from the vehicles that wait.
+void World::clearRepairPad(const Unit& u) {
+    const Side& s = sides_[u.side];
+    int qx = 0, qy = 0;
+    for (int i = s.firstUnit; i != -1; i = s.nextObject(i)) {
+        const Unit& v = s.units[i];
+        if (i == u.index || v.state != UnitState::MovingToRepairPad || v.repairPadIndex != u.repairPadIndex) continue;
+        if (chebyshev(v.blockFromX, v.blockFromY, u.blockFromX, u.blockFromY) > 12) continue;
+        qx += v.blockFromX - u.blockFromX;
+        qy += v.blockFromY - u.blockFromY;
+    }
+    if (qx == 0 && qy == 0) return;
+    int best = 0, bx = 0, by = 0;
+    for (int d = 0; d < 8; ++d) {
+        int dx = 0, dy = 0;
+        stepInDirection(dx, dy, d * 4);
+        const int away = -(qx * dx + qy * dy) * (dx && dy ? 5 : 7);  // (5 / 7: a diagonal step is longer)
+        if (away <= best) continue;
+        bool clear = true;
+        for (int k = 2; k <= 6 && clear; ++k) clear = modernStaticPass(u.blockFromX + dx * k, u.blockFromY + dy * k, u);
+        if (!clear) continue;
+        best = away;
+        bx = u.blockFromX + dx * 6;
+        by = u.blockFromY + dy * 6;
+    }
+    if (best > 0) rallyPending_.push_back({u.side, u.index, gameTicks_, bx, by});
 }
 
 // State 25 (case 0x17): on the pad, UnitRepairValue hp per tick for
@@ -1816,6 +1882,11 @@ void World::updateLeavingRepairPad(Unit& u) {
                 buildingTemplate(*pad).specialBehavior == building_behaviour::kRepairPad)
                 rallyUnitLeft(u.side, u.index, *pad);
         }
+        int rx = 0, ry = 0;
+        if (rallyPointsEnabled && isModernVehicle(u) && u.repairPadIndex != kNoIndex && !rallyPoint(u.side, u.repairPadIndex, rx, ry)) {
+            int bs = 0, bi = 0;
+            if (buildingAt(u.blockFromX, u.blockFromY, bs, bi) && bs == u.side && bi == u.repairPadIndex) clearRepairPad(u);
+        }
         u.targetX = x;
         u.targetY = y;
         unitAdjustState(u, UnitState::LeavingBuilding);
@@ -1847,6 +1918,9 @@ void World::specialWeapon(int side, int beh, int tileX, int tileY) {
             found = true;
         }
     if (!found) return;
+    if (beh == behaviour::kDeathHand || beh == behaviour::kFremen || beh == behaviour::kSaboteur ||
+        beh == behaviour::kSardaukarDrop)
+        battleEvents_[side & 7].palace = true;
     if (beh == behaviour::kDeathHand) {
         const std::uint32_t acc = vars().deathHandAccuracy;
         const std::uint32_t m = acc * 2 ? acc * 2 : 1;  // (rand % 0 in the original with accuracy 0)

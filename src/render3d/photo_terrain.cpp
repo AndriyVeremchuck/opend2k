@@ -1,7 +1,9 @@
 #include "render3d/photo_terrain.hpp"
 
 #include "render/art_pack.hpp"
+#include "render/mem_stats.hpp"
 #include "render3d/gpu.hpp"
+#include "render3d/mobile_quality.hpp"
 #include "render3d/model_texture.hpp"
 
 #include <algorithm>
@@ -38,7 +40,7 @@ struct TexFile {
     }
 };
 
-bool readTex(const fs::path& p, TexFile& t) {
+bool readTex(const fs::path& p, TexFile& t, bool bc, bool androidLow) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     char magic[8];
@@ -54,6 +56,16 @@ bool readTex(const fs::path& p, TexFile& t) {
     if ((t.format != 1 && t.format != 5) || t.w < 4 || t.w > 8192 || t.w != t.h || (t.w & (t.w - 1)) || t.levels < 1 || t.levels > 14 ||
         (t.w >> (t.levels - 1)) < 4)
         return false;
+    // Read only the levels that will be uploaded. Keep the pack and its mipmaps intact on disk.
+    const auto skip = photoMipStart(t.w, t.levels, bc, androidLow);
+    if (skip) {
+        std::size_t offset = 0;
+        for (std::uint32_t l = 0; l < skip; ++l) offset += t.levelBytes(l);
+        in.seekg(std::streamoff(offset), std::ios::cur);
+        t.w >>= skip;
+        t.h >>= skip;
+        t.levels -= skip;
+    }
     std::size_t total = 0;
     for (std::uint32_t l = 0; l < t.levels; ++l) total += t.levelBytes(l);
     t.data.resize(total);
@@ -104,7 +116,7 @@ std::string PhotoTerrain::packDir() {
     return {};
 }
 
-std::unique_ptr<PhotoTerrain> PhotoTerrain::create(SDL_GPUDevice* dev, int aniso) {
+std::unique_ptr<PhotoTerrain> PhotoTerrain::create(SDL_GPUDevice* dev, int aniso, bool androidLow) {
     const std::string dir = packDir();
     if (dir.empty()) {
         SDL_Log("3D: photo terrain pack not installed (artpacks/photo-terrain: tools/fetch_photo_terrain.py) - the "
@@ -112,17 +124,18 @@ std::unique_ptr<PhotoTerrain> PhotoTerrain::create(SDL_GPUDevice* dev, int aniso
         return nullptr;
     }
     std::unique_ptr<PhotoTerrain> p(new PhotoTerrain(dev));
-    if (!p->load(dir, aniso)) return nullptr;
+    if (!p->load(dir, aniso, androidLow)) return nullptr;
     return p;
 }
 
 PhotoTerrain::~PhotoTerrain() {
+    if (textureBytes_) render::mem::add(render::mem::Cat::TerrainTextures, -textureBytes_);
     for (SDL_GPUTexture* t : tex_)
         if (t) SDL_ReleaseGPUTexture(dev_, t);
     if (sampler_) SDL_ReleaseGPUSampler(dev_, sampler_);
 }
 
-bool PhotoTerrain::load(const std::string& dir, int aniso) {
+bool PhotoTerrain::load(const std::string& dir, int aniso, bool androidLow) {
     const Uint64 t0 = SDL_GetTicksNS();
     const SDL_GPUTextureFormat bcFmt[3] = {SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC5_RG_UNORM,
                                            SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM};
@@ -147,22 +160,21 @@ bool PhotoTerrain::load(const std::string& dir, int aniso) {
     std::vector<SDL_GPUTransferBuffer*> temps;
     bool ok = true;
     std::size_t bytes = 0;
-    std::uint32_t size = 0;
+    std::uint32_t size = 0, levels = 0;
     for (int k = 0; k < 3 && ok; ++k) {
         for (int layer = 0; layer < kLayers && ok; ++layer) {
             TexFile t;
             const fs::path file = fs::path(dir) / (std::string(kRoles[layer]) + "_" + kKinds[k] + ".d2kt");
             const std::uint32_t wantFmt = k == 1 ? 5u : 1u;
-            if (!readTex(file, t) || t.format != wantFmt) {
+            if (!readTex(file, t, bc, androidLow) || t.format != wantFmt) {
                 SDL_Log("3D: photo terrain: %s is not a texture of this pack", file.string().c_str());
                 ok = false;
                 break;
             }
-            // Without BC: RGBA8 from the second level on (a quarter of the texels: the memory stays bounded).
-            const std::uint32_t skip = bc || t.levels < 2 ? 0 : 1;
-            const std::uint32_t w = t.w >> skip, levels = t.levels - skip;
+            const std::uint32_t w = t.w;
             if (!tex_[k]) {
                 size = w;
+                levels = t.levels;
                 SDL_GPUTextureCreateInfo ci{};
                 ci.type = SDL_GPU_TEXTURETYPE_2D_ARRAY;
                 ci.format = bc ? bcFmt[k] : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -176,7 +188,7 @@ bool PhotoTerrain::load(const std::string& dir, int aniso) {
                     ok = false;
                     break;
                 }
-            } else if (w != size) {
+            } else if (w != size || t.levels != levels) {
                 SDL_Log("3D: photo terrain: %s has another size than the rest of the pack", file.string().c_str());
                 ok = false;
                 break;
@@ -188,43 +200,41 @@ bool PhotoTerrain::load(const std::string& dir, int aniso) {
             std::size_t offset = 0;
             for (std::uint32_t l = 0; l < t.levels; ++l) {
                 const std::size_t lb = t.levelBytes(l);
-                if (l >= skip) {
-                    std::vector<std::uint8_t> rgba;
-                    const std::uint8_t* src = t.data.data() + offset;
-                    std::size_t n = lb;
-                    if (!bc) {
-                        rgba = decodeLevel(t, l, offset);
-                        src = rgba.data();
-                        n = rgba.size();
-                    }
-                    SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, Uint32(n), 0};
-                    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev_, &tbi);
-                    void* dst = tb ? SDL_MapGPUTransferBuffer(dev_, tb, false) : nullptr;
-                    if (!dst) {
-                        if (tb) SDL_ReleaseGPUTransferBuffer(dev_, tb);
-                        ok = false;
-                        break;
-                    }
-                    std::memcpy(dst, src, n);
-                    SDL_UnmapGPUTransferBuffer(dev_, tb);
-                    temps.push_back(tb);
-                    const Uint32 lw = t.w >> l;
-                    SDL_GPUTextureTransferInfo ti{tb, 0, lw, lw};
-                    SDL_GPUTextureRegion reg{};
-                    reg.texture = tex_[k];
-                    reg.mip_level = l - skip;
-                    reg.layer = Uint32(layer);
-                    reg.w = reg.h = lw;
-                    reg.d = 1;
-                    SDL_UploadToGPUTexture(cp, &ti, &reg, false);
-                    bytes += n;
+                std::vector<std::uint8_t> rgba;
+                const std::uint8_t* src = t.data.data() + offset;
+                std::size_t n = lb;
+                if (!bc) {
+                    rgba = decodeLevel(t, l, offset);
+                    src = rgba.data();
+                    n = rgba.size();
                 }
+                SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, Uint32(n), 0};
+                SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev_, &tbi);
+                void* dst = tb ? SDL_MapGPUTransferBuffer(dev_, tb, false) : nullptr;
+                if (!dst) {
+                    if (tb) SDL_ReleaseGPUTransferBuffer(dev_, tb);
+                    ok = false;
+                    break;
+                }
+                std::memcpy(dst, src, n);
+                SDL_UnmapGPUTransferBuffer(dev_, tb);
+                temps.push_back(tb);
+                const Uint32 lw = t.w >> l;
+                SDL_GPUTextureTransferInfo ti{tb, 0, lw, lw};
+                SDL_GPUTextureRegion reg{};
+                reg.texture = tex_[k];
+                reg.mip_level = l;
+                reg.layer = Uint32(layer);
+                reg.w = reg.h = lw;
+                reg.d = 1;
+                SDL_UploadToGPUTexture(cp, &ti, &reg, false);
+                bytes += n;
                 offset += lb;
             }
         }
     }
     SDL_EndGPUCopyPass(cp);
-    gpuSubmit(cmd, "3D photo terrain upload");
+    if (!gpuSubmit(cmd, "3D photo terrain upload")) ok = false;
     for (SDL_GPUTransferBuffer* tb : temps) SDL_ReleaseGPUTransferBuffer(dev_, tb);
     if (!ok) return false;
     SDL_GPUSamplerCreateInfo si{};
@@ -236,6 +246,8 @@ bool PhotoTerrain::load(const std::string& dir, int aniso) {
     si.max_anisotropy = float(std::max(1, aniso));
     sampler_ = SDL_CreateGPUSampler(dev_, &si);
     if (!sampler_) return false;
+    textureBytes_ = std::int64_t(bytes);
+    render::mem::add(render::mem::Cat::TerrainTextures, textureBytes_);
     SDL_Log("3D: photo terrain - %d layers %ux%u (%s, %.0f MB) from %s in %.0f ms", int(kLayers), size, size,
             bc ? "BC1 / BC5" : "RGBA8", double(bytes) / 1e6, dir.c_str(), double(SDL_GetTicksNS() - t0) / 1e6);
     return true;

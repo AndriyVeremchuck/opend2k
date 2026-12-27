@@ -18,7 +18,7 @@ FB=(flatpak run --command=flatpak-builder org.flatpak.Builder)
 LINT=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
 
 mkdir -p "$WORK/manifest"
-cp "$SRC/cmake/patches/sdl-vulkan-fse-disallowed.patch" "$WORK/manifest/"
+cp "$SRC"/cmake/patches/sdl-vulkan-*.patch "$WORK/manifest/"
 # Replace the lines between the two markers with a dir source (skipping game/, build dirs and the git metadata).
 awk -v src="$SRC" '
     /@OPEND2K_SOURCE@/ { print "      - type: dir"; print "        path: " src;

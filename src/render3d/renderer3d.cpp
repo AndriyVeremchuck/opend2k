@@ -1,4 +1,5 @@
 #include "render3d/renderer3d.hpp"
+#include "render/buildup_fx.hpp"
 
 #include "render/decor_props.hpp"
 #include "render/selection.hpp"
@@ -29,6 +30,7 @@
 #include "render/weld_fx.hpp"
 #include "render3d/flight.hpp"
 #include "render/death_hand_flight.hpp"
+#include "render3d/ab_test.hpp"
 #include "render3d/gpu.hpp"
 #include "render3d/upscale_mode.hpp"
 #include "render3d/shader_blobs.hpp"
@@ -403,14 +405,7 @@ bool Renderer3D::initShadows() {
     shadowFmt_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, use)
                      ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
                      : SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    SDL_GPUTextureCreateInfo ci{};
-    ci.type = SDL_GPU_TEXTURETYPE_2D;
-    ci.format = shadowFmt_;
-    ci.usage = use;
-    ci.width = ci.height = Uint32(kShadowSize);
-    ci.layer_count_or_depth = 1;
-    ci.num_levels = 1;
-    shadowTex_ = SDL_CreateGPUTexture(dev_, &ci);
+    makeShadowMap();
     SDL_GPUSamplerCreateInfo si{};
     si.min_filter = si.mag_filter = SDL_GPU_FILTER_LINEAR;
     si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
@@ -495,16 +490,29 @@ Mat4 Renderer3D::fitLight(float mapW, float mapH, float& depthRange) const {
     }
     const float pad = 24;  // PCF footprint
     float ew = std::ceil((x1 - x0 + 2 * pad) / 64.0f) * 64.0f, eh = std::ceil((y1 - y0 + 2 * pad) / 64.0f) * 64.0f;
-    const float tx = ew / kShadowSize, ty = eh / kShadowSize;
+    const float tx = ew / shadowSize_, ty = eh / shadowSize_;
     const float l = std::floor((x0 - pad) / tx) * tx, b = std::floor((y0 - pad) / ty) * ty;
     depthRange = std::max(1.0f, zf - zn);
     return orthoRH(l, l + ew, b, b + eh, std::max(1.0f, zn - 1), zf + 1) * view;
 }
 
+bool Renderer3D::makeShadowMap() {
+    SDL_GPUTextureCreateInfo ci{};
+    ci.type = SDL_GPU_TEXTURETYPE_2D;
+    ci.format = shadowFmt_;
+    ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ci.width = ci.height = Uint32(shadowSize_);
+    ci.layer_count_or_depth = 1;
+    ci.num_levels = 1;
+    shadowTex_ = SDL_CreateGPUTexture(dev_, &ci);
+    return shadowTex_ != nullptr;
+}
+
 void Renderer3D::setAtlas(render::TileAtlas& atlas) {
     if (atlas_ == &atlas) return;
     atlas_ = &atlas;
-    atlasDirty_ = radarDirty_ = true;
+    atlasDirty_ = true;
+    dirtyRadar();
 }
 
 void Renderer3D::setDecor(const render::decor::Layer* layer) {
@@ -521,13 +529,29 @@ void Renderer3D::releaseRadar() {
         if (*t) SDL_ReleaseGPUTexture(dev_, *t);
         *t = nullptr;
     }
-    radarDirty_ = true;
+    dirtyRadar();
+}
+
+// The ground there changed (map px): that part of the minimap's picture is drawn again.
+void Renderer3D::markRadar(float x0, float z0, float x1, float z1) {
+    const int bx = terrain_.blocksX(), by = terrain_.blocksY();
+    constexpr float kB = float(Terrain::kBlockCells * 32);
+    if (radarBlocks_.size() != std::size_t(bx) * std::size_t(by)) return;  // (nothing drawn yet: all of it comes)
+    for (int y = std::max(0, int(std::floor(z0 / kB))); y <= std::min(by - 1, int(std::floor(z1 / kB))); ++y)
+        for (int x = std::max(0, int(std::floor(x0 / kB))); x <= std::min(bx - 1, int(std::floor(x1 / kB))); ++x) {
+            auto& b = radarBlocks_[std::size_t(y * bx + x)];
+            radarPending_ += b ? 0 : 1;
+            b = 1;
+        }
 }
 
 // The minimap has a fixed north-up sun and an orthographic eye. Never sample
 // the main camera's shadows, point lights, decals, clutter, or units. A change
 // to the actual ground (e.g. harvested spice) refreshes both stereo eyes once.
-void Renderer3D::drawRadarTerrain(SDL_GPUCommandBuffer* cmd, int cellsW, int cellsH, bool designed) {
+// The Reimagined ground: only the blocks that changed are drawn again. Its shader over the whole map takes an iPhone 16 Pro Max
+// half a second (2026-12-23: the game stood still at every new building), so with `soft` the first picture comes in parts too, and
+// the minimap shows its tiles until it is there.
+void Renderer3D::drawRadarTerrain(SDL_GPUCommandBuffer* cmd, int cellsW, int cellsH, bool designed, bool soft) {
     if (!terrainVB_ || !terrainIB_ || !terrainIndexCount_ || (!designed && (!tileArray_ || !tileMap_))) return;
     const int n = std::clamp(768 / std::max(cellsW, cellsH), 3, 10);
     const int w = cellsW * n, h = cellsH * n;
@@ -555,12 +579,24 @@ void Renderer3D::drawRadarTerrain(SDL_GPUCommandBuffer* cmd, int cellsW, int cel
             return; // the tile atlas is still available
         }
     }
+    const int bx = terrain_.blocksX(), by = terrain_.blocksY();
+    if (radarPhoto_ != photoOn_ || radarGrade_ != gradeOn_) radarFilling_ = false;  // (another look: from the start)
+    const bool blocks = designed && bx > 0, all = radarDirty_ || radarPhoto_ != photoOn_ || radarGrade_ != gradeOn_;
+    const bool whole = all && !(blocks && soft), begin = all && !radarFilling_;
+    if (begin) {
+        radarBlocks_.assign(blocks ? std::size_t(bx) * std::size_t(by) : 0, 1);
+        radarPending_ = int(radarBlocks_.size());
+        radarFilling_ = !whole;
+        radarDirty_ = true;
+        radarGrade_ = gradeOn_;
+        radarPhoto_ = photoOn_;
+    }
     SDL_GPUColorTargetInfo ct{};
     ct.texture = radarMsaa_ ? radarMsaa_ : radarTex_;
     ct.resolve_texture = radarMsaa_ ? radarTex_ : nullptr;
     ct.clear_color = {0, 0, 0, 1};
-    ct.load_op = SDL_GPU_LOADOP_CLEAR;
-    ct.store_op = radarMsaa_ ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+    ct.load_op = begin ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+    ct.store_op = !radarMsaa_ ? SDL_GPU_STOREOP_STORE : blocks ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE;
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = radarDepth_;
     dt.clear_depth = 1;
@@ -598,7 +634,23 @@ void Renderer3D::drawRadarTerrain(SDL_GPUCommandBuffer* cmd, int cellsW, int cel
         df.reimagined = terrain_.reimagined();
         df.naturalGrade = gradeOn_;
         df.photo = photoOn_;
-        drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, terrainIndexCount_, df);
+        if (whole) {
+            drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, terrainIndexCount_, df);
+        } else {
+            int left = soft ? (radarFilling_ ? 4 : 2) : radarPending_;
+            const int size = Terrain::kBlockCells * n;
+            for (std::size_t i = 0; i < radarBlocks_.size() && left > 0; ++i) {
+                if (!radarBlocks_[i]) continue;
+                radarBlocks_[i] = 0;
+                --radarPending_;
+                --left;
+                const int x = int(i) % bx, y = int(i) / bx;
+                const SDL_Rect sc{x * size, y * size, std::min(size, w - x * size), std::min(size, h - y * size)};
+                SDL_SetGPUScissor(pass, &sc);
+                for (const auto& q : {terrain_.blockRange(x, y, soft), terrain_.bridgeRange(soft)})
+                    drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, q.second, df, q.first);
+            }
+        }
     } else {
         SDL_BindGPUGraphicsPipeline(pass, terrainPipe_);
         bindLightGrid(pass, nullptr, lightFallback_, dev_);
@@ -619,9 +671,13 @@ void Renderer3D::drawRadarTerrain(SDL_GPUCommandBuffer* cmd, int cellsW, int cel
         ++drawCalls_;
     }
     SDL_EndGPURenderPass(pass);
-    radarDirty_ = false;
-    radarGrade_ = gradeOn_;
-    radarPhoto_ = photoOn_;
+    if (whole) {
+        std::fill(radarBlocks_.begin(), radarBlocks_.end(), std::uint8_t(0));
+        radarPending_ = 0;
+    } else if (radarFilling_ && radarPending_ > 0) {
+        return;  // (not all there yet)
+    }
+    radarFilling_ = radarDirty_ = false;
     ++radarRevision_;
 }
 
@@ -773,6 +829,7 @@ void Renderer3D::buildTileArray() {
         if (!gpuSubmit(cmd, "3D tile array")) break;
     }
     SDL_ReleaseGPUTexture(dev_, scratch);  // SDL frees it once the command buffers have run
+    atlas_->releaseTextures();             // (the same)
     SDL_Log("3D: %d tiles, %dx%d texels, %d mip levels", tileArrayCount_, size, size, levels);
 }
 
@@ -821,13 +878,14 @@ const render::Sprite* Renderer3D::objectSprite(int frame, int house, const char*
         SDL_Log("3D fallback: %s %d %s: no model, %s (frame %d)", kind, type, name ? name : "", redesigned
                 ? "billboard of the redesigned art-pack frame" : campaign ? "billboard of the campaign's own sprite"
                 : original ? "ORIGINAL sprite (D2K_3D_ORIGINAL_FALLBACK)" : "no redesigned frame - not drawn", frame);
-    if (!redesigned && !original && !campaign) return nullptr;
+    // (A model still being read: the original sprite for that moment rather than nothing.)
+    if (!redesigned && !original && !campaign && !(models_ && models_->modelComing(kind[0] == 'b', type))) return nullptr;
     return sprites_.get(frame, house);
 }
 
 SDL_GPUTexture* Renderer3D::tex(SDL_Texture* t) {
     if (!t) return nullptr;
-    if (seen_.insert(t).second) newTextures_ = true;
+    if (seen_.insert(t).second && !isBatchPicture(t)) newTextures_ = true;  // (those were sent already)
     return gpuTextureOf(t);
 }
 
@@ -1226,12 +1284,12 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
     } else {
         ghosts_.update(w, 0.0f, nullptr);
     }
-    flightSmoother().beginFrame(frameDt_);
-    for (const game::Unit& g : ghosts_.units()) flightSmoother().adopt(std::uint32_t(g.side) << 16 | std::uint32_t(ghosts_.origIndex(std::size_t(&g - ghosts_.units().data()))), std::uint32_t(g.side) << 16 | std::uint32_t(g.index));
+    terrain_.flight().smoother.beginFrame(frameDt_);
+    for (const game::Unit& g : ghosts_.units()) terrain_.flight().smoother.adopt(std::uint32_t(g.side) << 16 | std::uint32_t(ghosts_.origIndex(std::size_t(&g - ghosts_.units().data()))), std::uint32_t(g.side) << 16 | std::uint32_t(g.index));
     if (o.flyerFade)  // (large maps: FlyerFade's ghosts keep the smoothed flight of the craft they were)
         for (std::size_t k = 0; k < o.flyerFade->ghosts().size(); ++k) {
             const game::Unit& g = o.flyerFade->ghosts()[k];
-            flightSmoother().adopt(std::uint32_t(g.side) << 16 | std::uint32_t(o.flyerFade->origIndex(k)), std::uint32_t(g.side) << 16 | std::uint32_t(g.index));
+            terrain_.flight().smoother.adopt(std::uint32_t(g.side) << 16 | std::uint32_t(o.flyerFade->origIndex(k)), std::uint32_t(g.side) << 16 | std::uint32_t(g.index));
         }
     infScale_ = o.infantryScale;
     infSprites_ = o.infantrySprites;
@@ -1280,13 +1338,13 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
             if (models_ && models_->active() && models_->hasBuildingModel(bld.type)) continue;
             const auto& t = t_.bin.buildings[bld.type];
             if (t.buildingArt < 0 || t.buildingArt >= formats::kMaxBuildingArt || (bld.flags & 0x100000)) continue;
-            if ((bld.flags & 0x6) && bld.buildupCounter / 3 < t.buildupFramesToShow) continue;
+            if ((bld.flags & render::kRising) && !render::sitePlain(t_, bld) && render::buildupFrame(t_, bld) < t.buildupFramesToShow) continue;
             const int house = render::sideColour(w, side.id);
             const int first = buildingFirstFrame(w, bld);
             const int n = t_.bin.buildingArtDirections[t.buildingArt];
             int frame = first;
             const char* bn = t_.bin.buildingNames[bld.type];
-            if (!objectSprite(first + 1, house, "building", bld.type, bn) && bld.health * 2 < static_cast<std::int32_t>(t.hitPoints) && n > 0)
+            if (!objectSprite(first + 1, house, "building", bld.type, bn) && bld.health * 2 < game::wholeHealth(bld, std::int32_t(t.hitPoints)) && n > 0)
                 frame = first + 1 + n;
             const int fw = std::max(1, int(t.artWidth) / 32), fh = std::max(1, int(t.artHeight) / 32);
             const float top = terrain_.maxHeight(bld.tileX, bld.tileY, bld.tileX + fw - 1, bld.tileY + fh - 1) + 0.6f;
@@ -1402,7 +1460,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
                 float z = float(game::fixToPixel(e.posZ));
                 z += airLift(gx, gy, z);  // a blast at an aircraft: at its drawn height
                 // The Death Hand's trail puffs follow its drawn arc (render/death_hand_flight.hpp).
-                if (e.type == dhmTrail) render::deathHandTrailPoint(w, int(&side - w.sides().data()), gx, gy, z, gx, gy, z);
+                if (e.type == dhmTrail) render::deathHandTrailPoint(w, int(&side - w.sides().data()), gx, gy, z, gx, gy, z, this);
                 if (pointHidden(gx, gy)) continue;
                 const bool intensity = (e.flags & (0x2 | 0x4 | 0x40 | 0x80)) != 0;
                 const render::Sprite* sp = intensity ? sprites_.getIntensity(frame) : sprite(frame, house);
@@ -1459,7 +1517,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
     breachArcs_.clear();
     breachLights_.clear();
     carriedLamps_.clear();
-    if (!breaches_.active().empty()) addSandworms(w, o);
+    if (!breaches_.active().empty() || (o.epicSandworm && o.effects && o.effects->hasWormSand())) addSandworms(w, o);
     if (o.effects) addEffects(*o.effects);
     if (o.lamps) addLampFlares(*o.lamps);
     if (o.lamps && (o.lamps->softBeams() || !carriedLamps_.empty()) && o.light) {
@@ -1530,8 +1588,13 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
             const bool halo = o.infantryHalo && inf && u.alive && u.state != game::UnitState::Dead && !(u.flags & 0x1200140) &&
                               (!(u.flags & 0x4) || own);
             if (!u.alive || (!u.selected && !halo) || (u.flags & 0x200000)) continue;
-            const float gx = float(u.posX) / 65536.0f, gy = float(u.posY) / 65536.0f;
+            float gx = float(u.posX) / 65536.0f, gy = float(u.posY) / 65536.0f;
             if (pointHidden(gx, gy)) continue;
+            if (inf && u.state == game::UnitState::LeavingBuilding && models_ && models_->active() && models_->hasUnitModel(u.type)) {
+                const auto offset = models_->barracksOffset(w, u);
+                gx += offset.east;
+                gy += offset.south;
+            }
             if (halo) {  // (a little inside the selection ring; two rings: a soft band)
                 for (const float k : {7.5f, 9.0f}) {
                     const float r = k * infScale_;
@@ -2021,8 +2084,9 @@ void Renderer3D::buildPointLights(const Options& o, int viewW, int viewH, SDL_GP
                 g.color[3] = 1;
                 g.boundSpot();
             } else if (l.kind == render::Lamp::Cone) {
-                // A beam from the lamp, tilted down to reach the ground about half way along it.
-                const float ahead = l.reach * 0.5f;
+                // A beam from the lamp, tilted down to reach the ground a quarter of the way along it, so that its light
+                // begins right in front of the vehicle.
+                const float ahead = l.reach * 0.24f;
                 const Vec3 d = l.worldAim ? Vec3{l.dirX, l.dirZ, l.dirY} :
                                normalize(Vec3{l.dirX * ahead, -l.z - 2 + l.dirZ * ahead, l.dirY * ahead});
                 g.posRadius[0] = l.x;
@@ -2032,7 +2096,7 @@ void Renderer3D::buildPointLights(const Options& o, int viewW, int viewH, SDL_GP
                 g.spot[0] = d.x;
                 g.spot[1] = d.y;
                 g.spot[2] = d.z;
-                g.spot[3] = std::cos(std::min(1.3f, l.spread * 1.15f));
+                g.spot[3] = std::cos(std::min(1.3f, l.spread * (l.twin ? 1.4f : 1.15f)));
                 const float a = l.a * 1.8f * f;  // a beam is narrow: brighter than a pool
                 g.color[0] = l.r * a;
                 g.color[1] = l.g * a;
@@ -2197,7 +2261,7 @@ void Renderer3D::addWeldFlashes(const game::World& w) {
         for (int bi = side.firstBuilding; bi >= 0; bi = side.nextObject(bi)) {
             const auto& b = side.buildings[std::size_t(bi)];
             static const bool workAll = std::getenv("D2K_WORK_ALL") != nullptr;
-            if (!b.alive || (!(b.flags & 0x30) && !workAll) || (b.flags & 0x6) || buildingHidden(b)) continue;
+            if (!b.alive || (!(b.flags & 0x30) && !workAll) || (b.flags & game::building_flags::kRising) || buildingHidden(b)) continue;
             if (!models_->hasBuildingModel(b.type)) continue;
             if (!weldTex_) weldTex_ = render::makeWeldGlowTexture(r_);
             SDL_GPUTexture* wt = tex(weldTex_);
@@ -2286,7 +2350,7 @@ int Renderer3D::buildingFirstFrame(const game::World& w, const game::Building& b
     const auto* pack = sprites_.artPack();
     if (!pack || originalObjects()) return first;
     const auto& name = t_.bin.buildingNames[bld.type];
-    return first + pack->buildingVariant(first, w.sides()[bld.side].house, {name, strnlen(name, sizeof name)});
+    return first + pack->buildingVariant(first, game::looksImperial(bld, w.sides()[bld.side].house), {name, strnlen(name, sizeof name)});
 }
 
 void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
@@ -2325,7 +2389,7 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
     int mainFrame = first + 1 + f;
     const char* bn = t_.bin.buildingNames[bld.type];
     auto objSprite = [&](int frame) { return objectSprite(frame, house, "building", bld.type, bn); };
-    if (bld.health * 2 < static_cast<std::int32_t>(b.hitPoints) && objSprite(first + 1 + n + wallFrame))
+    if (bld.health * 2 < game::wholeHealth(bld, std::int32_t(b.hitPoints)) && objSprite(first + 1 + n + wallFrame))
         mainFrame = first + 1 + n + wallFrame;
     const bool hasBarrel = b.barrelArt >= 0 && b.barrelArt < formats::kMaxBuildingArt;
     const int anchorX = bld.tileX * 32, anchorY = bld.tileY * 32 + b.artHeight;
@@ -2337,8 +2401,8 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
                   : nullptr;
     const render::Sprite* animSp = nullptr;
     bool animAdditive = false;
-    if (bld.flags & 0x6) {
-        const int k = bld.buildupCounter / 3;
+    if ((bld.flags & render::kRising) && !render::sitePlain(t_, bld)) {
+        const int k = render::buildupFrame(t_, bld);
         const render::Sprite* bsp =
             b.buildupArt < formats::kMaxBuildingTypes ? objSprite(t_.buildupArtFirstFrame[b.buildupArt] + k) : nullptr;
         if (!mainSp || k < b.buildupFramesToShow) {
@@ -2431,7 +2495,7 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
     lay(barrelSp, anchorX + shiftX, anchorY + shiftY, kAlpha, flash, 0.02f);
     // A rendered pack's redesigned building with fx_weld anchors: weld flashes on its card instead
     // of the original overlay (render/weld_fx.hpp; as MapRenderer::drawBuilding).
-    if (animSp && !(bld.flags & 0x6) && !collapsing && packAnchors_ &&
+    if (animSp && !(bld.flags & game::building_flags::kRising) && !collapsing && packAnchors_ &&
         packAnchors_->buildingAnchors(w, bld.side, bld.index, "fx_weld", weldTmp_)) {
         if (!packAnchors_->buildingOverlayKeep(bld.type)) animSp = nullptr;  // models.ini overlay = keep
         render::WeldFlash fl;
@@ -2454,10 +2518,10 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
         }
     }
     // models.ini overlay = off (render::PackAnchors): no original overlay on the redesigned card.
-    if (animSp && !(bld.flags & 0x6) && packAnchors_ && packAnchors_->buildingOverlayOff(bld.type)) animSp = nullptr;
+    if (animSp && !(bld.flags & game::building_flags::kRising) && packAnchors_ && packAnchors_->buildingOverlayOff(bld.type)) animSp = nullptr;
     if (animSp) lay(animSp, anchorX, anchorY, animAdditive ? kAdd : kAlpha, animAdditive ? 0.0f : flash, 0.04f);
     // Working lamps / launch flame on the card (fx_work*, fx_launch*: render/weld_fx.hpp; as MapRenderer).
-    if (!(bld.flags & 0x6) && !collapsing && packAnchors_) {
+    if (!(bld.flags & game::building_flags::kRising) && !collapsing && packAnchors_) {
         static const float kWhiteHot[3] = {1.0f, 0.93f, 0.75f};
         auto cardGlow = [&](const render::EffectAnchor& an, float s, const float* c, float a) {
             if (!weldTex_) weldTex_ = render::makeWeldGlowTexture(r_);
@@ -2599,7 +2663,7 @@ void Renderer3D::addFlyers(const game::World& w) {
         float gx = float(game::fixToPixel(u.posX)), gy = float(game::fixToPixel(u.posY));
         // The Death Hand: on its climb / dive arc (render/death_hand_flight.hpp; a model also pitches with it).
         float dhLift = -1;
-        if (render::DeathHandLeg leg; render::deathHandLeg(w, u, leg))
+        if (render::DeathHandLeg leg; render::deathHandLeg(w, u, leg, this))
             render::deathHandPoint(leg, gx, gy, height(u.posZ), gx, gy, dhLift);
         // Beyond the map with the storm over the world there (storm-v5): drawn, faded by the storm's density at its ground
         // point (SoftShroud::flyerFadeBeyond; the model flyers: ModelRenderer::collect); the craft vanishes into it.
@@ -2676,7 +2740,7 @@ void Renderer3D::addFlyers(const game::World& w) {
 
 bool Renderer3D::ensureDesigned() {
     if (!designed_ && !designedFailed_) {
-        designed_ = DesignedTerrain::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso);
+        designed_ = DesignedTerrain::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso, quality_.androidLow);
         designedFailed_ = designed_ == nullptr;
     }
     return designed_ != nullptr;
@@ -2696,6 +2760,15 @@ const bool gClutterAB = [] {
     return e && e[0] == '1';
 }();
 int gClutterABFrame = 0;
+// D2K_GROUND_SYNC (checks of the ground cache, two runs compared): 1 = every tile in view is baked at once, 2 = and all of them
+// anew in every frame. Changes of the ground are then looked for every 12 frames, not by the clock.
+int groundSync() {
+    static const int v = [] {
+        const char* e = std::getenv("D2K_GROUND_SYNC");
+        return e ? std::atoi(e) : 0;
+    }();
+    return v;
+}
 }  // namespace
 
 void Renderer3D::render(const game::World& w, const CameraPose& want, int viewW, int viewH, float dt, const Options& o) {
@@ -2757,10 +2830,120 @@ void Renderer3D::render(const game::World& w, const CameraPose& want, int viewW,
     drawView(w, so);  // (the centre view on screen: slot 0 once more)
 }
 
+// The ground's coarse mesh, from afar. D2K_GROUND_FAR (checks) = below how many pixels per world px.
+bool Renderer3D::groundFar() const {
+    static const float env = std::getenv("D2K_GROUND_FAR") ? float(std::atof(std::getenv("D2K_GROUND_FAR"))) : 0.0f;
+    const float px = cam_.pixelsPerUnit(cam_.distance());
+    return px < (env > 0 ? env : 1.5f);
+}
+
+GroundCache::Meshes Renderer3D::groundMeshes() const {
+    GroundCache::Meshes m;
+    m.terrain = &terrain_;
+    m.vb = terrainVB_;
+    m.ib = terrainIB_;
+    if (surroundOn_ && surroundVB_ && surroundIB_ && surroundTex_) {
+        m.surround = &surround_;
+        m.surroundVb = surroundVB_;
+        m.surroundIb = surroundIB_;
+    }
+    m.far = groundFar();
+    return m;
+}
+
+// The ground cache (docs/3d-mode.md "Ground cache"), once per frame: what changed is baked again, and what the camera is
+// coming to is baked ahead.
+bool Renderer3D::updateGround(SDL_GPUCommandBuffer* cmd, const game::World& w, const Options& o, SDL_GPUTexture* shroudTex) {
+    static const char* const env = std::getenv("D2K_GROUND_CACHE");
+    const bool on = terrain_.reimagined() && terrain_.blocksX() && (env && *env ? env[0] != '0' : o.groundCache);
+    if (on && abTest("direct-ground")) return false;
+    if (!on) {
+        ground_.reset();
+        groundTried_ = false;
+    } else if (!groundTried_) {
+        groundTried_ = true;
+        ground_ = GroundCache::create(dev_, *designed_);
+    }
+    const std::vector<Terrain::Rect> moved = terrain_.takeChanges();
+    for (const Terrain::Rect& r : moved) markRadar(r.x0, r.z0, r.x1, r.z1);
+    if (!ground_) return false;
+    if (const int lookNow = (photoOn_ ? 1 : 0) | (gradeOn_ ? 2 : 0) | (surroundOn_ ? 4 : 0); lookNow != groundLook_) {
+        ground_->clear();
+        groundLook_ = lookNow;
+    }
+    for (const Terrain::Rect& r : moved) ground_->invalidate({r.x0, r.z0, r.x1, r.z1});
+    for (const int i : groundCells_) {  // (spice reaches three cells: its warp, its filter and the blur of its richness)
+        const float x = float(i % w.width()) * 32, y = float(i / w.width()) * 32;
+        ground_->invalidate({x - 96, y - 96, x + 128, y + 128});
+    }
+    groundCells_.clear();
+    GroundCache::Update u;
+    u.meshes = groundMeshes();
+    DesignedTerrain::Frame& f = u.map;
+    f.eye = cam_.eye();
+    f.sun = sun_;
+    f.mapW = float(w.width() * 32);
+    f.mapH = float(w.height() * 32);
+    f.shroud = clearMask_;
+    f.linearClamp = linearClamp_;
+    f.linearMirror = linearMirror_;
+    f.shadowMap = shadowTex_;
+    f.shadowSampler = shadowSampler_;
+    f.reimagined = true;
+    f.naturalGrade = gradeOn_;
+    f.photo = photoOn_;
+    f.surround = u.meshes.surround ? 1 : 0;
+    u.beyond = f;
+    u.beyond.surround = 2;
+    u.beyond.surroundMargin = Surround::margin();
+    u.beyond.surroundFar = surroundTex_;
+    u.camera = &cam_;
+    u.marginNdc = cullMarginNdc_;
+    u.renderW = rw_;
+    u.renderH = rh_;
+    u.maxW = tw_;
+    u.maxH = th_;
+    u.shroud = o.showShroud && shroudTex != clearMask_ ? shroud_.get() : nullptr;
+    u.beyondAll = lightsU_.edge[0] > 1.5f;
+    u.sync = groundSync() > 0;
+    static const char* const softEnv = std::getenv("D2K_GROUND_SOFT");
+    u.soft = softEnv && *softEnv ? softEnv[0] != '0' : o.groundSoft;
+    if (groundSync() > 1) ground_->clear();
+    return ground_->update(cmd, u);
+}
+
+void Renderer3D::finishUploads(bool submitted) {
+    if (designed_) designed_->finishUpload(submitted);
+    if (ground_) ground_->finish(submitted);
+    if (!submitted || !rare_.complete) {
+        if (rare_.small) smallTexturesUploaded_ = false;
+        if (rare_.terrain) {
+            terrainDirty_ = true;
+            terrainRows_ = {-1, -1};
+            terrainIndexCount_ = 0;  // (new buffers: the index list too)
+        }
+        if (rare_.surroundNew) surroundGen_ = -1;  // (its index list is freed once recorded: built again)
+        else if (rare_.surround) surroundDirty_ = true;
+        if (rare_.tileMap) tileMapDirty_ = true;
+        if (rare_.quads) quadIndexCap_ = 0;
+    }
+    rare_ = {};
+}
+
 bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int viewW, int viewH, float dt, const Options& o) {
+    groundSoft_ = o.groundSoft;
+    if (models_) models_->setLevelDetail(o.modelDetail);
+    if (o.shadowSize != shadowSize_ && shadowTex_) {  // another quality level
+        const int was = std::exchange(shadowSize_, o.shadowSize);
+        SDL_GPUTexture* const old = std::exchange(shadowTex_, nullptr);
+        if (makeShadowMap()) SDL_ReleaseGPUTexture(dev_, old);
+        else shadowTex_ = old, shadowSize_ = was;
+    }
     const Uint64 t0 = SDL_GetTicksNS();
+    abNextFrame();
     if (frame_.cmd) {  // (a prepared frame never drawn: its uploads are dropped)
         SDL_CancelGPUCommandBuffer(frame_.cmd);
+        finishUploads(false);
         frame_.cmd = nullptr;
     }
     frame_.prepared = false;
@@ -2789,9 +2972,14 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     static const bool gradeOff = std::getenv("D2K_GRADE_OFF") != nullptr;
     const bool gradeWant = designed && o.reimagined && style == TerrainStyle::Faithful && o.naturalGrade && !gradeOff;
     const bool occSwitched = designed && designed_->setGroundOcclusion(gradeWant);
-    if (world_ != &w || !terrainBuilt_ || terrain_.cellsW() != w.width() || terrain_.cellsH() != w.height() ||
-        terrain_.designed() != designed || (designed && designed_->style() != style) ||
-        terrain_.reimagined() != (designed && o.reimagined && style == TerrainStyle::Faithful)) {
+    const bool rebuild = world_ != &w || !terrainBuilt_ || terrain_.cellsW() != w.width() || terrain_.cellsH() != w.height() ||
+                         terrain_.designed() != designed || (designed && designed_->style() != style) ||
+                         terrain_.reimagined() != (designed && o.reimagined && style == TerrainStyle::Faithful);
+    static int checkFrames = 0;
+    const bool due = groundSync() ? ++checkFrames % 12 == 0 : t0 - lastSpiceCheck_ > 400000000ull;
+    // (A scripted bridge: rebuilt once, when its tiles have stopped changing.)
+    if (rebuild || (due && designed && terrain_.reimagined() &&
+                    bridges_.ready(designed_->crossingsPending(w, atlas_), double(t0) / 1e9))) {
         world_ = &w;
         const std::vector<float> rgb = DesignedTerrain::tileMeans(atlas_);
         const Uint64 tb = SDL_GetTicksNS();
@@ -2829,6 +3017,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             SDL_Log("D2K_LEAK_HIDDEN_BUMP: hidden ground raised");
         }
         if (designed) designed_->build(w, terrain_, rgb);
+        if (ground_) ground_->clear();
+        groundCells_.clear();
         terrainTop_ = 0;
         for (const TerrainVertex& tv : terrain_.vertices()) terrainTop_ = std::max(terrainTop_, tv.y);
         SDL_Log("3D: terrain (%s) %dx%d vertices, %zu triangles in %.0f ms",
@@ -2852,8 +3042,11 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         ci.layer_count_or_depth = 1;
         ci.num_levels = 1;
         tileMap_ = SDL_CreateGPUTexture(dev_, &ci);
-        snap = true;
-    } else if (t0 - lastSpiceCheck_ > 400000000ull) {  // spice mounds: re-check ~2.5 times a second
+        // A bridge collapsing under a moving camera should not snap it.
+        if (rebuild) snap = true;
+        lastSpiceCheck_ = t0;
+        dirtyRadar();
+    } else if (due) {  // spice mounds: re-check ~2.5 times a second
         lastSpiceCheck_ = t0;
         spiceCheck = true;
         const Uint64 ts = SDL_GetTicksNS();
@@ -2870,8 +3063,13 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         }
         if (designed) {
             radarChanged_.clear();
-            designed_->update(w, radarSdl_ ? &radarChanged_ : nullptr);
-            if (!radarChanged_.empty()) radarDirty_ = true;
+            designed_->update(w, radarSdl_ || ground_ ? &radarChanged_ : nullptr);
+            if (!terrain_.blocksX() && !radarChanged_.empty()) dirtyRadar();
+            for (const int i : radarChanged_) {  // (what changed reaches three cells, as in updateGround)
+                const float x = float(i % w.width()) * 32, y = float(i / w.width()) * 32;
+                markRadar(x - 96, y - 96, x + 128, y + 128);
+            }
+            if (ground_) groundCells_.insert(groundCells_.end(), radarChanged_.begin(), radarChanged_.end());
         }
     }
     gradeOn_ = gradeWant && terrain_.reimagined();
@@ -3125,7 +3323,9 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             }
         }
     }
-    if (atlasDirty_ && atlas_ && seen_.insert(atlas_->texture()).second) newTextures_ = true;
+    // The original tiles are drawn (the designed ground reads only their colours): their array is made from the sheet.
+    const bool makeTiles = atlasDirty_ && atlas_ && !designed;
+    if (makeTiles && atlas_->texture()) newTextures_ = true;
     // Textures created this frame were uploaded into the renderer's command buffer: submit it
     // first so this frame samples them (render3d/gpu.hpp).
     if (newTextures_) submitRendererWork(r_);
@@ -3177,7 +3377,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         // Quad indices, uploaded once per growth (below).
     }
 
-    if (atlasDirty_) buildTileArray();  // its own command buffers, submitted before this frame's
+    if (makeTiles) buildTileArray();  // its own command buffers, submitted before this frame's
     SDL_GPUCommandBuffer* cmd = gpuAcquire(dev_, "3D frame");
     if (!cmd) return false;
     // The sun's view (the shadow pass below) is known now: the rocks are culled to it and to the camera.
@@ -3190,7 +3390,16 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         for (int c = 0; c < 4; ++c) cullVP.at(0, c) /= 1.0f + cullMarginNdc_;
     if (designed) {
         designed_->cullRocks(cullVP, shadowPass ? &lightFit : nullptr);
-        designed_->prepare(cmd);
+        if (designed_->prepare(cmd)) {
+            designedFailures_ = 0;
+        } else if (gpuDeviceLost() || ++designedFailures_ <= 3) {
+            SDL_CancelGPUCommandBuffer(cmd);
+            return false;
+        } else if (designedFailures_ == 4) {
+            // Short of graphics memory: the units and buildings matter more than the ground (which draw() leaves
+            // out until every texture is there; prepare tries again each frame).
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "3D: the ground textures are missing - drawing without the ground for now");
+        }
     }
     // (D2K_CLUTTER_AB: see gClutterAB)
     const bool abOff = gClutterAB && ((gClutterABFrame++ / 30) & 1);
@@ -3206,8 +3415,12 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     auto upload = [&](SDL_GPUCopyPass* cp, const void* data, Uint32 size, SDL_GPUBuffer* dst) {
         SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size, 0};
         SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev_, &tbi);
-        if (!tb) return;
-        void* p = SDL_MapGPUTransferBuffer(dev_, tb, false);
+        void* p = tb ? SDL_MapGPUTransferBuffer(dev_, tb, false) : nullptr;
+        if (!p) {
+            if (tb) SDL_ReleaseGPUTransferBuffer(dev_, tb);
+            rare_.complete = false;
+            return;
+        }
         std::memcpy(p, data, size);
         SDL_UnmapGPUTransferBuffer(dev_, tb);
         SDL_GPUTransferBufferLocation src{tb, 0};
@@ -3218,8 +3431,12 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     auto uploadTex = [&](SDL_GPUCopyPass* cp, const void* data, Uint32 size, SDL_GPUTexture* dst, int w2, int h2) {
         SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size, 0};
         SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev_, &tbi);
-        if (!tb) return;
-        void* p = SDL_MapGPUTransferBuffer(dev_, tb, false);
+        void* p = tb ? SDL_MapGPUTransferBuffer(dev_, tb, false) : nullptr;
+        if (!p) {
+            if (tb) SDL_ReleaseGPUTransferBuffer(dev_, tb);
+            rare_.complete = false;
+            return;
+        }
         std::memcpy(p, data, size);
         SDL_UnmapGPUTransferBuffer(dev_, tb);
         SDL_GPUTextureTransferInfo src{tb, 0, Uint32(w2), Uint32(h2)};
@@ -3233,7 +3450,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     };
     SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
     if (!smallTexturesUploaded_) {
-        smallTexturesUploaded_ = true;
+        smallTexturesUploaded_ = rare_.small = true;
         const std::uint32_t white = 0xFFFFFFFFu, clear = 0;
         uploadTex(cp, &white, 4, white_, 1, 1);
         uploadTex(cp, &clear, 4, clearMask_, 1, 1);
@@ -3265,7 +3482,10 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
                 const Uint32 size = Uint32(tt.levels[l].size() * 4);
                 SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size, 0};
                 SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev_, &tbi);
-                if (!tb) break;
+                if (!tb) {
+                    rare_.complete = false;
+                    break;
+                }
                 std::memcpy(SDL_MapGPUTransferBuffer(dev_, tb, false), tt.levels[l].data(), size);
                 SDL_UnmapGPUTransferBuffer(dev_, tb);
                 SDL_GPUTextureTransferInfo src{tb, 0, Uint32(lw), Uint32(lh)};
@@ -3283,8 +3503,9 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     wormSand_.count = 0;
     if (o.epicSandworm && o.effects && o.effects->hasWormSand()) uploadWormSand(cp, *o.effects);
     if (terrainDirty_) {
-        radarDirty_ = true;
+        if (!terrain_.blocksX()) dirtyRadar();  // (else updateGround names the places)
         terrainDirty_ = false;
+        rare_.terrain = true;
         const auto& tv = terrain_.vertices();
         const auto& ti = terrain_.indices();
         const Uint32 vbytes = Uint32(tv.size() * sizeof(TerrainVertex)), ibytes = Uint32(ti.size() * 4);
@@ -3318,6 +3539,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
                     SDL_GPUBufferRegion reg{terrainVB_, off, size};
                     SDL_UploadToGPUBuffer(cp, &src, &reg, false);
                     temps.push_back(tb);
+                } else {
+                    rare_.complete = false;
                 }
             } else {
                 upload(cp, tv.data(), vbytes, terrainVB_);
@@ -3354,11 +3577,14 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
                           surround_.texH());
         }
         if (surroundVB_) upload(cp, sv.data(), Uint32(sv.size() * sizeof(TerrainVertex)), surroundVB_);
+        rare_.surround = true;
+        rare_.surroundNew = surroundNew_;
         surroundNew_ = surroundDirty_ = false;
     }
     if (!designed && tileMapDirty_ && tileMap_) {
-        radarDirty_ = true;
+        dirtyRadar();
         tileMapDirty_ = false;
+        rare_.tileMap = true;
         const std::vector<float> idx(tileMapCpu_.begin(), tileMapCpu_.end());
         uploadTex(cp, idx.data(), Uint32(idx.size() * 4), tileMap_, w.width(), w.height());
     }
@@ -3373,6 +3599,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             }
             upload(cp, idx.data(), Uint32(idx.size() * 4), quadIB_);
             quadIndexCap_ = spriteCapacity_;
+            rare_.quads = true;
         }
         const Uint32 bytes = quads * 4 * kSpriteFloats * 4;
         void* p = SDL_MapGPUTransferBuffer(dev_, spriteTB_, true);
@@ -3434,11 +3661,14 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         mf.terrain = &terrain_;
         mf.camera = &cam_;
         mf.cullMarginX = cullMarginPx_;  // (stereo: both eyes' parallax; 0 mono)
+        mf.pixelScale = viewW > 0 ? float(rw_) / float(viewW) : 1.0f;
         mf.viewProj = vp;
         // Collection needs the light's view even when a caster misses the camera.
         if (shadowPass) {
             mf.lightViewProj = lightFit;
             mf.shadowFormat = shadowFmt_;
+            const float* m = lightFit.m;  // (an orthographic view: how far a world pixel goes on the map, the finer axis)
+            mf.shadowScale = 0.5f * float(shadowSize_) * std::sqrt(std::max(m[0] * m[0] + m[4] * m[4] + m[8] * m[8], m[1] * m[1] + m[5] * m[5] + m[9] * m[9]));
         }
         mf.eye = E;
         mf.sun = sun_;
@@ -3481,17 +3711,24 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     }
     // Wildlife (render3d/wildlife3d.hpp): this frame's animals (posed in collect: addWildlife) uploaded.
     const bool drawWild = (o.wildlife || !wormMesh_.idx.empty()) && wild3d_ != nullptr;
-    if (drawWild) wild3d_->prepare(cmd);
+    if (drawWild) {
+        // Compiling on first sight stopped a moving camera twice on the Galaxy A16 (colour, then shadow).
+        if (gpuAndroidLimits()) wild3d_->warmPipelines(mf, shadowFmt_);
+        wild3d_->prepare(cmd);
+    }
     // Sun shadow map (docs/3d-mode.md "Sun shadows"): a depth pass from the sun over the terrain,
     // the rocks and the models; everything drawn afterwards samples it.
     // The terrain's index range (Terrain::drawRange): Reimagined draws its fine cliff faces only while a
     // 4 px quad is more than ~6 screen px at the look-at point.
     const std::pair<std::uint32_t, std::uint32_t> terrainRange =
-        terrain_.drawRange(cam_.pixelsPerUnit(cam_.distance()) < 1.5f);
+        terrain_.drawRange(groundFar());
     const bool surroundDraw = surroundOn_ && surroundVB_ && surroundIB_ && surroundTex_;
     const std::pair<std::uint32_t, std::uint32_t> surroundRange =
-        surround_.drawRange(cam_.pixelsPerUnit(cam_.distance()) < 1.5f);
-    float shadowU[4] = {0, 1.0f / float(kShadowSize), kShadowKeep, 0};
+        surround_.drawRange(groundFar());
+    if (!gpuTimingMark(dev_, cmd, "gpu:upload")) return false;
+    frame_.ground = designed && updateGround(cmd, w, o, shroudTex);
+    if (!gpuTimingMark(dev_, cmd, "gpu:ground")) return false;
+    float shadowU[4] = {0, 1.0f / float(shadowSize_), kShadowKeep, 0};
     Mat4 lightVP;
     shadowMs_ = 0;
     if (shadowPass) {
@@ -3516,7 +3753,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             SDL_BindGPUVertexBuffers(sp, 0, &vb, 1);
             SDL_GPUBufferBinding ib{terrainIB_, 0};
             SDL_BindGPUIndexBuffer(sp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-            SDL_DrawGPUIndexedPrimitives(sp, terrainRange.second, 1, terrainRange.first, 0, 0);
+            const auto cast = groundSoft_ ? terrain_.drawRange(true) : terrainRange;  // (small chips: the coarse mesh is enough for a shadow)
+            SDL_DrawGPUIndexedPrimitives(sp, cast.second, 1, cast.first, 0, 0);
             drawCalls_ += wormSand_.draw(sp);
             ++drawCalls_;
             if (surroundDraw) {  // the land beyond the map casts shadows too (same pipeline, same vertex layout)
@@ -3535,6 +3773,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         }
         shadowMs_ = double(SDL_GetTicksNS() - ts) / 1e6;
         if (render::FrameProbe::get().on) render::FrameProbe::get().add("3dShadowRec", SDL_GetTicksNS() - ts);
+        if (!gpuTimingMark(dev_, cmd, "gpu:shadow")) return false;
     }
     mf.shadowMap = shadowTex_;
     mf.shadowSampler = shadowSampler_;
@@ -3558,6 +3797,15 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         cf.fogEnd = fogEnd;
         cf.hazeCut = hazeCut;
         cf.projScale = cam_.pixelsPerUnit(1.0f);
+        // D2K_FX_HALF=0 forces the scene pass, 1 forces the separate pass when available.
+        static const int halfMode = [] {
+            const char* e = std::getenv("D2K_FX_HALF");
+            return e && e[0] == '0' ? 0 : e && e[0] == '1' ? 1 : -1;
+        }();
+        if (quality_.androidLow && halfMode < 0) {
+            cf.viewW = float(viewW);
+            cf.viewH = float(viewH);
+        }
         // Effects intensity: the units (and the player's selected buildings) smoke turns see-through over.
         auto& pins = cine_->unitPins();
         pins.clear();
@@ -3583,13 +3831,11 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
                 }
         }
         cine_->prepare(cmd, cf, o.effects, terrain_, cineHidden);
-        // D2K_FX_HALF=0: every particle at full resolution in the scene pass (comparison / measurement).
-        static const bool halfOff = [] {
-            const char* e = std::getenv("D2K_FX_HALF");
-            return e && e[0] == '0';
-        }();
-        cine_->setHalfActive(!halfOff && cine_->wantsHalf() && terrainDepthPipe_ && terrainVB_ && terrainIB_ &&
-                             cine_->ensureHalf(tw_, th_, shadowFmt_));
+        // Still prepare the pipelines with the first puffs so a later explosion doesn't have to compile them.
+        cine_->setHalfActive(halfMode != 0 && cine_->wantsHalf() && terrainDepthPipe_ && terrainVB_ && terrainIB_ &&
+                             cine_->ensureHalf(tw_, th_, shadowFmt_) && cine_->preferHalf());
+        if (render::FrameProbe::get().on && cine_->wantsHalf())
+            render::FrameProbe::get().add(cine_->halfActiveThisFrame() ? "fxHalf" : "fxDirect", 1000000);
     }
     buildPointLights(o, viewW, viewH, cmd, dt, snap);
     mf.lights = &lightsU_;
@@ -3766,8 +4012,8 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
     const std::uint32_t quads = frame_.quads;
     const float fogStart = frame_.fogStart, fogEnd = frame_.fogEnd;
     const float mapW = float(w.width() * 32), mapH = float(w.height() * 32);
-    if (o.detailedRadar && (radarDirty_ || radarPhoto_ != photoOn_ || radarGrade_ != gradeOn_))
-        drawRadarTerrain(cmd, w.width(), w.height(), designed);
+    if (o.detailedRadar && (radarDirty_ || radarPending_ > 0 || radarPhoto_ != photoOn_ || radarGrade_ != gradeOn_))
+        drawRadarTerrain(cmd, w.width(), w.height(), designed, o.groundSoft);
     ModelFrame mf = frame_.mf;
     mf.camera = &rc;
     mf.viewCull = rc.eyeOffset() != 0.0f;  // a stereo eye: skip the shared list's models outside its own view
@@ -3805,6 +4051,13 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
     dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     // A half-size depth of the scene from the camera (terrain, rocks, models, animals through their depth-only
     // pipelines) into `target`: the ambient occlusion's pre-pass, also the Sandstorm shroud's (render3d/shroud_haze3d.*).
+    // Only the ground in view: the whole map is a million triangles, twice per frame (iPhone, 2026-12-23).
+    // D2K_DEPTH_SKIP (checks): 1 ground, 2 beyond the map, 4 models, 8 rocks and animals, 16 the full-size pass, 32 all blocks.
+    static const int depthSkip = std::getenv("D2K_DEPTH_SKIP") ? std::atoi(std::getenv("D2K_DEPTH_SKIP")) : 0;
+    GroundCache::Ranges depthMap, depthBeyond;
+    if ((depthSkip & 32) || !ground_ || !ground_->inView(groundMeshes(), depthMap, depthBeyond)) depthMap = {terrainRange}, depthBeyond = {surroundRange};
+    if (depthSkip & 1) depthMap.clear();
+    if (depthSkip & 2) depthBeyond.clear();
     auto viewDepthPass = [&](SDL_GPUTexture* target, float scale = 0.5f) {
         SDL_GPUDepthStencilTargetInfo ad{};
         ad.texture = target;
@@ -3825,9 +4078,8 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         SDL_BindGPUVertexBuffers(ap, 0, &avb, 1);
         SDL_GPUBufferBinding aib{terrainIB_, 0};
         SDL_BindGPUIndexBuffer(ap, &aib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        SDL_DrawGPUIndexedPrimitives(ap, terrainRange.second, 1, terrainRange.first, 0, 0);
-        drawCalls_ += wormSand_.draw(ap);
-        ++drawCalls_;
+        for (const auto& q : depthMap) SDL_DrawGPUIndexedPrimitives(ap, q.second, 1, q.first, 0, 0);
+        drawCalls_ += wormSand_.draw(ap) + int(depthMap.size());
         // The world beyond the map (same vertex layout), with the Sandstorm look: the storm's pass sees it as land, not
         // the void (the ambient occlusion then has it too; with the black shroud the depth stays as it was).
         if (surroundDraw && o.sandstormShroud && o.showShroud) {
@@ -3835,18 +4087,18 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
             SDL_BindGPUVertexBuffers(ap, 0, &svb, 1);
             SDL_GPUBufferBinding sib{surroundIB_, 0};
             SDL_BindGPUIndexBuffer(ap, &sib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-            SDL_DrawGPUIndexedPrimitives(ap, surroundRange.second, 1, surroundRange.first, 0, 0);
-            ++drawCalls_;
+            for (const auto& q : depthBeyond) SDL_DrawGPUIndexedPrimitives(ap, q.second, 1, q.first, 0, 0);
+            drawCalls_ += int(depthBeyond.size());
         }
-        if (designed) drawCalls_ += designed_->drawShadow(ap, cmd, vp, shadowFmt_, designed_->viewRocks(), false);
-        if (drawModels) {
+        if (designed && !(depthSkip & 8)) drawCalls_ += designed_->drawShadow(ap, cmd, vp, shadowFmt_, designed_->viewRocks(), false);
+        if (drawModels && !(depthSkip & 4)) {
             ModelFrame amf = mf;
             amf.lightViewProj = vp;
             amf.shadowFormat = shadowFmt_;
             amf.depthBias = false;  // seen from the camera: exact
             drawCalls_ += models_->drawShadowDepth(ap, cmd, amf);
         }
-        if (drawWild) drawCalls_ += wild3d_->drawDepth(ap, cmd, vp, shadowFmt_, false);
+        if (drawWild && !(depthSkip & 8)) drawCalls_ += wild3d_->drawDepth(ap, cmd, vp, shadowFmt_, false);
         SDL_EndGPURenderPass(ap);
         return true;
     };
@@ -3912,12 +4164,13 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         // occluded by and upsampled against it, and the base finds each pixel's surface in it (no half-res stairs, no
         // smoke bleeding over a nearer hill's silhouette; smoke2).
         if (hazeDepth && terrain_.reimagined() && !stormFlatEnv() && !stormRaymarchEnv()) {
-            if (SDL_GPUTexture* fd = haze_->ensureDepthFull(tw_, th_, shadowFmt_); fd && viewDepthPass(fd, 1.0f)) hazeDepthFull = fd;
+            if (SDL_GPUTexture* fd = haze_->ensureDepthFull(tw_, th_, shadowFmt_); fd && !(depthSkip & 16) && viewDepthPass(fd, 1.0f)) hazeDepthFull = fd;
         }
     }
     // With the pass on, the lit shaders darken only the innermost part of the shroud's soft band (shroudLit) and the
     // storm's edge covers the rest: lit ground between its dust. (Set before anything lit is drawn this frame.)
     lightsU_.storm[0] = hazeDepth ? 1.0f : 0.0f;
+    if (!gpuTimingMark(dev_, cmd, "gpu:depth+ao")) return;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
     if (pass && (rw != tw_ || rh != th_)) {
         const SDL_GPUViewport vpt{0, 0, float(rw), float(rh), 0, 1};
@@ -3958,14 +4211,19 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
             df.time = float(double(w.gameTicks()) / 20.0);
             df.surround = surroundDraw ? 1 : 0;
             df.linearMirror = linearMirror_;
-            drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, terrainRange.second, df, terrainRange.first,
-                                          designed_->viewRocks());
-            if (surroundDraw) {  // the world beyond the map: the ring's mesh through the same shader
-                DesignedTerrain::Frame rf = df;
-                rf.surround = 2;
-                rf.surroundMargin = Surround::margin();
-                rf.surroundFar = surroundTex_;
-                drawCalls_ += designed_->draw(pass, cmd, surroundVB_, surroundIB_, surroundRange.second, rf, surroundRange.first);
+            DesignedTerrain::Frame rf = df;  // the world beyond the map: the ring's mesh through the same shader
+            rf.surround = 2;
+            rf.surroundMargin = Surround::margin();
+            rf.surroundFar = surroundTex_;
+            if (abTest("skip-ground")) {
+            } else if (frame_.ground) {
+                drawCalls_ += ground_->draw(pass, cmd, groundMeshes(), df, rf);
+                drawCalls_ += designed_->drawRocks(pass, cmd, df, designed_->viewRocks());
+            } else {
+                drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, terrainRange.second, df, terrainRange.first,
+                                              designed_->viewRocks());
+                if (surroundDraw)
+                    drawCalls_ += designed_->draw(pass, cmd, surroundVB_, surroundIB_, surroundRange.second, rf, surroundRange.first);
             }
             if (clutterOn_) drawCalls_ += clutter_->draw(pass, cmd, df);
         } else if (terrainVB_ && terrainIB_ && tileArray_ && tileMap_) {
@@ -4040,6 +4298,7 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         if (cine_ && cinematic) drawCalls_ += cine_->draw(pass, cmd, cf);
         SDL_EndGPURenderPass(pass);
     }
+    if (!gpuTimingMark(dev_, cmd, "gpu:scene")) return;
     // The cinematic particles' half-resolution pass (smoke, dust, fire: most of their pixels): a half-size depth
     // of the scene (terrain, rocks, models through their depth-only pipelines from the camera), the puffs on a
     // half-size colour target, then blended over the resolved scene (CinematicFx::composite).
@@ -4074,9 +4333,16 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
                 SDL_BindGPUVertexBuffers(hp, 0, &hvb, 1);
                 SDL_GPUBufferBinding hib{terrainIB_, 0};
                 SDL_BindGPUIndexBuffer(hp, &hib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-                SDL_DrawGPUIndexedPrimitives(hp, terrainIndexCount_, 1, 0, 0, 0);
+                // On Android Low, reuse the camera depth ranges, including bridges. The entire index
+                // buffer on Reimagined contains both the near mesh and its distant replacement.
+                if (quality_.androidLow) {
+                    for (const auto& q : depthMap) SDL_DrawGPUIndexedPrimitives(hp, q.second, 1, q.first, 0, 0);
+                    drawCalls_ += int(depthMap.size());
+                } else {
+                    SDL_DrawGPUIndexedPrimitives(hp, terrainIndexCount_, 1, 0, 0, 0);
+                    ++drawCalls_;
+                }
                 drawCalls_ += wormSand_.draw(hp);
-                ++drawCalls_;
                 if (designed) drawCalls_ += designed_->drawShadow(hp, cmd, vp, shadowFmt_, designed_->viewRocks(), false);
                 if (drawModels) {
                     // Only the models round the smoke (a margin for their size and for tall ones in front of it).
@@ -4094,6 +4360,7 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
             SDL_EndGPURenderPass(hp);
             cine_->composite(cmd, sceneTex_, rw, rh);
         }
+        if (!gpuTimingMark(dev_, cmd, "gpu:particles")) return;
     }
     // Sandstorm shroud: the haze over everything the shroud darkens (render3d/shroud_haze3d.hpp), before the tone map,
     // bloom and grade, so it is lit and graded like the rest of the picture.
@@ -4218,19 +4485,19 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
     }
     // D2K_GPU_TIMING=1 (measurement only: stalls the CPU every frame): the 3D pass's GPU time,
     // submit -> fence (SDL_gpu has no timestamp queries), averaged and logged every 120 frames.
-    static const bool gpuTiming = [] {
-        const char* e = std::getenv("D2K_GPU_TIMING");
-        return e && e[0] == '1';
-    }();
+    const bool gpuTiming = gpuTimingLevel() > 0;
+    bool submitted = false;
     if (gpuTiming) {
         const Uint64 s0 = SDL_GetTicksNS();
         if (SDL_GPUFence* fence = gpuSubmitWithFence(cmd, "3D frame")) {
-            SDL_WaitForGPUFences(dev_, true, &fence, 1);
+            submitted = SDL_WaitForGPUFences(dev_, true, &fence, 1);
             SDL_ReleaseGPUFence(dev_, fence);
         }
         static double sum = 0, worst = 0;
         static int n = 0;
         const double ms = double(SDL_GetTicksNS() - s0) / 1e6;
+        if (render::FrameProbe::get().on)  // (level 2: what is left after the last mark, the sandstorm)
+            render::FrameProbe::get().add(gpuTimingLevel() > 1 ? "gpu:sandstorm" : "gpu:3D", SDL_GetTicksNS() - s0);
         if (gClutterAB) {  // (see D2K_CLUTTER_AB above; the first 120 frames are warm-up)
             static double abSum[2] = {}, abN[2] = {};
             if (gClutterABFrame > 120) {
@@ -4270,13 +4537,14 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         if (gpuSync3dFence()) {  // (gpuSync3d=fence: the composite below reads the 3D image only after the GPU finished it)
             if (SDL_GPUFence* fence = gpuSubmitWithFence(cmd, "3D frame (fenced)")) {
                 gpuBreadcrumb("SDL_WaitForGPUFences (3D frame)");
-                SDL_WaitForGPUFences(dev_, true, &fence, 1);
+                submitted = SDL_WaitForGPUFences(dev_, true, &fence, 1);
                 SDL_ReleaseGPUFence(dev_, fence);
             }
         } else {
-            gpuSubmit(cmd, "3D frame");
+            submitted = gpuSubmit(cmd, "3D frame");
         }
     }
+    finishUploads(submitted);
 
     render::FrameProbe::Scope postScope("3dPost");
     const SDL_FRect dst{0, 0, float(viewW), float(viewH)};
@@ -4694,7 +4962,7 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
             const auto& t = t_.bin.buildings[b.type];
             if (t.specialBehavior == game::building_behaviour::kConcrete || t.hitPoints == 0) continue;
             if (buildingHidden(b)) continue;
-            const float frac = std::clamp(float(b.health) / float(t.hitPoints), 0.f, 1.f);
+            const float frac = std::clamp(float(b.health) / float(game::wholeHealth(b, std::int32_t(t.hitPoints))), 0.f, 1.f);
             if (!render::healthBarShown(o.healthBars, false, b.selected, frac < 1.0f,
                                         o.hoverBuildingSide == b.side && o.hoverBuilding == i))
                 continue;  // 1/2 damaged, 3 always, 4 the hovered one
@@ -4755,7 +5023,12 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
             if (pointHidden(float(game::fixToPixel(u.posX)), float(game::fixToPixel(u.posY)))) continue;
             const auto& t = t_.bin.units[u.type];
             if (t.hitPoints == 0) continue;
-            const float gx = float(u.posX) / 65536.0f, gy = float(u.posY) / 65536.0f;
+            float gx = float(u.posX) / 65536.0f, gy = float(u.posY) / 65536.0f;
+            if (t.isInfantry && u.state == game::UnitState::LeavingBuilding && models_ && models_->active() && models_->hasUnitModel(u.type)) {
+                const auto offset = models_->barracksOffset(w, u);
+                gx += offset.east;
+                gy += offset.south;
+            }
             const float h = t.isInfantry ? 9.0f * infScale_ : 14.0f;  // (infantry size: the bar grows with the figure)
             const Vec3 base{gx, terrain_.height(gx, gy) + float(game::fixToPixel(u.posZ) & 0xff) + flyerLift(terrain_, u), gy};
             float sx = 0, sy = 0;

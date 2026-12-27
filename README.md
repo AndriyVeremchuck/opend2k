@@ -13,48 +13,56 @@ quality-of-life features, each behind a setting.
 > rules. OpenD2K is a faithful rebuild of the original game itself.
 
 > **You need your own copy of Dune 2000.** OpenD2K contains no game data. It reads the original CD, an installed
-> game or the *Gruntmods Edition* installer directly, on every platform — no Windows or Wine needed to unpack it.
+> game or an installer (.exe) of the game directly, on every platform. No Windows or Wine is needed to unpack it.
 
-Current release: **0.0.7**: [download the latest release](https://github.com/OpenD2K/opend2k/releases/latest) · what changed: [CHANGELOG.md](CHANGELOG.md).
+**OpenD2K 0.0.8** · [Download the latest release](https://github.com/OpenD2K/opend2k/releases/latest) · [Full change log](CHANGELOG.md)
 Downloads: [Releases](https://github.com/OpenD2K/opend2k/releases) · Bugs: [Issues](https://github.com/OpenD2K/opend2k/issues) ·
 Ideas and questions: [Discussions](https://github.com/OpenD2K/opend2k/discussions) · Chat: [Discord](https://discord.opend2k.com)
 
 OpenD2K is free and stays free. If you want to help with servers, test devices and time, you can
 [support its maintainer on GitHub Sponsors](https://github.com/sponsors/Alexpop2). It is voluntary, and nobody gets extra features for it.
 
-## What's new in 0.0.7
+## What's new in 0.0.8
 
-- **Map editor**: open any map (originals open as your own copy), paint terrain with automatic borders, spice, starts
-  and worm spots, symmetric painting for fair maps, copy and paste, decorations, **mission events** as readable rules,
-  Check map, Test and Share.
-- **AI assistant support**: any AI app that speaks MCP (Claude, ChatGPT and others) can build a map and a mission in
-  the open editor while you watch; every step can be undone. Off by default ([docs/editor-mcp.md](docs/editor-mcp.md)).
-- **Map generator** with shareable map codes and start kits, and **huge maps**: up to 255 x 255 with the original
-  game logic, up to 1024 x 1024 as Experimental.
-- **Fog of war** (optional), **new Atreides, Ordos and Harkonnen barracks**, decoration props, **Field orders** as the
-  new default sidebar for new players, independent factory queues, group repairs, new optional rules and a smarter
-  Modern AI.
-- **OpenD2K Launcher**: installs the game and updates it and your art packs, downloading only what changed. macOS
-  builds are now signed and notarised by Apple. Full list with every credit: [CHANGELOG.md](CHANGELOG.md).
+- **Play together on one screen.** Share a base, team up or face each other in a skirmish. Try a co-op
+  campaign mission with two gamepads or one gamepad and a mouse and keyboard.
+- **Make your own campaign.** Link missions, add briefings in multiple languages and share a single file
+  through the [local Library](docs/workshop.md). Turn mods on and off in Options.
+- **Defend a base.** Walls now join the new gun and rocket towers. Soldiers run across uneven ground,
+  and a ridge of sand warns you where a worm is heading. Try the optional three-jawed worm.
+- **More ways to play.** Give [orders to a computer ally](docs/ally-orders.md), try on-site construction,
+  play in Polish or Korean, or use models from your own PlayStation disc on 3D terrain.
+- **Faster 3D.** Large battles use less memory. Graphics, controls and rules still have separate settings.
+  See the [change log](CHANGELOG.md) for all changes, credits and defaults.
 
-## Trailer
+## Video
 
-[![OpenD2K 0.0.1 trailer: Original, Enhanced 2D and 3D (YouTube)](docs/media/trailer-thumbnail.jpg)](https://www.youtube.com/watch?v=pWEZdnSceE8)
+[![OpenD2K 0.0.8: split screen for two players (YouTube)](docs/media/video-0.0.8.jpg)](https://www.youtube.com/watch?v=qL3eqk8IpuI)
 
-**[Watch the trailer on YouTube](https://www.youtube.com/watch?v=pWEZdnSceE8)** (1 min: Original, Enhanced 2D, day / night and 3D).
-Original game art © Westwood Studios / Electronic Arts; the music is our own.
+**[Watch what's new in 0.0.8 on YouTube](https://www.youtube.com/watch?v=qL3eqk8IpuI)** (14 min, with chapters), or the
+[one-minute trailer](https://www.youtube.com/watch?v=pWEZdnSceE8) of the first release: Original, Enhanced 2D, day / night and 3D.
+The music is our own album, [Sands of War](https://youtu.be/l3YO86zAEp0).
 
 ## Screenshots
 
+![Two players on one screen, each with their own base](docs/media/split-screen.jpg)
+*Split screen: two players, two cameras, side by side or stacked.*
+
+![The new Atreides Palace in 3D](docs/media/atreides-palace-3d.jpg)
+*The new Atreides Palace in 3D. All four palaces are new in 0.0.8.*
+
+![A gun tower joined to walls in 3D](docs/media/walls-towers-3d.jpg)
+*Walls now join the new gun and rocket towers on every side.*
+
+![A wind trap being built under a crane](docs/media/construction-3d.jpg)
+*Construction on site, an optional rule: place the building first and watch it go up.*
+
 ![The original 1998 graphics next to OpenD2K's Enhanced 2D mode](docs/media/original-vs-enhanced.jpg)
 *Left: the original 1998 graphics (Graphics: Original; Dune 2000 art © Westwood Studios / Electronic Arts, shown
-for comparison). Right: the same battle in OpenD2K's Enhanced 2D mode with the redesign art pack.*
+for comparison). Right: the same battle in OpenD2K's Enhanced 2D mode with the redesign art pack (an earlier version).*
 
 ![Enhanced 2D at night](docs/media/enhanced-night.jpg)
-*Enhanced 2D at night: Modern lighting, lamps and building lights, redesigned art pack.*
-
-![The 3D mode at dusk](docs/media/3d-dusk.jpg)
-*Graphics: 3D at dusk: terrain relief, sun shadows, the redesigned 3D models.*
+*Enhanced 2D at night: Modern lighting, lamps and building lights.*
 
 ## Features
 
@@ -66,7 +74,7 @@ for comparison). Right: the same battle in OpenD2K's Enhanced 2D mode with the r
   sprite scaling or replacement art packs, soft shroud, health bars and a "classic view" key (Tab) that
   shows the 1998 graphics while held.
 - **3D mode** (*Graphics: 3D*): a 2.5D battlefield with terrain relief, sun light and shadows, a rotating and
-  tilting camera, animated 3D models for units and buildings — Metal, Direct3D 12 or Vulkan.
+  tilting camera, animated 3D models for units and buildings: Metal, Direct3D 12 or Vulkan.
 - **Modern effects** (optional): new weapon effects, building destruction, refinery processing, harvest dust,
   spice blooms, damage smoke.
 - **Faithful terrain** (optional): designed terrain with modelled cliffs and CC0 materials that follows each
@@ -74,17 +82,17 @@ for comparison). Right: the same battle in OpenD2K's Enhanced 2D mode with the r
 - **Redesigned models** (separate download, see below): new 3D models for the units and buildings and the
   2D sprites rendered from them. The first versions are simple; high-detail redesigns are ongoing.
 - **Original or modern controls**, extended production queues, factory rally points, game speed and other
-  quality-of-life options — every non-original feature can be switched off. An optional cheat menu.
+  quality-of-life options. Every non-original feature can be switched off. An optional cheat menu.
 - **Save anywhere**: complete save games (battles and the campaign map) that continue bit-identically.
 - **Multiplayer and co-op**: internet, LAN and direct IP; versus, co-op skirmish and the campaigns in co-op;
   replays of every network game.
 - **The Emperor campaign** "The Hidden Hand" (OpenD2K's own, nine missions), next to the three original campaigns.
 - **Community content**: Gruntmods community campaigns and custom missions, including the community
   patch's extended mission events. Play any mission as any side.
-- **Time of day and lighting** (optional, Enhanced and 3D): dawn, dusk, night or a day–night cycle, modern
+- **Time of day and lighting** (optional, Enhanced and 3D): dawn, dusk, night or a day and night cycle, modern
   lighting with lamps and headlights at night, HDR rendering and HDR displays, quality settings.
-- **Languages**: English, French, German and Spanish (from the game data), Russian (including PC and
-  PlayStation voice options), and Simplified Chinese text (简体中文). [Language settings](docs/languages.md).
+- **Languages** include English, French, German, Spanish, Russian, Ukrainian, Simplified Chinese (简体中文),
+  Dutch, Korean (한국어) and Polish (Polski). [Choose text, voices and movies separately](docs/languages.md).
 - **Android, iPad and iPhone**: touch controls and a phone layout. Android: a sideloaded APK. iPad / iPhone / Apple TV:
   the TestFlight public beta, an unsigned IPA to sideload, or built from source ([docs/ios.md](docs/ios.md)).
 
@@ -218,8 +226,9 @@ asks only when it finds nothing. The art pack is downloaded again only when a ne
 
 ### The redesigned art pack
 
-`OpenD2K-redesign-pack-<version>.zip` holds the redesigned 3D models and the sprites rendered from them (~580 MB).
-The 0.0.7 pack brings the new Atreides, Ordos and Harkonnen barracks and the decoration props.
+`OpenD2K-redesign-pack-<version>.zip` holds the redesigned 3D models and the sprites rendered from them (739 MiB in 0.0.8).
+The 0.0.8 packs bring new palaces and connected gun towers, rocket towers and walls. Update both the
+redesigned and Reimagined packs if you use the Reimagined view.
 Optional extras for the 3D (Reimagined) look: `OpenD2K-reimagined-models-pack-<version>.zip`,
 `OpenD2K-photo-terrain-pack-<version>.zip` and `OpenD2K-ground-clutter-pack-<version>.zip`; the lighter
 *Previous models* `OpenD2K-previous-models-pack-<version>.zip`; and the Russian AI
@@ -237,7 +246,8 @@ desktops); without it the page links to the release. Then:
 - 2D: Options → Graphics → *Custom* → **Art: opend2k-redesign** (the Enhanced and 3D presets keep it);
 - 3D: **3D models: New (art pack)** uses the installed pack.
 
-Without the pack, Enhanced uses the original sprites and 3D shows the built-in models and sprites.
+Without the pack, Enhanced uses the original sprites. Install the main pack to select either 3D preset.
+For [PlayStation models](docs/3d-mode.md#using-a-playstation-disc) in 3D Classic you also need a compatible image of your own disc.
 
 ## Multiplayer and co-op
 
@@ -312,11 +322,7 @@ Tests: `ctest --test-dir build` (the tests that need the original data are skipp
 The original single-player game is complete and playable: campaigns, skirmish, AI, saves, all original
 screens. What works, every option and the controls: [docs/STATUS.md](docs/STATUS.md).
 
-Next:
-- **0.0.8**: a community workshop for maps and missions, a campaign editor, a minigun for the light infantry, more
-  Emperor details, checks against the PlayStation version, and fixes from your reports.
-- **Later**: high-detail redesigned models for every unit and building, weathered units, ranked play, incremental
-  art pack updates.
+Future work includes more detailed models, online sharing for maps and campaigns, and ranked play.
 
 Ideas are welcome in [Discussions](https://github.com/OpenD2K/opend2k/discussions); bugs go to
 [Issues](https://github.com/OpenD2K/opend2k/issues) (see [CONTRIBUTING.md](CONTRIBUTING.md)).

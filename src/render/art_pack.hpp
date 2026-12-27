@@ -1,4 +1,6 @@
 #pragma once
+
+#include "render/guard_sprites.hpp"
 // Art packs (Enhanced graphics only): replacement images at any resolution for DATA.R16 frames
 // and terrain tiles, loaded lazily from a folder; anything the pack lacks falls back to the
 // original frame. Layout (docs/enhanced-graphics.md):
@@ -67,7 +69,7 @@ public:
     // Only this folder is searched (no pref / exe / cwd folders): --render-previews renders with
     // exactly the pack it was given ("" = the normal search).
     static void setExclusiveDir(const std::string& dir);
-    // Packs installed / removed while running: forget the cached pack lists (isRedesign) and bump
+    // Packs installed / removed while running: forget the cached pack lists (isRedesign and threeDPack) and bump
     // generation() so cached UI lists refresh.
     static void invalidate();
     static int generation();
@@ -84,7 +86,7 @@ public:
     // with both models/ (the glTF models every object is drawn with) and DATA/ (the redesigned frames a
     // type without a model falls back to as a billboard; never the original sprites). `preferred`
     // (Settings::modelPack) wins when it is such a pack, else the first by name; "" = none installed,
-    // and Graphics: 3D is not offered. Rescans the folders at most every 2 s.
+    // and Graphics: 3D is not offered. Rescans on invalidation or after 2 seconds.
     static std::string threeDPack(const std::string& preferred = {});
 
     const std::string& folder() const { return folder_; }
@@ -102,7 +104,7 @@ public:
     const ModArt* modArt() const { return mod_; }
     // The install's DATA.R16 numbering (its Templates.bin): older data (the 1998 CD's 1.00) is mapped onto the 1.06
     // numbering the packs use (render/data_frame_layout.hpp, GitHub #69). Set right after open().
-    void setDataLayout(const formats::Templates& t);
+    void setDataLayout(const formats::Templates& t, GuardFrames guard = {});
 
     bool hasFrame(int frame) const;
     // Building life (docs/enhanced-graphics.md "Building life"): a redesign pack may hold a loop of overlay
@@ -120,20 +122,21 @@ public:
     // house - the Emperor's barracks (house kEmperorHouse; Templates.bin has no barracks of its own, the Emperor builds
     // the Harkonnen one). Each of its frames is stored as the template's frame number (main, damaged, base, the life
     // overlays, the damaged base) + kHouseVariantBase (tools/render_sprites/redesign_v2.py HOUSE_VARIANTS);
+    // `imperial` = game::looksImperial (a captured barracks keeps its design).
     // The Imperial heavy factory has its own template but shares Harkonnen art.
     // The alternate bank starts above every life frame.
     static constexpr int kHouseVariantBase = 1000000, kEmperorHouse = 3;
     static int houseVariantFrame(int frame) { return kHouseVariantBase + frame; }
     template <class HasFrame>
-    static int buildingVariant(int first, int faction, std::string_view name, HasFrame available) {
+    static int buildingVariant(int first, bool imperial, std::string_view name, HasFrame available) {
         constexpr std::string_view suffix = " BARRACKS";
-        const bool emperor = faction == kEmperorHouse && name.size() > suffix.size() &&
+        const bool emperor = imperial && name.size() > suffix.size() &&
                               name.substr(name.size() - suffix.size()) == suffix;
         if (first < 0 || (!emperor && name != "IMPERIAL HEAVY FACTORY")) return 0;
         return available(houseVariantFrame(first + 1)) ? kHouseVariantBase : 0;
     }
-    int buildingVariant(int first, int faction, std::string_view name) const {
-        return buildingVariant(first, faction, name, [this](int f) { return hasFrame(f); });
+    int buildingVariant(int first, bool imperial, std::string_view name) const {
+        return buildingVariant(first, imperial, name, [this](int f) { return hasFrame(f); });
     }
     // Alternate vehicle strips occupy the same variant bank. The two
     // Raiders share a facing strip, the Emperor uses a Harkonnen tank.
@@ -173,6 +176,7 @@ private:
     std::string folder_, title_, root_;
     const ModArt* mod_ = nullptr;
     framelayout::Map layout_;
+    GuardFrames guard_;
     int packFrame(int frame) const;
     int baseFrame(int frame) const;  // a DATA.R16 frame (mission's) -> the pack's: ModArt, then the data version
     int scale_ = 1;

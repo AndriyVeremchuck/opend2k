@@ -96,6 +96,11 @@ void Wildlife3D::release() {
     lightFallback_.release();
 }
 
+void Wildlife3D::warmPipelines(const ModelFrame& f, SDL_GPUTextureFormat depth) {
+    if (!pipe_ && !failed_) ensurePipelines(f);
+    if (!depthPipe_ && !depthFailed_) ensureDepthPipelines(depth);
+}
+
 bool Wildlife3D::ensurePipelines(const ModelFrame& f) {
     if (failed_) return false;
     if (pipe_ && f.colorFormat == colorFmt_ && f.depthFormat == depthFmt_ && f.samples == samples_) return true;

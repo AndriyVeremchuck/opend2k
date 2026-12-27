@@ -139,6 +139,7 @@ Vec3 supported(const Pose& p, float halfHeight) {
 Pose pose(const Strike& strike, float t) {
     auto p = motion(strike.dir, t, strike.visibleVictim);
     p.twist = 0.32f + (strike.seed & 7) * 0.052f;
+    p.nearSide = strike.nearSide;
     return p;
 }
 

@@ -3,10 +3,12 @@
 // (Renderer3D::pick) or the 2D map, the cursor choice and the order queue. For each camera pose (3D) and each controls
 // scheme (Original: left click, Modern: right click) it clicks a grid of screen points over the building, plus points
 // over its model above the footprint, and counts the clicks that issued the order. Results go to the log ("INPUT_CHECK").
+// D2K_INPUT_CHECK=mcv skips to the MCV checks. "selection" checks clicks and health bars in the Tab view.
 // Run: D2K_INPUT_CHECK=1 ./d2k --map H5V1.MAP --graphics 3d --frames 9000 --screenshot x.bmp (one-frame mode: no settings
 // are saved; exits with 0 = pass / 1 = fail as soon as the check is done; D2K_INPUT_CHECK_MAP=1 prints ASCII hit maps).
 #include "platform/session.hpp"
 #include "game/world.hpp"
+#include "render/selection.hpp"
 #include "render3d/renderer3d.hpp"
 #include <algorithm>
 #include <cmath>
@@ -22,7 +24,8 @@ struct Cfg { float tiltDeg, yawDeg; bool modern; const char* name; };
 
 void Session::inputCheck() {
     static int phase = 0, wait = 0, cfgI = 0, fails = 0, total = 0, pad = -1, ref = -1;
-    static bool dockedPhase = false;
+    static const bool mcvOnly = std::getenv("D2K_INPUT_CHECK") && std::string(std::getenv("D2K_INPUT_CHECK")) == "mcv";
+    static const bool selectionOnly = std::getenv("D2K_INPUT_CHECK") && std::string(std::getenv("D2K_INPUT_CHECK")) == "selection";
     static int dockWait = 0, tank = -1, harv = -1, dockTank = -1, dockHarv = -1;
     static std::string line;
     game::World& world = *world_;
@@ -87,9 +90,9 @@ void Session::inputCheck() {
         tank = world.addUnit(side, tankT, ux, uy, ux, uy);
         me.units[tank].health = me.units[tank].health / 3;
         if (!findSpot(2, 2, 3, ux, uy)) { phase = 99; return; }
-        harv = world.addUnit(side, harvT, ux, uy, ux, uy);
+        harv = world.addUnit(selectionOnly ? (side + 1) % 3 : side, harvT, ux, uy, ux, uy);
         log("INPUT_CHECK: %s controls=%s pad=%d at (%d,%d) refinery=%d at (%d,%d) tank=%d harv=%d", is3d ? "3D" : "2D", "-", pad, px, py, ref, rx, ry, tank, harv);
-        phase = 1;
+        phase = selectionOnly ? 8 : mcvOnly ? 5 : 1;
         return;
     }
     if (phase == 99) return;
@@ -97,6 +100,75 @@ void Session::inputCheck() {
     tacticalPaused_ = true;
     const auto& pb = me.buildings[pad];
     const auto& rb = me.buildings[ref];
+    if (phase == 8) {  // Slon: the same click / box decision and live health bar choice in the Tab view.
+        using Bars = Settings::HealthBars;
+        static int step = 0;
+        const auto& u = me.units[tank];
+        const int wx = game::fixToPixel(u.posX), wy = game::fixToPixel(u.posY);
+        const auto expect = [&](bool ok, const char* what) {
+            ++total;
+            if (!ok) { ++fails; log("INPUT_CHECK selection %d: %s", step, what); }
+        };
+        if (step == 0) {
+            settings_.controls = Settings::Controls::Modern;
+            cam_.x = wx - viewW_ / (2 * cam_.zoom);
+            cam_.y = wy - viewH_ / (2 * cam_.zoom);
+            deselectAll();
+        } else {
+            // Read the two fill rows on the actual 1x Tab target. The damaged tank is at a third of its health.
+            const int size = std::clamp(int(world.unitTemplate(u).healthBarSize), 0, 5);
+            SDL_Rect strip{wx - int(std::floor(cam_.x)) - 16,
+                           wy - int(std::floor(cam_.y)) - render::unitBarLift(render::kSelectionBoxHeight[size], false) + 1, 32, 2};
+            SDL_Texture* was = SDL_GetRenderTarget(r_);
+            SDL_Surface* row = peekTarget_ && SDL_SetRenderTarget(r_, peekTarget_) ? SDL_RenderReadPixels(r_, &strip) : nullptr;
+            SDL_SetRenderTarget(r_, was);
+            int filled = 0;
+            const bool read = row != nullptr;
+            if (row) {
+                for (int x = 0; x < row->w; ++x) {
+                    Uint8 red, green, blue, alpha;
+                    if (SDL_ReadSurfacePixel(row, x, 0, &red, &green, &blue, &alpha) && red == 220 && green == 220 && blue == 0) ++filled;
+                }
+                SDL_DestroySurface(row);
+            }
+            expect(read && (filled >= 3) == (step == 2 || step == 4 || step == 5), "unselected tank bar");
+        }
+        const float cx = (wx - cam_.x) * cam_.zoom, cy = (wy - cam_.y) * cam_.zoom;
+        static constexpr Bars modes[]{Bars::Selected, Bars::DamagedAll, Bars::Damaged, Bars::Always, Bars::Hover, Bars::Hover};
+        if (step < int(std::size(modes))) {
+            settings_.healthBars = modes[step];
+            mouseX_ = step == 4 ? cx : -1;
+            mouseY_ = cy;
+            ++step;
+            return;
+        }
+        const auto checkDrag = [&](const game::Unit& target, int dx, int dy) {
+            const float cx = (game::fixToPixel(target.posX) - cam_.x) * cam_.zoom;
+            const float cy = (game::fixToPixel(target.posY) - cam_.y) * cam_.zoom;
+            deselectAll();
+            SDL_Event e{};
+            e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+            e.button.down = true;
+            e.button.button = SDL_BUTTON_LEFT;
+            e.button.clicks = 1;
+            e.button.x = cx + 4 + dx;
+            e.button.y = cy + 4 + dy;
+            handleEvent(e);
+            e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            e.button.down = false;
+            e.button.x = cx + 4;
+            e.button.y = cy + 4;
+            handleEvent(e);
+            // The release is over the tank, but the 4 by 4 selection box misses its centre.
+            expect(target.selected == (dx != 4 || dy != 4), target.side == side ? "own unit" : "other side");
+        };
+        const auto& enemy = world.sides()[(side + 1) % 3].units[harv];
+        for (auto [dx, dy] : {std::pair{9, 0}, {-7, 3}, {3, 5}, {0, -8}, {4, 4}}) {
+            checkDrag(u, dx, dy);
+            checkDrag(enemy, dx, dy);
+        }
+        phase = 7;
+    }
     // Camera for this config, centred between the pad and the refinery.
     if (phase == 1) {
         const Cfg& c = cfgs[is3d ? cfgI : (cfgI == 0 ? 0 : 6)];
@@ -353,36 +425,147 @@ void Session::inputCheck() {
         cam_.x = wx - viewW_ / (2 * cam_.zoom);
         cam_.y = wy - viewH_ / (2 * cam_.zoom);
         if (wait < 25) { ++wait; return; }
-        if (view3d()) view3d()->worldToScreen(wx, wy, 8.0f, sx, sy);
-        else sx = (wx - cam_.x) * cam_.zoom, sy = (wy - cam_.y) * cam_.zoom;
-        auto mouse = [&](SDL_EventType t, float x, float y, bool down) {
-            SDL_Event ev{};
-            ev.type = t;
-            if (t == SDL_EVENT_MOUSE_MOTION) { ev.motion.x = x; ev.motion.y = y; }
-            else { ev.button.button = SDL_BUTTON_LEFT; ev.button.down = down; ev.button.x = x; ev.button.y = y; }
-            handleEvent(ev);
-        };
-        deselectAll();
-        me.units[u].selected = true;
-        mouse(SDL_EVENT_MOUSE_MOTION, sx, sy, false);
+        // CTLN7: a Deploy cursor near the edge must work too, including
+        // when SDL counts the selecting click and the deploy click together.
+        // Through the real event path, including the Original viewport.
         const bool canNow = world.canDeployMcv(side, u);
         const render::Cursor want = canNow ? render::Cursor::Deploy : render::Cursor::NoDeploy;
-        const bool cursorOk = cursorAt(sx, sy).id == want;
-        const std::size_t before = world.pendingOrders();
-        mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, sx, sy, true);
-        mouse(SDL_EVENT_MOUSE_BUTTON_UP, sx, sy, false);
-        const bool issued = (world.pendingOrders() > before) == canNow;  // (a blocked MCV: orderDeploy refuses at once with the CANTDEPLOY speech, nothing queued)
-        world.discardPendingOrders();
-        log("INPUT_CHECK deploy [%s, %s]: cursor %s, click order issued %d%s", modern ? "Modern" : "Original",
-            canNow ? "with room" : "blocked", cursorOk ? "ok" : "WRONG", int(issued), (cursorOk && issued) ? "" : "  <-- FAIL");
-        if (!cursorOk || !issued) ++fails;
-        ++total;
-        // a plain unit (the tank) must still just select on the second click, no order
+        const bool prior = settings_.doubleClickOriginal;
+        settings_.doubleClickOriginal = true;
+        const SDL_Keymod held = SDL_GetModState();
+        enum Click { Single, Double, Slip, Shift, Control, Drag, First };
+        // The exact 1998 rule: the cell under the pointer at release (never with Unit movement: Modern).
+        const bool original = !modern && appliedGraphics_ == Settings::Graphics::Original && !world.modernMovement();
+        int checked = 0, wrong = 0, moved = 0;
+        for (int dy : {-15, -8, 0, 8, 15})
+            for (int dx : {-15, -8, 0, 8, 15}) {
+                if (view3d()) {
+                    if (!view3d()->worldToScreen(wx + dx, wy + dy, 8.f, sx, sy)) continue;
+                } else {
+                    sx = (wx + dx - cam_.x) * cam_.zoom;
+                    sy = (wy + dy - cam_.y) * cam_.zoom;
+                }
+                if (classicUi()) {
+                    sx = present_.x + sx * present_.w / float(gameW_);
+                    sy = present_.y + (sy + mapTop_) * present_.h / float(gameH_);
+                }
+                for (Click test : {Single, Double, Slip, Shift, Control, Drag, First}) {
+                    const bool guard = test == Shift || test == Control || test == Drag || test == First;
+                    if (guard && (dx || dy)) continue;
+                    SDL_SetModState(SDL_KMOD_NONE);
+                    deselectAll();
+                    me.units[u].selected = true;
+                    world.discardPendingOrders();
+                    SDL_Event ev{};
+                    ev.type = SDL_EVENT_MOUSE_MOTION;
+                    ev.motion.x = sx;
+                    ev.motion.y = sy;
+                    handleEvent(ev);
+                    // The corners of a projected tile may pick scenery.
+                    if (cursorAt(sx, sy).id != want) {
+                        if ((!dx && !dy) || !is3d) ++wrong;
+                        continue;
+                    }
+                    ev = {};
+                    ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                    ev.button.button = SDL_BUTTON_LEFT;
+                    if (test == First) me.units[u].selected = false;
+                    if (test == Shift) SDL_SetModState(SDL_KMOD_SHIFT);
+                    if (test == Control) SDL_SetModState(SDL_KMOD_CTRL);
+                    ev.button.clicks = test == Double ? 2 : 1;
+                    ev.button.down = true;
+                    ev.button.x = sx;
+                    ev.button.y = sy;
+                    handleEvent(ev);
+                    ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                    ev.button.down = false;
+                    if (test == Drag) {
+                        ev.button.x += 64;
+                        ev.button.y += 64;
+                    } else if (test == Slip) {  // A small slip across the tile boundary.
+                        ev.button.x += dx < 0 ? -2.5f : 2.5f;
+                        ev.button.y += dy < 0 ? -2.5f : 2.5f;
+                    }
+                    // Original orders use the map position at button up. At
+                    // fractional window scales some slips stay inside the cell.
+                    bool outside = false;
+                    if (original && test == Slip) {
+                        float x = ev.button.x, y = ev.button.y, mx, my;
+                        if (classicUi()) toGame(x, y);
+                        screenToWorld(x, y - mapTop_, mx, my);
+                        int owner = -1, index = -1;
+                        outside = !world.unitAt(int(mx), int(my), owner, index) || owner != side || index != u;
+                    }
+                    handleEvent(ev);
+                    const auto orders = world.takeOrders();
+                    bool ok = orders.empty();
+                    if (outside && canNow) {
+                        ok = orders.size() == 1 && orders[0].kind == game::World::Order::Move && orders[0].unitIndex == u;
+                        if (ok) ++moved;
+                    } else if (guard || outside)
+                        ok = std::none_of(orders.begin(), orders.end(), [](const auto& o) { return o.kind == game::World::Order::Deploy; });
+                    else if (canNow)
+                        ok = orders.size() == 1 && orders[0].kind == game::World::Order::Deploy &&
+                             orders[0].side == side && orders[0].unitIndex == u;
+                    if (!ok && ++wrong <= 2)
+                        log("INPUT_CHECK deploy: missed (%d,%d), case=%d orders=%d", dx, dy, int(test), int(orders.size()));
+                    ++checked;
+                }
+            }
+        if (!is3d && canNow) {
+            // SDL may count these as double-clicks. Five pixels along
+            // just one axis is still a click. Also exercise the drawn
+            // body extending beyond the cell that a driving MCV holds
+            // (X3M: Original controls too, unless the exact 1998 rule applies: then the click is a move order).
+            for (bool body : {false, true}) {
+                if (!modern && !body) continue;
+                if (!modern && !original && !world.modernMovement() && !pickDrawn()) continue;
+                SDL_SetModState(SDL_KMOD_NONE);
+                deselectAll();
+                me.units[u].selected = true;
+                world.discardPendingOrders();
+                const auto oldX = mu.posX;
+                if (body) me.units[u].posX += 10 << 16;
+                SDL_Event ev{};
+                ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                ev.button.button = SDL_BUTTON_LEFT;
+                ev.button.clicks = modern ? 2 : 1;
+                ev.button.down = true;
+                ev.button.x = (wx + (body ? 18 : 0) - cam_.x) * cam_.zoom;
+                ev.button.y = (wy - cam_.y) * cam_.zoom;
+                if (classicUi()) {
+                    ev.button.x = present_.x + ev.button.x * present_.w / float(gameW_);
+                    ev.button.y = present_.y + (ev.button.y + mapTop_) * present_.h / float(gameH_);
+                }
+                handleEvent(ev);
+                ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                ev.button.down = false;
+                if (!body) ev.button.x += 5 * (classicUi() ? present_.w / float(gameW_) : 1.f);
+                handleEvent(ev);
+                me.units[u].posX = oldX;
+                const auto orders = world.takeOrders();
+                ++checked;
+                const auto expected = original ? game::World::Order::Move : game::World::Order::Deploy;
+                if (orders.size() != 1 || orders[0].kind != expected || orders[0].unitIndex != u) {
+                    log("INPUT_CHECK deploy: %s click missed %s", modern ? "double" : "second", body ? "moving body" : "one-axis slip");
+                    ++wrong;
+                }
+            }
+        }
+        SDL_SetModState(held);
+        settings_.doubleClickOriginal = prior;
+        if (original && canNow) log("INPUT_CHECK Original release outside: %d move orders", moved);
+        if (checked < 4) ++wrong;
+        log("INPUT_CHECK deploy [%s, %s]: %d clicks, %d failures", modern ? "Modern" : "Original",
+            canNow ? "with room" : "blocked", checked, wrong);
+        total += checked;
+        fails += wrong;
         wait = 0;
         ++stage;
         if (stage == 2 && mcvBlocked < 0) { log("INPUT_CHECK deploy: no blocked MCV spot, blocked case skipped"); phase = 6; }
         return;
     }
+    if (phase == 6 && mcvOnly) phase = 7;
     if (phase == 6) {  // the letter hotkeys (keybindings.cpp), Original then Modern controls, through handleEvent
         static int stage = 0;
         tacticalPaused_ = true;
@@ -433,6 +616,9 @@ void Session::inputCheck() {
         cam_.x += 600;
         const float cx = cam_.x;
         key(SDL_SCANCODE_H);
+        // Enhanced can glide to a nearby base. Settle the camera before
+        // measuring the pan or asking E to select units in the new view.
+        camSmooth_.glideStep(cam_.x, cam_.y, 1.0f);
         expect("H centres on the base", cam_.x != cx);
         deselectAll();
         const bool eSelects = !(modern && is3d);  // Modern + 3D: E turns the camera
@@ -443,6 +629,7 @@ void Session::inputCheck() {
         cam_.x += 600;
         const float cx2 = cam_.x;
         key(SDL_SCANCODE_HOME);
+        camSmooth_.glideStep(cam_.x, cam_.y, 1.0f);
         expect(eSelects ? "Home centres on the selection" : "Home resets the camera (no pan)", eSelects ? cam_.x != cx2 : true);
         deselectAll();
         // The chat swallows the keys: nothing happens while typing (network games only; skipped here).
@@ -450,7 +637,7 @@ void Session::inputCheck() {
         return;
     }
     if (phase == 7) {
-        log("INPUT_CHECK RESULT: %s (%d pixel clicks on the buildings, %d failures)", fails ? "FAIL" : "PASS", total, fails);
+        log("INPUT_CHECK RESULT: %s (%d test clicks, %d failures)", fails ? "FAIL" : "PASS", total, fails);
         phase = 99;
         tacticalPaused_ = false;
         std::fflush(nullptr);

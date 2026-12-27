@@ -1023,16 +1023,22 @@ void Effects::spawnMuzzle(WeaponClass c, float x, float y, float z, float dx, fl
     }
 }
 
-// Where a unit's gun ends this frame (docs/enhanced-graphics.md "Barrel tips"): the fx_muzzle anchors
+// Where a unit or tower's gun ends this frame (docs/enhanced-graphics.md "Barrel tips"): the fx_muzzle anchors
 // of its 3D model (Graphics: 3D, the model turned by its turret) or of the rendered art pack's model
 // (2D, projected like the pack's frames, render::PackAnchors); else the tip measured on its original
 // turret / body frame (render::MuzzleTips); infantry: the rifle's muzzle (ahead and a little right
 // of the figure, chest high). Render only.
-bool Effects::muzzlePoints(const game::World& w, int s, int unit, std::vector<EffectAnchor>& out) const {
+bool Effects::muzzlePoints(const game::World& w, int s, int firer, std::vector<EffectAnchor>& out) const {
     out.clear();
     if (s < 0 || s >= int(w.sides().size())) return false;
     const auto& side = w.sides()[std::size_t(s)];
-    if (unit < 0 || unit >= int(side.units.size()) || side.links[std::size_t(unit)].kind != game::SlotKind::Unit) return false;
+    if (firer < 0 || firer >= int(side.links.size())) return false;
+    const auto kind = side.links[std::size_t(firer)].kind;
+    if (kind == game::SlotKind::Building)
+        return anchors_ && firer < int(side.buildings.size()) && side.buildings[std::size_t(firer)].alive &&
+               anchors_->buildingAnchors(w, s, firer, "fx_muzzle", out) && !out.empty();
+    if (kind != game::SlotKind::Unit || firer >= int(side.units.size())) return false;
+    const int unit = firer;
     const game::Unit& u = side.units[std::size_t(unit)];
     if (!u.alive || u.type < 0 || u.type >= formats::kMaxUnitTypes) return false;
     if (anchors_ && anchors_->unitAnchors(w, s, unit, "fx_muzzle", out) && !out.empty()) return true;
@@ -1074,7 +1080,7 @@ bool Effects::muzzlePoints(const game::World& w, int s, int unit, std::vector<Ef
 // One shot from the world's shot log: the muzzle flash at the end of the gun, plus a tracer gun ->
 // aim point for machine guns (the bullet itself lands within the tick). The gun's end: its barrel
 // tip (muzzlePoints; a unit with several guns fires them in turn, the devastator both), else - a
-// building's turret, a unit without art - pushed along the aim from where the bullet starts (the
+// tower or unit without a marker - pushed along the aim from where the bullet starts (the
 // firer + the template's ShootOffset, 2-5 px, inside the body): infantry 6 px, vehicles 2 x offset
 // + 4 px, turrets 12 px from their centre.
 void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponClass c) {
@@ -1084,17 +1090,18 @@ void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponCl
     float extra = 0, z = 6;
     if (e.firer >= 0 && e.firer < int(side.links.size())) {
         const auto kind = side.links[std::size_t(e.firer)].kind;
-        if (kind == game::SlotKind::Unit && muzzlePoints(w, e.side, e.firer, muzzleTmp_)) {
+        if (muzzlePoints(w, e.side, e.firer, muzzleTmp_)) {
             auto& ls = lastShot_[std::size_t(e.side)];
-            if (ls.size() != side.units.size()) ls.assign(side.units.size(), LastShot{});
+            if (ls.size() != side.links.size()) ls.assign(side.links.size(), LastShot{});
             LastShot& last = ls[std::size_t(e.firer)];
+            if (last.kind != kind) last.count = 0;
             const std::size_t n = muzzleTmp_.size();
             const bool twin = c == WeaponClass::Plasma && n >= 2;
             const auto slot = twin ? 0 : last.count % n;
             const EffectAnchor m = muzzleTmp_[slot];
             ++last.count;
             last.tick = e.tick + std::uint32_t(std::max(0, e.delay));
-            last.valid = true;
+            last.kind = kind;
             last.at = m;
             last.pairedFlash = false;
             FlashSource source;
@@ -1109,11 +1116,11 @@ void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponCl
                 } else {
                     // HDR bloom is wider than its 2D counterpart. Leave room
                     // for the face and the shoulder movement at every size.
-                    const int type = side.units[std::size_t(e.firer)].type;
+                    const int type = kind == game::SlotKind::Unit ? side.units[std::size_t(e.firer)].type : -1;
                     float scale = 1.f;
-                    if (t_.bin.units[type].isInfantry)
+                    if (type >= 0 && t_.bin.units[type].isInfantry)
                         scale = cardTilt_ < 0 ? std::clamp(a.size, .5f, 1.f) : std::clamp(.52f * a.size, .33f, .72f);
-                    else if (hasFlashAxis(a) && (recordEvents_ || (anchors_ && anchors_->liveVehicle(e.side, e.firer)))) {
+                    else if (type >= 0 && hasFlashAxis(a) && (recordEvents_ || (anchors_ && anchors_->liveVehicle(e.side, e.firer)))) {
                         const bool oriented = (c == WeaponClass::Artillery && n == 1) ||
                                               ((c == WeaponClass::Rocket || c == WeaponClass::Gun) && n == 2);
                         if (oriented || (c == WeaponClass::Cannon && n == 1))

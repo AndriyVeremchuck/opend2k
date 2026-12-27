@@ -1,6 +1,7 @@
 #include "render/target_lines.hpp"
 
 #include "game/world.hpp"
+#include "render/fog_view.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,12 @@ const game::Building* buildingOf(const game::World& w, int side, int index) {
 bool unitPoint(const game::World& w, int side, int index, int viewer, float& x, float& y) {
     const game::Unit* u = unitOf(w, side, index);
     if (!u || !u->alive || u->state == UnitState::Dead) return false;
-    if (side != viewer && (u->flags & game::unit_flags::kCloaked) && w.diplomacy(viewer, side) != 0) return false;
+    if (side != viewer && w.diplomacy(viewer, side) != 0) {
+        if (u->flags & game::unit_flags::kCloaked) return false;
+        // An enemy that drove out of sight: no line that follows it there.
+        if (const game::FogOfWar* fog = currentFog(); fog && fog->hidesUnit(w, *u)) return false;
+        if (w.multiplayer() && w.inBounds(u->tileX(), u->tileY()) && (w.shroudOf(viewer, u->tileX(), u->tileY()) & 0xF) == 1) return false;
+    }
     x = float(game::fixToPixel(u->posX));
     y = float(game::fixToPixel(u->posY));
     return true;
@@ -37,7 +43,7 @@ bool unitPoint(const game::World& w, int side, int index, int viewer, float& x, 
 
 bool buildingPoint(const game::World& w, int side, int index, float& x, float& y) {
     const game::Building* b = buildingOf(w, side, index);
-    if (!b || !b->alive) return false;
+    if (!b || !b->alive || fogHidesBuilding(w, *b)) return false;
     const auto& t = w.rules().templates->bin.buildings[b->type];
     x = float(game::fixToPixel(b->posX)) + t.artWidth / 2.0f;
     y = float(game::fixToPixel(b->posY)) - t.artHeight / 2.0f;

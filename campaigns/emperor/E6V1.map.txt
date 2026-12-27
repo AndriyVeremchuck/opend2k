@@ -10,7 +10,6 @@
 size 80 80
 tileset BLOXBGBS TILEATR3
 seed 61
-blooms 6
 stage 6
 
 # our plateau: over the west and south edges; cliff north and north-east, a ramp north, open east
@@ -56,6 +55,20 @@ bloom 45,22
 bloom 62,47
 bloom 35,55
 bloom 70,76
+# (these six were placed by the tool's `blooms 6`; written out so that the ones below do not move them)
+bloom 40,19
+bloom 21,32
+bloom 59,50
+bloom 24,56
+bloom 47,63
+bloom 65,72
+# close to each base, so a long game leaves everybody spice at home (owner 2026-12-24, co-op: the Ordos had
+# harvested the fields round their bases and came for ours)
+bloom 24,5
+bloom 20,22
+bloom 55,15
+bloom 74,27
+bloom 23,68
 decor sand=40 rock=10
 worm 33,53
 

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
+#include <utility>
 
 namespace d2k::render3d::repair {
 namespace {
@@ -16,6 +18,11 @@ float ease(float x) {
 }
 Vec3 mix(Vec3 a, Vec3 b, float t) { return a + (b - a) * t; }
 Vec3 flat(Vec3 v) { return {v.x, 0, v.z}; }
+std::uint32_t scramble(std::uint32_t x) {
+    x = (x ^ (x >> 16)) * 0x45d9f3bu;
+    x = (x ^ (x >> 16)) * 0x45d9f3bu;
+    return x ^ (x >> 16);
+}
 
 Mat4 frame(Vec3 p, Vec3 dir, Vec3 pin) {
     const Vec3 y = normalize(dir), x = normalize(cross(y, pin)), z = cross(x, y);
@@ -35,6 +42,7 @@ Mat4 inverseRigid(const Mat4& m) {
 void Cycle::update(Visit car, std::uint32_t tick, float dt) {
     if (tick < seen || (car.index >= 0 && (car.index != last.index || car.born != last.born))) {
         *this = {};
+        seed = scramble(std::uint32_t(car.index) * 7919u + car.born);
         seen = tick;
         last = car;
     }
@@ -253,8 +261,8 @@ Points Surface::targets(const Mat4& body, Vec3 base, float scale) const {
         const float y = v.y - base.y + scale * std::sqrt(1 - kReach * kReach) * (kTip + kGap);
         return h*h + y*y < (36.5f * scale) * (36.5f * scale);
     };
-    Points result = sides[(i + n) % n];
-    for (auto& v : result) v = world(v);
+    Points result;
+    for (int j = 0; j < 3; ++j) result[j] = world(sides[(i + n) % n][j]);
     // A diagonal approach to a narrow vehicle can put the middle of
     // the flank beyond the two links. Stay on nearby exposed points.
     for (const int j : {1, 0, 2}) {
@@ -275,7 +283,44 @@ Points Surface::targets(const Mat4& body, Vec3 base, float scale) const {
         }
         result[j] = best;
     }
+    // More welds round this flank and its corners, each as far as possible from the others (MrChaser and strategyfun:
+    // the arms seemed to weld one place). Only what faces the arm: it never reaches over the hull.
+    for (std::size_t j = 3; j < result.size(); ++j) {
+        Vec3 best = result[j % 3];
+        float room = 2.2f * scale;
+        for (int k = -2; k <= 2; ++k) {
+            const Vec3 face = directions()[(i + n + k) % n];
+            for (auto vertex : sides[(i + n + k) % n]) {
+                const auto p = world(vertex);
+                const Vec3 to{x - vertex.x, 0, z - vertex.z};
+                if (dot(to, face) < .35f * length(to) || length(p - result[1]) > 17 * scale || !reachable(p)) continue;
+                float gap = 1e9f;
+                for (std::size_t q = 0; q < j; ++q) gap = std::min(gap, length(p - result[q]));
+                if (gap > room) {
+                    room = gap;
+                    best = p;
+                }
+            }
+        }
+        result[j] = best;
+    }
     return result;
+}
+
+int weldPoint(std::uint32_t seed, int stroke) {
+    constexpr int n = int(std::tuple_size_v<Points>);
+    auto order = [&](int round) {
+        std::array<int, n> o;
+        for (int i = 0; i < n; ++i) o[i] = i;
+        std::uint32_t h = scramble(seed + 0x9e3779b9u * std::uint32_t(round + 1));
+        for (int i = n - 1; i > 0; --i, h = scramble(h + 1)) std::swap(o[i], o[h % std::uint32_t(i + 1)]);
+        return o;
+    };
+    const int round = stroke / n, i = stroke % n;
+    auto now = order(round);
+    // Not the same place twice in a row where two rounds meet. (Only the first two of a round ever change places.)
+    if (i < 2 && round > 0 && now[0] == order(round - 1)[n - 1]) std::swap(now[0], now[1]);
+    return now[i];
 }
 
 std::optional<Mount> mount(Vec3 base, Vec3 elbow, Vec3 wrist) {
@@ -299,19 +344,24 @@ Pose pose(const Mount& arm, const Cycle& cycle, const Points& targets, int side)
     const float s = arm.scale, t = ease((cycle.travel - .08f * side) / (1.f - .08f * side));
     if (t <= 0) return p;
     const float beat = .83f * cycle.clock + .47f * side;
-    const int stroke = int(beat);
-    const float phase = beat - stroke;
+    const std::uint32_t seed = scramble(cycle.seed + 31u * std::uint32_t(side));
+    // Short and long welds: the change from one to the next comes a little early or late.
+    auto start = [&](int k) { return k <= 0 ? 0.f : k + .36f * (float(scramble(seed ^ (k * 2654435761u)) & 1023) / 1023.f - .5f); };
+    int stroke = int(beat);
+    if (beat < start(stroke)) --stroke;
+    else if (beat >= start(stroke + 1)) ++stroke;
+    const float phase = (beat - start(stroke)) / (start(stroke + 1) - start(stroke));
     const float shift = ease(phase / .36f);
     const float hover = 4 * shift * (1 - shift);
-    // Work in both directions. Lift clear before passing to the next panel.
-    auto lane = [](int i) { return 2 - std::abs(i % 4 - 2); };
-    p.contact = mix(targets[lane(stroke)], targets[lane(stroke + 1)], shift);
+    // Lift clear before passing to the next panel, higher on a longer way: the hull bulges between two of its points.
+    const Vec3 from = targets[weldPoint(seed, stroke)], next = targets[weldPoint(seed, stroke + 1)];
+    p.contact = mix(from, next, shift);
     p.outward = normalize(flat(arm.base - p.contact));
     const auto ahead = normalize(mix(arm.tangent, p.outward, ease(t * 1.33f))) * -1;
     const auto pin = cross(up, ahead);
     const Vec3 aim = ahead * (.8f + (kReach - .8f) * t);
     const Vec3 tool = aim - up * std::sqrt(1 - dot(aim, aim));
-    const float hoverHeight = 3.4f * hover + 2.85f * ease(cycle.lift);
+    const float hoverHeight = (3.4f + .3f * length(next - from) / s) * hover + 2.85f * ease(cycle.lift);
     const Vec3 at = p.contact - tool * (s * (kTip + kGap + hoverHeight));
     const float forward = length(flat(at - arm.base)) * t;
     const float raise = 8.f * s * (1 - t) + (at.y - arm.base.y) * t + 39.f * s * t * (1 - t);

@@ -3,6 +3,7 @@
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="$(sed -n 's/^project(d2k VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")"
+VERSION="$VERSION$(sed -n 's/^set(D2K_VERSION_SUFFIX "\(.*\)")$/\1/p' "$REPO/CMakeLists.txt")"  # ("" for a release, else -dev, -test1 ...)
 [ -n "$VERSION" ] || { echo "error: no project(d2k VERSION x.y.z) in CMakeLists.txt" >&2; exit 1; }
 OUT="${D2K_RELEASE_OUT:-$REPO/build-release}"
 JOBS="${JOBS:-3}"
@@ -38,8 +39,10 @@ write_file_list() {
 # The CC0 terrain textures are not in git (assets/terrain/.gitignore): packages should carry them so
 # the designed 3D terrain looks as intended. Warn (or fail with REQUIRE_TERRAIN=1) when missing.
 check_terrain_assets() {
-    if [ ! -d "$REPO/assets/terrain/materials/sand" ]; then
-        local msg="assets/terrain/materials missing: run 'python3 tools/fetch_terrain_assets.py' first (CC0 textures, ~30 MB); without them the designed terrain falls back to the original tiles"
+    local py="$REPO/.venv/bin/python"
+    [ -x "$py" ] || py=python3
+    if ! "$py" -I "$REPO/tools/fetch_terrain_assets.py" --check; then
+        local msg="Incomplete terrain. Run 'python3 tools/fetch_terrain_assets.py' first (CC0 textures, ~36 MB)."
         [ "${REQUIRE_TERRAIN:-0}" = 1 ] && die "$msg"
         echo "warning: $msg" >&2
     fi

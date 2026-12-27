@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 
 namespace d2k::game {
 
@@ -324,7 +325,7 @@ bool World::findNearestEnemyBuilding(int px, int py, int side, int& ox, int& oy,
             if ((f & kBuilding) && diplomacy(side, static_cast<int>(f & kOwnerMask)) == 1 &&
                 (b = buildingAt(sp.x, sp.y, bs, bi)) != nullptr) {
                 const int beh = buildingTemplate(*b).specialBehavior;
-                if (beh != building_behaviour::kWall && (!turretsOnly || beh == building_behaviour::kTurret)) {
+                if (beh != building_behaviour::kWall && (!turretsOnly || (beh == building_behaviour::kTurret && !isSite(*b)))) {
                     const int cx = sp.x * 32 + 16, cy = sp.y * 32 + 16;
                     if (inRange(px, py, cx, cy, range)) {
                         ox = cx & 0xffff;
@@ -418,7 +419,7 @@ bool World::enemyNearStealth(int x, int y, int side, int r) const {
             } else if (f & kWall) {
                 int bs = 0, bi = 0;
                 const Building* b = buildingAt(cx, cy, bs, bi);
-                if (b && buildingTemplate(*b).primaryWeapon != -1) return true;
+                if (b && !isSite(*b) && buildingTemplate(*b).primaryWeapon != -1) return true;
             }
         }
     return false;
@@ -814,7 +815,7 @@ bool World::captureBuilding(int fromSide, int toSide, int index) {
     Side& F = sides_[fromSide & 7];
     Side& Tt = sides_[toSide & 7];
     Building& b = F.buildings[static_cast<std::size_t>(index) % F.buildings.size()];
-    if (b.flags & (building_flags::kSelling | building_flags::kSold)) return false;
+    if (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kSite)) return false;
     const auto& bt = buildingTemplate(b);
     const int x = b.posX / 65536 / 32, y = (b.posY / 65536 - bt.artHeight) / 32;
     removeBuildingFromMap(b);
@@ -845,7 +846,9 @@ bool World::captureBuilding(int fromSide, int toSide, int index) {
     if (b.state != 17) b.state = 17;  // Building__AdjustState
     b.flags |= 0x110000;              // kDontRemoveTiles | 0x100000
     if (n.flags & building_flags::kPrimary) n.flags &= ~0x90u;
-    n.flags = (n.flags & 0xfefffffeu) | 0x2000000;
+    const bool imperial = looksImperial(b, F.house);
+    n.flags = (n.flags & 0xfefffffeu) | building_flags::kCaptured | building_flags::kLookKept |
+              (imperial ? building_flags::kImperialLook : 0u);
     for (int i = F.firstUnit; i != -1;) {
         const int next = F.nextObject(i);
         Unit& h = F.units[i];
@@ -871,7 +874,9 @@ void World::updateInfiltrating(Unit& u) {
         if (unitTemplate(u).specialBehavior == behaviour::kEngineer) {
             const int btype = b->type;
             (void)btype;
+            const bool enemy = diplomacy(side, es) == 1;
             if (captureBuilding(es, side, u.enemyIndex)) {
+                if (enemy) battleEvents_[side].capture = true;
                 ++sides_[es].buildingsLost;
                 ++sides_[side].buildingsKilled;
                 ++sides_[side].buildingsBuilt;  // +0x24784 (a capture counts as built)
@@ -881,6 +886,7 @@ void World::updateInfiltrating(Unit& u) {
                 if (es != side) mentat(es, "BUILDINGLOST", true);  // + message "BuildingEngineered"
             }
         } else {
+            if (diplomacy(side, es) == 1) battleEvents_[side].sabotage = true;
             ++sides_[es].buildingsLost;
             ++sides_[side].buildingsKilled;
             if (diplomacy(es, side) == 2) breakAlliance(es, side);
@@ -981,7 +987,7 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
                     if (bt.specialBehavior != building_behaviour::kWall) mentat(vs, "BUILDINGLOST", true);
                     if (w != spiceWeapon) {
                         if (veterancy_ && bt.specialBehavior != building_behaviour::kWall)
-                            creditDestruction(credit, vs, bt.costBuild);
+                            creditDestruction(credit, vs, isSite(b) ? bt.costBuild * siteProgress(b) / kBuildDone : bt.costBuild);
                         if (attacker != -1 && diplomacy(vs, sideByte) == 2) breakAlliance(vs, sideByte);
                         b.attackerIndex = firer;
                         b.attackerSide = static_cast<std::uint8_t>(attacker);
@@ -1011,6 +1017,13 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
             if (!amount(ut.armorType, px - px16(u.posX), py - px16(u.posY), udmg)) continue;
             if (u.experience) udmg = veterancy::adjust(udmg, -veteranBonuses(u).armour);
             const std::int32_t dmg = static_cast<std::int32_t>(udmg);
+            // A wandering worm goes back to sleep below half health.
+            // Count only the hit crossing that line, even on an overkill.
+            const int retreat = int(ut.hitPoints >> 1);
+            if (!notWorm && attacker >= 0 && attacker < kMaxSides && w != spiceWeapon && dmg > 0 &&
+                u.health >= retreat && dmg > u.health - retreat)
+                battleEvents_[attacker].worm = true;
+            const bool hostileGas = deviate && attacker >= 0 && attacker < kMaxSides && diplomacy(attacker, vs) == 1;
             u.flags = uf | kAttacked;
             if (dmg < u.health) {
                 u.health -= dmg;
@@ -1037,6 +1050,12 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
                         if (Unit* n = changeUnitOwner(vs, sideByte, u.index, false)) {
                             n->byte2E = 0xf0;
                             n->flags |= kDeviated;
+                            if (hostileGas) {
+                                const auto& id = T.unitNames[n->type];
+                                const std::string_view name(id, std::find(id, id + sizeof id, '\0') - id);
+                                if (name.ends_with(" TANK") || name == "DEVASTATOR" || name == "DEVIATOR")
+                                    battleEvents_[attacker].deviation = true;
+                            }
                         }
                     }
                 }
@@ -1216,7 +1235,7 @@ bool World::getRandomAdjacentTileExt(int& x, int& y) { return getRandomAdjacentT
 // in total.
 void World::releaseSurvivors(Building& b) {
     const auto& t = buildingTemplate(b);
-    if (!(t.flags & building_flags::kSelectable) || (b.flags & building_flags::kNoSurvivors)) return;
+    if (!(t.flags & building_flags::kSelectable) || (b.flags & (building_flags::kNoSurvivors | building_flags::kSite))) return;
     b.flags |= building_flags::kInfantryReleased;
     const int x0 = static_cast<std::int16_t>(div32(px16(b.posX)));
     const int y0 = static_cast<std::int16_t>(div32(px16(b.posY) - t.artHeight));

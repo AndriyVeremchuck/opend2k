@@ -26,6 +26,8 @@
 //     translation's per the Russian text option), the speech from OpenD2K's generated AI voice set when present (the
 //     optional ru-ai-voices download, or tools/voice/gen_ru_ai.py: <pref path>/Voices/ru-ai/GAMESFX/*.AUD, PC names;
 //     docs/ai-voices.md), else / for lines it lacks English; the translation's Russian-dubbed movies, else English.
+//   Korean (한국어) uses a UTF-8 overlay and the bundled Noto Sans KR subset for Hangul.
+//   Polish (Polski) uses a UTF-8 overlay. The Play font covers Polish letters in bitmap menus.
 //   Dutch (Nederlands) — OpenD2K's own Dutch text (assets/lang/nl/text_nl.tsv) over the English Text.UIB in CP1252.
 //     The English bitmap fonts include its accents (ë é ï). Speech uses the Emperor's Dutch lines and the optional
 //     nl-ai-voices pack for stock lines, with English fallback. Cutscenes use English.
@@ -47,21 +49,21 @@
 
 namespace d2k::formats::lang {
 
-enum class Id { English, French, German, Spanish, RussianPs1, RussianPc, Russian, Ukrainian, ChineseSimplified, Dutch };
-constexpr int kCount = 10;
+enum class Id { English, French, German, Spanish, RussianPs1, RussianPc, Russian, Ukrainian, ChineseSimplified, Dutch, Korean, Polish };
+constexpr int kCount = 12;
 // The order of the language lists: the plain Русский (always offered) before the entries that need the player's files.
 constexpr std::array<Id, kCount> kAll = {Id::English, Id::French, Id::German, Id::Spanish, Id::Russian, Id::RussianPs1, Id::RussianPc,
-                                        Id::Ukrainian, Id::ChineseSimplified, Id::Dutch};
+                                        Id::Ukrainian, Id::ChineseSimplified, Id::Dutch, Id::Korean, Id::Polish};
 
-const char* code(Id id);                       // settings value: "en", "fr", "de", "es", "ru-ps1", "ru-pc", "ru", "uk", "zh-CN", "nl"
+const char* code(Id id);                       // settings value: "en", "fr", "de", "es", "ru-ps1", "ru-pc", "ru", "uk", "zh-CN", "nl", "ko-KR", "pl"
 std::optional<Id> fromCode(const std::string& code);  // also "ua" = Ukrainian, "ru-ai" (before 0.0.6) = Russian
 const char* nativeName(Id id);                 // UTF-8: "Français", "Русский (PS1)", ...
 const char* englishName(Id id);                // ASCII: "French", "Russian (PS1)", ...
-int codepageOf(Id textLanguage);               // 1252 (also Dutch), 1251 (Russian, Ukrainian) or UTF-8 (Simplified Chinese)
+int codepageOf(Id textLanguage);               // 1252 (also Dutch), 1251 (Russian, Ukrainian) or UTF-8 (Simplified Chinese, Korean, Polish)
 // The Russian languages: their text is the translation's (Fargus, + the fixes overlay).
 bool isRussian(Id id);
 // The file-name suffix of OpenD2K's own localized texts (campaigns/<name>/E1V1.<suffix>.ini): "" for English, "fr", "de", "es",
-// "ru" (all the Russian languages), "uk", "zh-CN", "nl". docs/campaign-localization.md.
+// "ru" (all the Russian languages), "uk", "zh-CN", "nl", "ko-KR", "pl". docs/campaign-localization.md.
 const char* campaignSuffix(Id id);
 // The name as bytes for a font of `codepage`: the native name when it can be written in it,
 // else the English one ("Русский (PS1)" in CP1251; "Russian (PS1)" for a Latin font).
@@ -191,6 +193,7 @@ struct Sources {
     std::string ukOwnText;         // OpenD2K's own Ukrainian text (text_uk.tsv, "" = none)
     std::string ukVoicesDir;       // the Ukrainian AI voice set's GAMESFX folder (<pref>/Voices/uk-ai; "" = none)
     std::string zhVoicesDir;       // the Simplified Chinese AI voice set's GAMESFX folder (<pref>/Voices/zh-ai; "" = none)
+    std::string koOwnText;         // Korean UTF-8 overlay, available with the bundled Hangul font
     std::string zhOwnText;         // OpenD2K's bundled Simplified Chinese text (text_zh-CN.tsv, "" = none or no font)
     std::string nlOwnText;         // OpenD2K's own Dutch text (text_nl.tsv, "" = none)
     std::string nlVoicesDir;       // the Dutch AI voice set's GAMESFX folder (<pref>/Voices/nl-ai; "" = none)
@@ -207,6 +210,7 @@ struct Sources {
     // text, voices and sidebar art come from Text.UIB, GAMESFX/ and ui_<LNG>.r16, and it is the default language
     // while the player has not chosen one. English for the Gruntmods data and the US CD.
     Id stockLanguage = Id::English;
+    std::string plOwnText;         // Polish text overlay (text_pl.tsv, UTF-8)
 };
 
 // What a language can offer with the given sources. Missing parts fall back to English.
@@ -230,7 +234,7 @@ struct Resolved {
     std::string textUib;     // "" = the base Text.UIB only
     std::string textOverlayUib;  // applied over textUib by key before the merge ("" = none): the
                                  // Russian text fixes (docs/russian-translation-review.md)
-    std::string ownTextTsv;  // OpenD2K's own text (text_ru.tsv / text_uk.tsv / text_zh-CN.tsv / text_nl.tsv) instead of textUib ("" = none)
+    std::string ownTextTsv;  // OpenD2K's bundled text_<language>.tsv overlay ("" = none)
     RuText ruText = RuText::Fixes;  // the Russian text actually used (when sel.text is Russian)
     bool bitmapCyrillic = false;    // the bitmap fonts have Cyrillic glyphs (the Fargus fonts)
     std::string fontFnt, fontColFnt, fontBin;  // "" = the data folder's FONT.FNT / FONTCOL.FNT / bin/FONT.BIN

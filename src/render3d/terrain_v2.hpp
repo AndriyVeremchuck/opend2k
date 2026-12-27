@@ -28,6 +28,8 @@
 #include "render3d/light_buffer.hpp"
 #include "render3d/lights.hpp"
 #include "render3d/math3d.hpp"
+#include "render3d/model_texture.hpp"
+#include "render3d/shader_blobs.hpp"
 #include "render3d/terrain_guide.hpp"
 
 #include <SDL3/SDL.h>
@@ -35,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -94,7 +97,8 @@ public:
     // nullptr (with a log line) when the assets or the pipelines are missing.
     // aniso: anisotropic filtering of the material textures (1 = off).
     static std::unique_ptr<DesignedTerrain> create(SDL_GPUDevice* dev, SDL_GPUTextureFormat color,
-                                                   SDL_GPUTextureFormat depth, SDL_GPUSampleCount samples, int aniso = 8);
+                                                   SDL_GPUTextureFormat depth, SDL_GPUSampleCount samples, int aniso = 8,
+                                                   bool androidLow = false);
     ~DesignedTerrain();
     DesignedTerrain(const DesignedTerrain&) = delete;
     DesignedTerrain& operator=(const DesignedTerrain&) = delete;
@@ -105,11 +109,16 @@ public:
     // Designed or Designed (faithful). Before prepareGuide() / build().
     void setStyle(TerrainStyle s) { style_ = s; }
     TerrainStyle style() const { return style_; }
+    int aniso() const { return aniso_; }  // of the ground's textures, 1 = off (Quality)
+    bool androidLow() const { return androidLow_; }
     // Faithful: reads the layout guide from the map's tiles - call it before Terrain::build,
     // which takes its relief from the guide. nullptr for Designed, or when the tiles cannot be
     // classified (the map then gets the Designed layout). reimagined (3D): the guide's heights for the
     // Reimagined relief (TerrainGuide::Params::reimagined; Terrain::setReimagined must match).
     const TerrainGuide* prepareGuide(const game::World& w, const render::TileAtlas* atlas, bool reimagined = false);
+    // Scripted bridge changes: 0 = the layout this terrain was built from, else a hash of the current one
+    // (LayoutSettle waits for it to stop changing). cell: a changed cell.
+    std::uint64_t crossingsPending(const game::World& w, const render::TileAtlas* atlas, int* cell = nullptr) const;
     // Decoration props (render/decor_props.hpp): the cells under a drawn prop (w * h of the next world built; nullptr
     // = none) - no boulder field there. Before prepareGuide().
     void setPropMask(const std::vector<std::uint8_t>* mask) { propMask_ = mask; }
@@ -144,7 +153,10 @@ public:
     // Mean colour (0..255, 3 floats per tile) of every tile of an atlas: build()'s tileRgb.
     static std::vector<float> tileMeans(const render::TileAtlas* atlas);
     // Uploads (its own copy pass) and mip generation, before the render pass.
-    void prepare(SDL_GPUCommandBuffer* cmd);
+    // Until finishUpload(true), retain all sources for a retry, including the first material upload.
+    // False: a texture or a staging buffer is missing (nothing is marked as uploaded; the next call tries again).
+    bool prepare(SDL_GPUCommandBuffer* cmd);
+    void finishUpload(bool submitted);
 
     struct Frame {
         TerrainPatch patch;
@@ -212,6 +224,18 @@ public:
     // draw calls.
     int draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer* vb, SDL_GPUBuffer* ib,
              std::uint32_t indexCount, const Frame& f, std::uint32_t firstIndex = 0, const RockSet* rocks = nullptr);
+    // The ground in parts (render3d/ground_cache.*), the faithful terrain only. bindGround: the pipeline, its uniforms and
+    // textures for f; the caller binds the mesh and draws what it wants of it. Direct = as draw(); Lit = the look from the
+    // cached tiles, lit as ever; Bake = the look without light, into the tiles (seen from above: f.viewProj).
+    enum class GroundPass { Direct, Lit, Bake };
+    struct GroundTiled {
+        SDL_GPUTexture *a = nullptr, *b = nullptr, *page = nullptr;
+        SDL_GPUSampler* sampler = nullptr;
+        float u[2][4] = {};  // F3U::tiles
+    };
+    bool ensureTiledPipelines(SDL_GPUTextureFormat a, SDL_GPUTextureFormat b);  // of the tiles' two textures
+    bool bindGround(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const Frame& f, GroundPass which, const GroundTiled* tiled = nullptr);
+    int drawRocks(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const Frame& f, const RockSet* rocks);
     // fog2.w of the terrain / rock / clutter fragment blocks: 0 no shroud, 1 shroud, 2 no shroud and no edge
     // fade (the 2D bake), 3 shroud without the edge fade (the world beyond the map is drawn there).
     static float surroundFog2(const Frame& f);
@@ -226,6 +250,9 @@ public:
     void cullRocks(const Mat4& viewProj, const Mat4* lightVP);
     const RockSet* viewRocks() const { return culled_ ? &viewSet_ : nullptr; }
     const RockSet* shadowRocks() const { return culledShadow_ ? &shadowSet_ : nullptr; }
+    bool crossingAt(int x, int y) const {
+        return !guide_.crossings().empty() && guide_.crossings()[std::size_t(y) * cw_ + x] != 0;
+    }
     int rockCount() const { return int(inst_.size()); }
     const std::vector<RockInst>& rocks() const { return inst_; }  // sorted by type (layer)
     // The map's colour (0..255, the colour lock's target) of a Material (render3d/ground_clutter.* takes its palette).
@@ -244,12 +271,18 @@ private:
     void computeTints(const game::World& w, const std::vector<float>& tileRgb);
     void faithfulLook(const std::vector<float>& tileRgb);  // faithful: colour targets + the F3U block
     bool ensureFaithPipeline();
+    SDL_GPUGraphicsPipeline* groundPipeline(ShaderId shader, Uint32 samplers, std::initializer_list<SDL_GPUTextureFormat> targets, const char* name);
+    SDL_GPUGraphicsPipeline *litPipe_ = nullptr, *bakePipe_ = nullptr;  // ensureTiledPipelines
+    bool tiledTried_ = false;
 
 
     SDL_GPUDevice* dev_;
     // CPU data waiting for the first upload.
-    static constexpr int kTex = 1024;
     std::vector<std::uint32_t> albedoCpu_[kLayers], normalCpu_[kLayers], rockTexCpu_[kRockTypes];
+    // The same in blocks where the GPU has them (init): a quarter, of the rocks an eighth, of the memory. (The normals as two
+    // channels: no shader uses the third.)
+    std::array<PreparedTexture, kLayers> albedoBc_, normalBc_;
+    std::array<PreparedTexture, kRockTypes> rockBc_;
     std::vector<float> rockVerts_;  // pos3 nrm3 uv2 per vertex, triangle lists of all types
     std::uint32_t rockFirst_[kRockTypes] = {}, rockCount_[kRockTypes] = {};
     float rockHeight_[kRockTypes] = {};  // mesh height (px) at scale 1 (1 unit = 32 px wide)
@@ -289,7 +322,7 @@ private:
     TerrainGuide guide_;
     const std::vector<std::uint8_t>* propMask_ = nullptr;
     float faithU_[13][4] = {};                  // the map's part of the F3U block of terrain3_fs
-    bool guideDirty_ = false;
+    bool guideDirty_ = false, uploadRecorded_ = false;
 
     // GPU.
     SDL_GPUGraphicsPipeline* terrainPipe_ = nullptr;
@@ -301,6 +334,7 @@ private:
     SDL_GPUTexture* albedoArr_ = nullptr;
     SDL_GPUTexture* normalArr_ = nullptr;
     SDL_GPUTexture* rockArr_ = nullptr;
+    void ensureMapTextures();  // (re)creates whichever of the three is missing
     SDL_GPUTexture* splatATex_ = nullptr;
     SDL_GPUTexture* splatBTex_ = nullptr;
     SDL_GPUTexture* spiceTex_ = nullptr;
@@ -312,6 +346,7 @@ private:
     SDL_GPUTextureFormat colorFormat_ = SDL_GPU_TEXTUREFORMAT_INVALID, depthFormat_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUSampleCount samples_ = SDL_GPU_SAMPLECOUNT_1;
     int aniso_ = 8;
+    bool androidLow_ = false;
     SDL_GPUTexture* guideTex_ = nullptr;
     SDL_GPUSampler* guideSampler_ = nullptr;
     SDL_GPUSampler* guideMirror_ = nullptr;  // the guide mirrored across the map's edge (the world beyond the map)

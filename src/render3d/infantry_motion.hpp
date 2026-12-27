@@ -42,6 +42,8 @@ private:
     float seed_ = 0, breath_ = 0, rest_ = 0, crawl_ = 0, blinks_ = 0;
     float gather_ = 0;  // weight of the moving crawl, driven by distance since going low
     float pace_ = 0, stride_ = 0, yawRate_ = 0;
+    float swingPace_ = 0;  // speed of the ongoing step in leg lengths per second
+    float contact_ = .57f;  // share of one stride with this foot on the ground
     float remaining_ = 0, blend_ = 1, drawnYaw_ = 0;
     float expression_ = 0;  // fade with the body between procedural motion and authored clips
     float plantTransition_ = 0;  // blend duration for a drop, rise or change of stance
@@ -54,6 +56,8 @@ private:
         float first = 0;  // initial support (-1), first swing's starting phase (>0), or a normal stride (0)
     } feet_[2];
     float duck_ = 0, halfWidth_ = 0, release_ = 0;
+    double rotorTime_ = 0;
+    float rotorPhase_ = 0, rotorSpeed_ = 0;
     float lowering() const;
     int pivot_ = -1;
     float pivotTime_ = 0, plantLead_ = 0;
@@ -91,6 +95,7 @@ private:
         float upper, lower;
         Vec3 armPivot, cuff, hand;  // elbow and wrist at bind, then wrist in the ready pose
         float sleeve, fore;
+        bool loaded;    // a case or tool hangs from this wrist
         Mat4 contact;  // wrist in the carried object's frame
         std::vector<Vec3> tread;  // contact points along the bottom of the boot
     };
@@ -101,6 +106,10 @@ private:
     std::vector<Joint> joints_;  // parent first, excluding visibility and effects
     Limb limbs_[2]{};
     int pelvis_ = -1, chest_ = -1, head_ = -1, carry_ = -1, light_ = -1;
+    int rotor_ = -1;  // optional spinning cluster, child of the carried prop
+    struct FeedLink { int node; Vec3 pin; };
+    std::vector<FeedLink> links_;
+    void feed(float* palette, float motion) const;
     Vec3 hips_, waist_, neck_, lightPivot_;
     // Pivot between the hands and lateral half-width in the ready pose.
     Vec3 loadCentre_{};

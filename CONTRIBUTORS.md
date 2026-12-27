@@ -10,10 +10,15 @@ Thank you to everyone who helps make OpenD2K better. Public handles only (as on 
 | aurimasAPG | macOS App Translocation crash: analysis and fix (issue #22, PR #23) | 0.0.4 | `Co-authored-by: aurimasAPG <187844014+aurimasAPG@users.noreply.github.com>` |
 | akiamuradev (Artem) | Russian localization: briefings, descriptions, UI coverage, localized map names, Play font for Russian on Enhanced campaign screens (PR #39) | 0.0.5 | `Co-authored-by: akiamuradev <106972261+akiamuradev@users.noreply.github.com>` |
 | morfidon | Double-click selects units of the same type (PR #42); building names on hover in the Enhanced HUD (PR #43); Starport retries blocked deliveries (PR #44); faster Modern-movement route search (PR #45); one serialization for the multiplayer sync hash and desync snapshot (PR #46) | 0.0.5 | `Co-authored-by: morfidon <57798071+morfidon@users.noreply.github.com>` |
-| rodion-dolin | Android: 3D terrain assets packed into the APK and loaded from it (PR #47, issue #40); stereo 3D output with the shared multi-view rendering architecture, eye-aware screen-space effects, per-view depth reuse and the once-per-frame model sort (PR #75, #76); native stereo composition on Meta Horizon OS (PR #84) | 0.0.5, 0.0.6, 0.0.7 | `Co-authored-by: rodion-dolin <1239394+rodion-dolin@users.noreply.github.com>` |
+| rodion-dolin | Android: 3D terrain assets packed into the APK and loaded from it (PR #47, issue #40); stereo 3D output with the shared multi-view rendering architecture, eye-aware screen-space effects, per-view depth reuse and the once-per-frame model sort (PR #75, #76); native stereo composition on Meta Horizon OS (PR #84), Quest pointer mapping (GitHub #142, PR #143) | 0.0.5, 0.0.6, 0.0.7, 0.0.8 | `Co-authored-by: rodion-dolin <1239394+rodion-dolin@users.noreply.github.com>` |
 | fritzone | GCC 12 build fix: compile-time joined Metal shader sources (PR #49) | 0.0.5 | `Co-authored-by: fritzone <736764+fritzone@users.noreply.github.com>` |
 | nitogel (Kyrylo Liehotin) | Ukrainian language: game text with own briefings and unit / building descriptions, the Enhanced interface and option descriptions, the Emperor campaign texts and announcer voice, Ukrainian transliteration for bitmap pages, the Ukrainian AI voice generator and the Ukrainian AI voices pack itself (PR #70; GPL-3.0-or-later with the app-store permission) | 0.0.6 | `Co-authored-by: nitogel <10072011+nitogel@users.noreply.github.com>` |
 | zhouyq | Simplified Chinese language: game text with own briefing summaries and unit / building descriptions, the Enhanced and Original interface with option descriptions, the Emperor campaign texts, Noto Sans SC packaging, Unicode text input, UTF-8 names / chat / room titles on the wire, save and name encodings (PR #72; GPL-3.0-or-later with the app-store permission) | 0.0.6 | `Co-authored-by: zhouyq <1088647+zhouyq@users.noreply.github.com>` |
+| colus001 (Seokjun Kim) | Korean text, Emperor campaign, editor support and Hangul font (PR #108) | 0.0.8 | `Co-authored-by: Seokjun Kim <2831540+colus001@users.noreply.github.com>` |
+| ozy24 | Audio devices with more than 8 channels open as stereo: the crash on Linux is gone (PR #111) | 0.0.8 | `Co-authored-by: ozy24 <24205522+ozy24@users.noreply.github.com>` |
+| nubian-sk | Vulkan resources recycled while a mission loads: no more "Too many open files" on Linux (PR #113) | 0.0.8 | `Co-authored-by: nubian-sk <114243766+nubian-sk@users.noreply.github.com>` |
+| HarmHero (Harmen ter Horst) | iPad with a keyboard and trackpad: Touch buttons option, edge scrolling, Invert trackpad scroll, turning the 3D camera with the trackpad (PR #132, #133) | 0.0.8 | `Co-authored-by: HarmHero <5198093+HarmHero@users.noreply.github.com>` |
+| micach | Polish text, Emperor campaign and editor support (PR #121). Interface width on very wide screens (PR #117); SpaceMouse camera on Windows (PR #118); 3D camera that can centre targets near the map's edge (PR #120); options by topic: the grouping, the layout and its translations (PR #119, rebuilt on the 0.0.8 menu) | 0.0.8 | `Co-authored-by: micach <11091638+micach@users.noreply.github.com>` |
 
 ## Game data values
 
@@ -34,51 +39,111 @@ links their profiles (docs: the release checklist, export step).
 
 | Handle | What | Where | Release |
 |---|---|---|---|
-| Random Bystander and TAK02 | silhouettes of own units hidden behind buildings | Discord #suggestions | 0.0.7 (in development) |
-| CTLN7 and Module | bolder selection marks and a ground halo for small infantry | Discord #suggestions | 0.0.7 (in development) |
-| DaveKing12345 | unit names when pointing at a unit | GitHub #96 | 0.0.7 (in development) |
-| TAK02 and Nixon | keeping the low-poly soldiers available in the Previous models option | Discord #suggestions | 0.0.7 (in development) |
-| Nixon and Slon | feedback on the first-run setup guide | Discord | 0.0.7 (in development) |
-| TAK02 and Nixon | the low-poly soldiers kept as an option | Discord #suggestions | 0.0.7 (in development) |
-| strategyfun and TAK02 | 3D decoration props: the wrecks, ruins, bones and the worm skeleton of the original tiles kept as 3D props | YouTube co-op stream (strategyfun), Discord #general (TAK02) | 0.0.7 (in development) |
-| omnisightseeing, TAK02, Qbert and X3M | the barracks rework: eagle wings and talons, diagonal gates, the ram's support, nostrils and red eyes | Discord barracks thread | 0.0.7 (in development) |
-| Nixon | a soft fade at the edge of the map | Discord #suggestions | 0.0.7 (in development) |
-| willow3100 | support for the French CD version: French, German and Spanish CDs are recognised as their language | GitHub #101 | 0.0.7 (in development) |
-| MrChaser and strategyfun | AI: Modern flank attacks, waves that stop falling back, home defence and allied computer players attacking together | YouTube co-op stream, 2026-12-14 | 0.0.7 (in development) |
-| disorderforever-cmd | an AI that scales to the player's strength ("AI strength: Scale to player") | GitHub #90 | 0.0.7 (in development) |
-| DaveKing12345 | a "Build speed" game rule; switching the multiplayer-only units off | GitHub #86, #88 | 0.0.7 (in development) |
-| MrChaser and strategyfun | idle harvesters going back to work (game rule) | YouTube co-op stream, 2026-12-14 | 0.0.7 (in development) |
-| Pirate667 | several armies on one start position (game rule "Start positions: Shared") | Discord #suggestions | 0.0.7 (in development) |
-| Duke Falcon | the starport order limit, now also "6 per starport" | Dune2k forum | 0.0.7 (in development) |
-| PKgamer425 | frame limit lost after switching away from the game | GitHub #89 | 0.0.7 (in development) |
-| Ax! | full Options from the Original main and pause menus, plus Enhanced skirmish setup with Original graphics | Discord #bug-reports | 0.0.7 (in development) |
-| Nixon and TAK02 | building power in the build cards, plus game speed steps from Nixon | Discord | 0.0.7 (in development) |
-| MrChaser, strategyfun and CTLN7 | clickable starting positions online and in offline team games | YouTube co-op stream, Discord | 0.0.7 (in development) |
-| DaveKing12345 | house emblems, numbered flags and individual skirmish opponents | GitHub #85 | 0.0.7 (in development) |
-| DaveKing12345 | building power and construction times for buildings and units | GitHub #95 | 0.0.7 (in development) |
-| MrChaser and strategyfun | co-op ping wheel and drawing routes for allies | YouTube co-op stream, 2026-12-14 | 0.0.7 (in development) |
+| Project owner | lighter 3D on Android and Galaxy A16 performance testing | Project feedback | 0.0.8 |
+| omnisightseeing, X3M and TAK02 | feedback on the eagle and ram above the barracks | Discord, barracks thread | 0.0.8 |
+| BouldozeR92 | feedback on the barracks | YouTube | 0.0.8 |
+| bjorntrollgesicht1144 | vehicles that drove around enemy infantry, harvesters circling around two refineries, game speeds between 125 and 300 % | YouTube | 0.0.8 |
+| luca_hime | harvesters stuck at refineries | Discord #suggestions | 0.0.8 |
+| EvilNecroid | feedback on the sandworm's shape | YouTube | 0.0.8 |
+| mesarthim640 | asked for an older look for the sandworm | YouTube | 0.0.8 |
+| Slon | keeping the health bar setting in the classic view and spotting missed clicks on units | Discord | 0.0.8 |
+| TAK02Channel | feedback on the moving sandworm | YouTube | 0.0.8 |
+| AnnihiIator | a switch for the sandworm's electrical sound | YouTube | 0.0.8 |
+| CZpersi | gaps between walls and towers | YouTube | 0.0.8 |
+| Tempgame | long press to attack-move on touch screens | Discord | 0.0.8 |
+| Tempgame | the fps line hidden by a curved phone screen, and speed results for Enhanced, 3D Classic and 3D | Discord | 0.0.8 |
+| RandyArmy | split screen for two players | YouTube 0.0.6 | 0.0.8 |
+| kruhol | split screen co-op with two controllers on one big screen | Discord | 0.0.8 |
+| mmagaszd-byte | reported Android Vulkan failures with Enhanced and 3D graphics | GitHub #73 | 0.0.8 |
+| megamaxs1234 | reported a startup crash with Enhanced graphics on Android and provided a log | GitHub #110 | 0.0.8 |
+| Tempgame | supplied Android logs that isolated the Vulkan failure during graphics previews, and tested the graphics settings on a phone with a small graphics chip | Discord | 0.0.8 |
+| GreenIsNikola | spotted blast marks on the ground after a mission restart | YouTube | 0.0.8 |
+| Tboring4 | reported smoke and scorch marks left behind after restarting Atreides mission 3 on Linux | GitHub #103 | 0.0.8 |
+| CTLN7 | solo skirmishes that always began at the same start position | Discord #suggestions | 0.0.8 |
+| TheVekToR and CTLN7 | walls in a line, now dragged with Construction: On site | Discord #general | 0.0.8 |
+| X3M and TAK02 | walls that are placed first and then built piece by piece, the idea behind Construction: On site | Discord, "Wall repair" thread | 0.0.8 |
+| Nanakio and Module | building without concrete slabs, part of Construction: On site | Discord | 0.0.8 |
+| mrcalhoun, CTLN7, X3M and feda | the option to hide the skirmish timer, and what it is for | Discord | 0.0.8 |
+| Slon | single orders before endless ones in the extended production queue | Discord #general-ru | 0.0.8 |
+| bouldozer | the launcher ignoring portable mode | Discord #general, #suggestions | 0.0.8 |
+| nithanoz | the button that restores the default settings, and choosing the launcher's install folder | Discord | 0.0.8 |
+| Noctis4822 | menu, loading and briefing text too small on a wide phone | GitHub #109 | 0.0.8 |
+| CTLN7 | missed MCV deployment clicks near the edge or just after selection | Discord #bug-reports | 0.0.8 |
+| CTLN7 | health bar placement in Enhanced 2D | Discord #bug-reports | 0.0.8 |
+| darthskarr8975 | light infantry carrying a minigun with a top grip and flexible ammunition feed | YouTube 0.0.6 | 0.0.8 |
+| DaveKing12345 | Imperial Palace picture and Emperor house identity in skirmish and multiplayer | GitHub #87 | 0.0.8 |
+| darthskarr8975 | a visible starship on the Imperial Palace | YouTube | 0.0.8 |
+| disorderforever-cmd, Slon, Mihail, ДжекКовальский | checking when tanks fire on the PC and PlayStation versions | GitHub #90, Discord and YouTube | 0.0.8 |
+| CTLN7 and X3M | Repair Pad rally point, now also used for optional return flights | Discord | 0.0.8 |
+| strategyfun | infantry running at normal game speed | YouTube co-op stream, relayed by the owner 2026-12-24 | 0.0.8 |
+| MrChaser and strategyfun | a sharper view of the original production icons | YouTube co-op stream, 2026-12-14 | 0.0.8 |
+| MrChaser and strategyfun | the tiles a building needs shown on the redesigned building cards | co-op stream, told by the owner 2026-12-24 | 0.0.8 |
+| MrChaser and strategyfun | the repair pad's arms weld in different places | co-op stream, told by the owner 2026-12-24 | 0.0.8 |
+| MrChaser and strategyfun | hidden bases given away in multiplayer by a right click and by the sound of shots | co-op stream, told by the owner 2026-12-24 | 0.0.8 |
+| MrChaser and strategyfun | headlights that shine from the lamps, build icons that were hard to find in the options (the Interface tab) | co-op stream, told by the owner 2026-12-24 | 0.0.8 |
+| Project owner | online map and mission library, campaign editing with branching routes | project brief | 0.0.8 |
+| Project owner, Nixon and Slon | setup guide and feedback on making new options easier to find | project brief and Discord | 0.0.8 |
+| Project owner | Atreides, Harkonnen and Ordos palaces, damage and the Death Hand launch | project brief | 0.0.8 |
+| The owner | giving an MCV to an ally in a team skirmish | project feedback | 0.0.8 |
+| A YouTube viewer | dispatch harvesters to nearby spice after unloading, with separate destinations | YouTube via the owner, 2026-12-08 | 0.0.8 |
+| Project owner | a working economy and active starting forces for the mission's side in Play as | Project discussion, 2026-12-11 | 0.0.8 |
+| Luca and TAK02 | Extended mission checks for Your house | Discord #suggestions, original idea and feedback | 0.0.8 |
+| X3M and TAK02 | the discussion about seeing construction in stages, including a separate proposal for walls | Discord, Wall repair | 0.0.8 |
+| Project owner | local achievements for campaigns, exploration and battles | Project discussion, 2026-12-06 | 0.0.8 |
+| Project owner | requests for support, production and supplies from computer allies | Project discussion, 2026-12-09 | 0.0.8 |
+| Project owner | locally generated subtitles for cutscenes, including English | Project discussion, 2026-12-08 | 0.0.8 |
+| Project owner | Imperial Guard tank and Original-style sprites for new units | project brief | 0.0.8 |
+| Qbert | walking out through the angled barracks doors | Discord barracks thread | 0.0.8 |
+| TheVekToR | reported the canyon bridge hidden by ruins and the missing crossings in Enhanced and 3D | Discord #bug-reports | 0.0.8 |
+| TAK02 and Luca | mod manager with separate folders, switches and priority order | Discord #mods, Mod-Manager | 0.0.8 |
+| Random Bystander | sound pack support, including loose replacement sounds | Discord #general | 0.0.8 |
+| The owner | automatic PS1 models and disc import on the 3D Classic tab | Project feedback | 0.0.8 |
+| The owner | launcher display scaling on Windows | Project feedback | 0.0.8 |
+| Random Bystander and TAK02 | silhouettes of own units hidden behind buildings | Discord #suggestions | 0.0.7 |
+| CTLN7 and Module | bolder selection marks and a ground halo for small infantry | Discord #suggestions | 0.0.7 |
+| DaveKing12345 | unit names when pointing at a unit | GitHub #96 | 0.0.7 |
+| TAK02 and Nixon | keeping the low-poly soldiers available in the Previous models option | Discord #suggestions | 0.0.7 |
+| Nixon and Slon | feedback on the first-run setup guide | Discord | 0.0.7 |
+| TAK02 and Nixon | the low-poly soldiers kept as an option | Discord #suggestions | 0.0.7 |
+| strategyfun and TAK02 | 3D decoration props: the wrecks, ruins, bones and the worm skeleton of the original tiles kept as 3D props | YouTube co-op stream (strategyfun), Discord #general (TAK02) | 0.0.7 |
+| omnisightseeing, TAK02, Qbert and X3M | the barracks rework: eagle wings and talons, diagonal gates, the ram's support, nostrils and red eyes | Discord barracks thread | 0.0.7 |
+| Nixon | a soft fade at the edge of the map | Discord #suggestions | 0.0.7 |
+| willow3100 | support for the French CD version: French, German and Spanish CDs are recognised as their language | GitHub #101 | 0.0.7 |
+| MrChaser and strategyfun | AI: Modern flank attacks, waves that stop falling back, home defence and allied computer players attacking together | YouTube co-op stream, 2026-12-14 | 0.0.7 |
+| disorderforever-cmd | an AI that scales to the player's strength ("AI strength: Scale to player") | GitHub #90 | 0.0.7 |
+| DaveKing12345 | a "Build speed" game rule; switching the multiplayer-only units off | GitHub #86, #88 | 0.0.7 |
+| MrChaser and strategyfun | idle harvesters going back to work (game rule) | YouTube co-op stream, 2026-12-14 | 0.0.7 |
+| Pirate667 | several armies on one start position (game rule "Start positions: Shared") | Discord #suggestions | 0.0.7 |
+| Duke Falcon | the starport order limit, now also "6 per starport" | Dune2k forum | 0.0.7 |
+| PKgamer425 | frame limit lost after switching away from the game | GitHub #89 | 0.0.7 |
+| Ax! | full Options from the Original main and pause menus, plus Enhanced skirmish setup with Original graphics | Discord #bug-reports | 0.0.7 |
+| Nixon and TAK02 | building power in the build cards, plus game speed steps from Nixon | Discord | 0.0.7 |
+| MrChaser, strategyfun and CTLN7 | clickable starting positions online and in offline team games | YouTube co-op stream, Discord | 0.0.7 |
+| DaveKing12345 | house emblems, numbered flags and individual skirmish opponents | GitHub #85 | 0.0.7 |
+| DaveKing12345 | building power and construction times for buildings and units | GitHub #95 | 0.0.7 |
+| MrChaser and strategyfun | co-op ping wheel and drawing routes for allies | YouTube co-op stream, 2026-12-14 | 0.0.7 |
 | MrChaser and strategyfun | a detailed minimap with terrain and clearer unit markers | YouTube co-op stream, 2026-12-14 | In development |
-| strategyfun and MrChaser | feedback on the Devastator self-destruct effect | YouTube co-op stream, 2026-12-14 | 0.0.7 (in development) |
-| TAK02 | feedback on the moving sand and blue sparks that give away a travelling worm | Discord | 0.0.7 (in development) |
-| TAK02 and Tempgame | how kills count and how quickly units progress | Discord | 0.0.7 (in development) |
-| X3M and pouqya | independent production queues for individual factories and barracks | Discord and YouTube | 0.0.7 (in development) |
-| theholyark4443 and James-nb5fd | feedback on accessing production and construction together | YouTube | 0.0.7 (in development) |
-| LongJohnNova and James-nb5fd | queuing building projects at the Construction Yard | Discord and YouTube | 0.0.7 (in development) |
-| LongJohnNova, CTLN7 and DaveKing12345 | Shift-queued (chained) orders and target lines | Discord and GitHub #97 | 0.0.7 (in development) |
-| Slon | cycling several continuous orders in the requested proportions with Alt+left click | Discord | 0.0.7 (in development) |
-| Slon | attack-move confirmed with the right click in Modern controls (left click cancels) | Discord | 0.0.7 (in development) |
-| Slon | the "Concrete: Not needed" game rule (first "Building decay: Off"): full health without concrete, no decay, no concrete offered | Discord | 0.0.7 (in development) |
-| Slon | reported the pixelated craters on the Enhanced terrain with Classic effects and the grey selection box over the shroud in the 1998 graphics | Discord | 0.0.7 (in development) |
-| CTLN7 and X3M | a rally point for vehicles leaving the Repair Pad | Discord | 0.0.7 (in development) |
-| TAK02 | moving ally transfers away from routine production clicks | Discord | 0.0.7 (in development) |
-| TAK02 | separate hotkeys to recall harvesters and retreat armed units | Discord | 0.0.7 (in development) |
-| CTLN7 | an up arrow for units awaiting a carryall in Enhanced and 3D, cancelling repair or sell on empty ground with Modern controls | Discord | 0.0.7 (in development) |
-| pouqya | optional unit veterancy | YouTube | 0.0.7 (in development) |
-| morfidon | three ranks, promotion feedback and Elite recovery | GitHub #51 | 0.0.7 (in development) |
-| Luca and X3M | promotion by value destroyed and different bonuses for each house | Discord | 0.0.7 (in development) |
-| Luca | the OpenD2K Launcher with one-click updates ("Launcher updater", like CnCNet's) | Discord #suggestions | 0.0.7 (in development) |
-| bladan83 | a larger 3D sandworm with lightning and a longer swallow animation | GitHub #38 | 0.0.7 (in development) |
-| strategyfun and MrChaser | the Engineer's white suit for visibility and the Trooper's shoulder pose | YouTube co-op stream, 2026-12-14 | 0.0.7 (in development) |
+| strategyfun and MrChaser | feedback on the Devastator self-destruct effect | YouTube co-op stream, 2026-12-14 | 0.0.7 |
+| TAK02 | feedback on the moving sand and blue sparks that give away a travelling worm | Discord | 0.0.7 |
+| TAK02 and Tempgame | how kills count and how quickly units progress | Discord | 0.0.7 |
+| X3M and pouqya | independent production queues for individual factories and barracks | Discord and YouTube | 0.0.7 |
+| theholyark4443 and James-nb5fd | feedback on accessing production and construction together | YouTube | 0.0.7 |
+| LongJohnNova and James-nb5fd | queuing building projects at the Construction Yard | Discord and YouTube | 0.0.7 |
+| LongJohnNova, CTLN7 and DaveKing12345 | Shift-queued (chained) orders and target lines | Discord and GitHub #97 | 0.0.7 |
+| Slon | cycling several continuous orders in the requested proportions with Alt+left click | Discord | 0.0.7 |
+| Slon | attack-move confirmed with the right click in Modern controls (left click cancels) | Discord | 0.0.7 |
+| Slon | the "Concrete: Not needed" game rule (first "Building decay: Off"): full health without concrete, no decay, no concrete offered | Discord | 0.0.7 |
+| Slon | reported the pixelated craters on the Enhanced terrain with Classic effects and the grey selection box over the shroud in the 1998 graphics | Discord | 0.0.7 |
+| CTLN7 and X3M | a rally point for vehicles leaving the Repair Pad | Discord | 0.0.7 |
+| TAK02 | moving ally transfers away from routine production clicks | Discord | 0.0.7 |
+| TAK02 | separate hotkeys to recall harvesters and retreat armed units | Discord | 0.0.7 |
+| CTLN7 | an up arrow for units awaiting a carryall in Enhanced and 3D, cancelling repair or sell on empty ground with Modern controls | Discord | 0.0.7 |
+| pouqya | optional unit veterancy | YouTube | 0.0.7 |
+| morfidon | three ranks, promotion feedback and Elite recovery | GitHub #51 | 0.0.7 |
+| Luca and X3M | promotion by value destroyed and different bonuses for each house | Discord | 0.0.7 |
+| Luca | the OpenD2K Launcher with one-click updates ("Launcher updater", like CnCNet's) | Discord #suggestions | 0.0.7 |
+| bladan83 | a larger 3D sandworm with lightning and a longer swallow animation | GitHub #38 | 0.0.7 |
+| strategyfun and MrChaser | the Engineer's white suit for visibility and the Trooper's shoulder pose | YouTube co-op stream, 2026-12-14 | 0.0.7 |
 | hansvangent | trackpad scrolling on Mac (two-finger pan, pinch zoom) | GitHub #9 | 0.0.4 |
 | khaiphamba5991 | attack-move with one press of A | YouTube | 0.0.4 |
 | khaiphamba5991 | smoother leg movement for 3D infantry ("the 3D infantry legs when moving are kinda clunky") | YouTube | 0.0.6 |
@@ -89,7 +154,7 @@ links their profiles (docs: the release checklist, export step).
 | MODDEDbyBACTERIA | Windows 8.1 testing | YouTube | 0.0.4 |
 | JacksonAllan | fullscreen crash, safe start mode, fullscreen resolution, display scaling (Render: Half on Windows, 3D Auto floor, 3D upscale Sharp) | GitHub #7, #3 | 0.0.4, 0.0.6 |
 | JohanW1977 | 3D GPU fallback, campaign start on Linux, fullscreen crash report | GitHub #3 | 0.0.4 |
-| r30413 | feedback on visible muzzle flashes | YouTube | 0.0.7 (in development) |
+| r30413 | feedback on visible muzzle flashes | YouTube | 0.0.7 |
 | X3M | 4K fullscreen report; worms eat thumpers | ModDB forum / Discord | 0.0.4, 0.0.6 |
 | omarh92 | skirmish colour, stealth units hidden in Enhanced / 3D | GitHub #4 | 0.0.4 |
 | conquerer6 | "can't deploy" feedback for a blocked MCV | GitHub #10 | 0.0.4 |
@@ -130,6 +195,12 @@ links their profiles (docs: the release checklist, export step).
 | Nixon | the territory map's Next button skipped missions ("Campaing rewind") | Discord #suggestions | 0.0.6 |
 | l0cal | "you have to play at least the final mission" (Next / campaign completion) | Discord #suggestions | 0.0.6 |
 | crc4430 | the host sends a multiplayer save (.d2kmp) to joiners in the lobby | GitHub #67 | 0.0.6 |
+| Edemcaptain | the multiplayer freeze after ordering a very large group | GitHub #134 | 0.0.8 |
+| PKgamer425 | two mouse pointers in the SteamVR theater | GitHub #107 | 0.0.8 |
+| curryking3 | more game speeds between 125% and 300% | GitHub #138 | 0.0.8 |
+| SgtTibs | vehicles pushing each other away at the Repair Pad, with a video | GitHub #136 | 0.0.8 |
+| nithanoz, Luca and mustafa3428 | the mission's own house stood still when you played another side | Discord #bug-reports, YouTube | 0.0.8 |
+| 13werwolf13 | the editor test that hangs with link-time optimisation, with its cause | GitHub #137 | 0.0.8 |
 | strategyfun and MrChaser | co-op stream: the building placement cursor stayed after the partner placed it; the last enemy harvester should not keep a mission going; the host's lobby settings should be remembered and a match should return to the lobby; transfers to allies; co-op awareness (the partner's placement outline, pings on the minimap); few enemy attacks (AI: Modern became the Enhanced / 3D default); Shared base was too easy (co-op enemy strength) | YouTube stream | 0.0.6 |
 | Module and TAK02 | always one free harvester for a side with a refinery (the "Free harvester when none left" rule) | Discord #suggestions | 0.0.6 |
 | Slovnoslon | "unit ready" only when the queued order is complete; double-click type select with the Original controls | YouTube | 0.0.6 |

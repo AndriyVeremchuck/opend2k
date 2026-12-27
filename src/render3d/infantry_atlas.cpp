@@ -15,7 +15,6 @@
 
 namespace d2k::render3d {
 namespace {
-constexpr int kEmperorHouse = 3;
 }  // namespace
 
 std::unique_ptr<InfantryAtlas> InfantryAtlas::create(SDL_Renderer* renderer, const formats::Templates& t,
@@ -55,8 +54,7 @@ bool InfantryAtlas::gather(const ModelFrame& f, const render::Camera& cam, int w
     const auto& w = *f.world;
     m.ageFacings();
     m.draws_.clear();
-    m.paletteData_.clear();
-    m.frameSlots_.clear();
+    m.beginPalettes();
     constexpr float span = render::InfantrySheet::span;
     const float margin = span * m.infantryScale_;
     const float farX = cam.x + width / cam.zoom + margin, farY = cam.y + height / cam.zoom + margin;
@@ -76,20 +74,20 @@ bool InfantryAtlas::gather(const ModelFrame& f, const render::Camera& cam, int w
             if (!pose.framed || pose.anim < 0 || !std::isfinite(pose.alpha)) continue;
             const auto& map = m.anim_[std::size_t(mi)].frameMap;
             if (!(std::abs(map.anchorX) < span / 2 && std::abs(map.anchorY) < span / 2)) continue;
-            // A newly trained unit appears at the middle of the exit square. Only a
-            // walk out of a friendly, south-facing Emperor barracks (the lion gate) starts
-            // behind its facade; the other houses' barracks keep their current art and exit.
-            // Check the source tile, since the renderer interpolates posY between ticks.
+            // The Enhanced paintings have front-facing cut-outs over the
+            // path. Start behind the lintel and walk into daylight. For the
+            // three houses follow distance, so a blocked exit stays inside.
             render::InfantrySheet::Door door{};
-            if (u.state == game::UnitState::LeavingBuilding && u.animType <= 1 && !u.posZ &&
-                u.targetX == u.blockFromX && u.targetY == u.blockFromY + 1) {
-                const auto step = render::InfantrySheet::leaving(w.gameTicks() - u.bornTick, m.tickPhase_);
-                if (step.remaining > 0) {
-                    int owner = -1, index = -1;
-                    const auto* b = w.buildingAt(u.blockFromX, u.blockFromY, owner, index);
-                    if (b && owner == u.side && m.isBarracksType(b->type) &&
-                        w.sides()[std::size_t(owner)].house == kEmperorHouse)
-                        door = step;
+            if (u.state == game::UnitState::LeavingBuilding && u.animType <= 1 && !u.posZ && u.targetY > 0 &&
+                u.targetX == u.blockFromX && (u.targetY == u.blockFromY + 1 || u.targetY == u.blockFromY)) {
+                int owner = -1, index = -1;
+                const auto* b = w.buildingAt(u.targetX, u.targetY - 1, owner, index);
+                if (b && owner == u.side && m.isBarracksType(b->type)) {
+                    if (game::looksImperial(*b, w.sides()[std::size_t(owner)].house)) {
+                        if (u.targetY == u.blockFromY + 1)
+                            door = render::InfantrySheet::leaving(w.gameTicks() - u.bornTick, m.tickPhase_);
+                    } else if (u.targetX == b->tileX + 1 && u.targetY == b->tileY + 2)
+                        door = render::InfantrySheet::arch(m.rBldName_[std::size_t(b->type)], y, float(b->tileY * 32 + 48));
                 }
             }
             // Drive the planted feet by the very same distance as the sheet. No

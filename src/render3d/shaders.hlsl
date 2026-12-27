@@ -260,7 +260,8 @@ cbuffer TerrainVU : register(b0, space1) {
 
 TVOut terrain_vs(TVIn i) {
     TVOut o;
-    o.pos = mul(tViewProj, float4(i.pos, 1.0));
+    precise const float4 at = mul(tViewProj, float4(i.pos, 1.0));  // (the same in every pipeline: the ground is drawn by two)
+    o.pos = at;
     o.wpos = i.pos;
     o.nrm = i.nrm;
     o.sun = i.sun;
@@ -666,6 +667,13 @@ cbuffer ModelFU : register(b0, space3) {
                        // zw: vehicle wrecks (wreckChar; 0, 0 = a live model)
     float4 mPs1Amb;    // PS1 disc models: rgb = the house ambient (GTE back colour / 4096), w = 1 on
 };
+// modelsolid_fs / modelpbrsolid_fs = model_fs / model_pbr_fs for a model of which nothing is cut out, built up, burnt or
+// left out: they cannot throw a pixel away (models_msl.hpp MODEL_SOLID).
+#if defined(D2K_ENTRY_modelsolid_fs) || defined(D2K_ENTRY_modelpbrsolid_fs)
+#define MODEL_SOLID 1
+#define model_fs modelsolid_fs
+#define model_pbr_fs modelpbrsolid_fs
+#endif
 // Look through the opening at a part underneath the workshop floor. The
 // projection retains parallax. Only rays crossing the well can see the part.
 // frame.xy is the centre, zw the lane direction times the half-width.
@@ -687,18 +695,23 @@ bool WalkPart(float3 wpos) {
 }
 
 float4 model_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
+#ifndef MODEL_SOLID
     if (i.params.w > 0.5 && !front) discard;  // PS1 back curtains: only from behind
     if (mWalkMode.x > 0.5 && WalkPart(i.wpos) != (mWalkMode.x > 1.5)) discard;
+#endif
     float4 c = i.color;
     float emit = 0.0;  // glTF emission folded into the texture alpha (docs/3d-models.md "Emission")
     if (i.params.z > 0.5) {
         const float4 t = ModelTex.Sample(ModelSamp, i.uv);
+#ifndef MODEL_SOLID
         if (t.a < 0.5) discard;
+#endif
         c.rgb *= t.rgb;
         if (mMap.w > 0.0) emit = saturate((1.0 - t.a) * 2.0) * mMap.w;
     }
     // Build-up / selling: the part above the cut is a hologram of cyan scan lines, a warm band glows below it.
     float band = 0.0, rockK = 0.0, liftLight = 1.0;
+#ifndef MODEL_SOLID
     if (mWalkMode.w < 0.0 && mWalkMode.z < 0.0) {
         liftLight = wellLight(i.wpos, mFog.xyz, mWalk, mWalkMode);
     } else if (mWalkMode.z < 0.0) {  // Rise from rock (render/building_rise.hpp): y = the ground clip, -z = the rock dust band, w = its share
@@ -718,6 +731,7 @@ float4 model_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     if (i.pbr.z > 0.5) band = max(band, 0.55 * saturate(1.0 - (i.pbr.z - 1.0) / 2.5));  // Assemble: the cut edge ...
     band = max(band, i.pbr.w);                                                  // ... and the weld seams
+#endif
     const float3 glow = c.rgb / max(max(c.r, max(c.g, c.b)), 0.05);  // the albedo's hue at full brightness
     // Realistic grade (docs/3d-mode.md): the albedo darker; the house colour keeps its strength (an accent).
     const float gk = plGrade.x > 0.0 ? plGrade.x : 1.0;
@@ -729,12 +743,14 @@ float4 model_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
         c.rgb = lerp(c.rgb, saturate(mHouse.rgb * l * 1.8), i.params.x);
     }
     float ember = 0.0;  // vehicle wrecks: a hulk is burnt black-brown, embers glow in it
+#ifndef MODEL_SOLID
     if (mDust.z > 0.0) {
         const float4 wk = wreckChar(c.rgb, mDust.zw, i.params.z > 0.5 ? i.uv * 55.0 : i.wpos.xz * 0.9 + i.wpos.y * 0.7, 0.0);
         if (wk.a < 0.0) discard;
         c.rgb = wk.rgb;
         ember = wk.a;
     }
+#endif
     // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"): broad + creases; x on the sky light, y (a smaller
     // share) on the sun's - and on the pre-lit parts (the buildings' baked bodies), whose texture holds the sun.
     if (rockK > 0.0) c.rgb = lerp(c.rgb, float3(0.50, 0.41, 0.31) * gk, rockK);  // Rise from rock: rock dust on the walls
@@ -846,15 +862,19 @@ float3 PbrNormal(float3 n, float3 wpos, float2 uv, float3 tn) {
 }
 
 float4 model_pbr_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
+#ifndef MODEL_SOLID
     if (i.params.w > 0.5 && !front) discard;
     if (mWalkMode.x > 0.5 && WalkPart(i.wpos) != (mWalkMode.x > 1.5)) discard;
+#endif
     float4 c = i.color;
     float emit = 0.0;
     float4 orm = float4(1.0, 1.0 - i.pbr.x, i.pbr.y, 0.0);
     float3 tn = float3(0.0, 0.0, 1.0);
     if (i.params.z > 0.5) {
         const float4 t = ModelTex.Sample(ModelSamp, i.uv);
+#ifndef MODEL_SOLID
         if (t.a < 0.5) discard;
+#endif
         c.rgb *= t.rgb;
         if (mMap.w > 0.0) emit = saturate((1.0 - t.a) * 2.0) * mMap.w;
         orm = ModelPbrMap.Sample(ModelPbrSamp, i.uv);
@@ -863,6 +883,7 @@ float4 model_pbr_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
         tn = float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
     }
     float band = 0.0, rockK = 0.0, liftLight = 1.0;
+#ifndef MODEL_SOLID
     if (mWalkMode.w < 0.0 && mWalkMode.z < 0.0) {
         liftLight = wellLight(i.wpos, mFog.xyz, mWalk, mWalkMode);
     } else if (mWalkMode.z < 0.0) {  // Rise from rock (render/building_rise.hpp): y = the ground clip, -z = the rock dust band, w = its share
@@ -882,6 +903,7 @@ float4 model_pbr_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     if (i.pbr.z > 0.5) band = max(band, 0.55 * saturate(1.0 - (i.pbr.z - 1.0) / 2.5));  // Assemble: cut edge, weld seams
     band = max(band, i.pbr.w);
+#endif
     const float3 glow = c.rgb / max(max(c.r, max(c.g, c.b)), 0.05);
     // Realistic grade (docs/3d-mode.md): the albedo darker; the house colour keeps its strength (an accent).
     const float gk = plGrade.x > 0.0 ? plGrade.x : 1.0;
@@ -895,6 +917,7 @@ float4 model_pbr_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
         c.rgb = lerp(c.rgb, saturate(mHouse.rgb * l * 1.8), hm);
     }
     float ember = 0.0;  // vehicle wrecks: a hulk is burnt black-brown, embers glow in its seams (the baked occlusion)
+#ifndef MODEL_SOLID
     if (mDust.z > 0.0) {
         const float4 wk = wreckChar(c.rgb, mDust.zw, i.params.z > 0.5 ? i.uv * 55.0 : i.wpos.xz * 0.9 + i.wpos.y * 0.7,
                                     saturate((0.5 - orm.r) * 3.0));
@@ -902,6 +925,7 @@ float4 model_pbr_fs(MVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
         c.rgb = wk.rgb;
         ember = wk.a;
     }
+#endif
     if (rockK > 0.0) c.rgb = lerp(c.rgb, float3(0.50, 0.41, 0.31) * gk, rockK);  // Rise from rock: rock dust on the walls
     float2 sao;  // ambient occlusion: the screen-space term (broad + creases; x sky, y sun), times the baked one when lit
     SSAO_MODEL(ModelPbrSsao, ModelPbrSsaoSamp, i.pos.xy, sao);
@@ -1269,7 +1293,7 @@ cbuffer Terrain3FU : register(b2, space3) {
     float4 t3Guide;        // x cliff height (world px), y guide texels per world px, z 1 = baked from above, w tone relief (px)
     float4 t3Level[5];     // rgb colour of the broken rock's tone level i; a = its upper tone edge (level 4: contour raggedness)
     float4 t3CragTex;      // x 1 / the crag texture's mean luminance, y contrast (gamma), z normal strength, w world px per repeat
-    float4 t3RoughTex;     // x 1 / the rough texture's mean luminance, y contrast (gamma), z, w unused
+    float4 t3RoughTex;     // x 1 / the rough texture's mean luminance, y contrast, z crossings present
     float4 t3Shade;        // a face's tone: x against its top, y + the part by the side it looks to (towards the sun
                            // lighter); z the pale rim's strength, w the share of the original's fine light and dark
     float4 t3Face;         // x gullies (strength), y ledge line, z darker foot (tone units), w contact shadow on the sand
@@ -1286,6 +1310,10 @@ cbuffer Terrain3FU : register(b2, space3) {
     float4 t3Photo[9];     // "Photo terrain": [0] x on, y the scans' share in the colour, z normal strength, w sun sheen;
                            // [1] unused; [2 + layer] rgb = 1 / the scan's mean colour, a = world px per repeat
                            // (layers: 0 sand, 1 ripples, 2 gravel, 3 rock, 4 rough rock, 5 cliff, 6 concrete)
+    float4 t3Tiles[2];     // the ground cache (render3d/ground_tiles.hpp). ground_fs: [0] view depth = dot(xyz, world) + w,
+                           // [1] x pixels per world px at depth 1 x the wanted sharpness, y the filter's footprint, z the code
+                           // of 0 in a tile's normal, w that of 1 above it;
+                           // groundbake_fs: [1] x a tile texel's size as the pixel size the detail fades by, y the scans' footprint
 };
 
 // Reimagined: the macro relief's height (kCliffHeight units) for the guide's height gg (Terrain::reliefHeight).
@@ -1838,7 +1866,195 @@ float4 sandDrift(float3 wpos, float3 gn, float3 eye, float mask, float px) {
     return float4(rib, veil, 0.0, 0.0);
 }
 
+// Render/crossings.hpp cell codes. Along and across are world pixels, so boards,
+// grate bars and kerbs meet across cells and hold still under camera movement.
+float roadLine(float d, float halfWidth, float aa) {
+    return 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, abs(d));
+}
+float roadPhase(float x, float period) {
+    return (frac(x / period + 0.5) - 0.5) * period;
+}
+float4 crossingSurface(float2 p, int tag, float px) {
+    const float aa = clamp(0.53 * px, 0.15, 2.8);
+    const float fine = 1.0 - smoothstep(0.70, 2.45, px);
+    const float2 cell = frac(p / 32.0) * 32.0;
+    const bool stairs = tag < 10, metal = tag >= 32, vertical = stairs || tag >= 64;
+    const int side = tag % 4;
+    const int endCode = (tag % 32) / 4;
+    const float u = vertical ? p.y : p.x, v = vertical ? p.x : p.y;
+    const float grain = vnoise(float2(u * 1.9, v * 0.62)) - 0.5;
+    const float dust = vnoise(p * 0.095 + 7.0) + 0.33 * vnoise(p * 0.33) - 0.65;
+    float alpha = 1.0;
+    float3 col;
+    if (!metal) {
+        const int idx = stairs ? tag - 1 : tag - 10;
+        const float x = float(idx % (stairs ? 3 : 6)) * 32.0 + cell.x;
+        const float y = float(idx / (stairs ? 3 : 6)) * 32.0 + cell.y;
+        const float across = abs((stairs ? x : y) - 48.0);
+        const float along = stairs ? y : x;
+        const float lip = min(along, (stairs ? 96.0 : 192.0) - along);
+        const float width = stairs ? 24.7 : 26.0;
+        const float edge = width - across;
+        const float outer = min(lip - (stairs ? 5.0 : 15.0), edge);
+        alpha = smoothstep(-1.5 - aa, 1.15 + aa, outer + dust * 2.1);
+        const float seam = roadPhase(along, stairs ? 4.0 : 16.0);
+        const float plank = vnoise(float2(floor(along / (stairs ? 4.0 : 16.0)) * 2.7, v * 0.037)) - 0.5;
+        if (stairs) {
+            // Sun-bleached treads between dark stringers. The centre strap
+            // and the rails run the full flight, including the landings.
+            col = float3(0.542, 0.329, 0.161) * (1.0 + 0.53 * plank + 0.53 * grain * fine);
+            col *= 1.0 - 0.69 * roadLine(seam, 0.48, aa) + 0.42 * roadLine(seam + 0.87, 0.3, aa);
+            col *= 1.0 - 0.48 * roadLine(across, 1.1, aa);
+            col += float3(0.31, 0.23, 0.17) * roadLine(across, 0.37, aa);
+        } else {
+            // Sandstone slabs, fine central joint and two worn wheel tracks.
+            const float joint = min(abs(seam), across);
+            col = float3(0.655, 0.465, 0.298) * (1.0 + 0.21 * plank + 0.42 * grain * fine);
+            col *= 1.0 - 0.31 * roadLine(joint, 0.39, aa) - 0.16 * roadLine(across - 9.0, 2.2, aa);
+            col *= 1.0 + 0.18 * roadLine(seam + 0.86, 0.42, aa);
+        }
+        const float rail = roadLine(edge - 1.8, 2.75, aa);
+        const float post = roadLine(roadPhase(along - 8.0, 16.0), 1.26, aa);
+        col *= 1.0 - 0.47 * roadLine(edge - 4.5, 1.85, aa);
+        col = lerp(col, float3(0.31, 0.216, 0.143) * (0.76 + 0.45 * post + 0.25 * grain), rail);
+        col += float3(0.49, 0.36, 0.24) * (roadLine(edge - 2.2, 0.63, aa) + post * rail * 0.32);
+        col = lerp(col, float3(0.60, 0.40, 0.245), 0.76 * (1.0 - smoothstep(0.0, stairs ? 18.0 : 39.0, lip + dust * 22.0)));
+    } else {
+        const float local = vertical ? cell.x : cell.y;
+        const float row = vertical ? cell.y : cell.x;
+        const float toEnd = (endCode == 1 || endCode == 3) ? row : 32.0 - row;
+        const float lane = abs(local - 16.0);
+        const float iron = vnoise(float2(floor(u / 16.0), floor(v / 8.0)) * 1.57) - 0.5;
+        const float seam = roadPhase(u, 16.0);
+        const float pin = roadLine(abs(seam) - 5.9, 0.64, aa);
+        const float3 black = float3(0.127, 0.103, 0.086);
+        const float3 rust = float3(0.438, 0.296, 0.183);
+        const float3 brass = float3(0.773, 0.554, 0.306);
+        if (side == 0) {
+            // A pair of wide, worn tread plates on each cassette. Narrow
+            // openings between them reveal the darker transverse ties.
+            const float slot = roadPhase(u, 4.0);
+            const float echo = 1.0 - smoothstep(0.75, 2.2, px);
+            const float grate = roadLine(slot, 0.81, aa);
+            col = black * (1.19 + 0.31 * grain * fine)
+                + float3(0.22, 0.20, 0.17) * lerp(0.47, grate, echo);
+            col += float3(0.17, 0.14, 0.11) * roadLine(slot + 0.49, 0.29, aa) * fine;
+            const float cover = roadLine(lane - 8.31, 5.23, aa);
+            const float shoulder = roadLine(lane - 8.31, 4.36, aa);
+            const float streak = vnoise(float2(u * 0.027, v * 0.95));
+            float3 plate = float3(0.389, 0.351, 0.293) *
+                (0.90 + 0.28 * iron + 0.27 * streak + 0.29 * grain * fine);
+            plate *= 1.0 - 0.49 * roadLine(seam, 0.74, aa) + 0.27 * roadLine(seam+1.04, 0.39, aa);
+            const float cleat = roadPhase(u - abs(lane - 8.31) * 0.38, 5.333333);
+            plate *= 1.0 + fine * (0.19 * roadLine(cleat - 0.57, 0.39, aa) - 0.24 * roadLine(cleat, 0.36, aa));
+            col = lerp(col, black, cover);
+            col = lerp(col, plate, shoulder);
+            col = lerp(col, rust * (1.0 + iron * .22), roadLine(abs(lane - 8.31) - 5.02, .44, aa));
+            col += brass * 0.36 * pin * roadLine(abs(lane - 8.31) - 4.88, 0.74, aa);
+            // At each approach a chamfered threshold sinks into windblown sand.
+            if (endCode == 1 || endCode == 2) {
+                const float end = toEnd + .37 * min(6.0, 16.0 - lane);
+                float3 footing = float3(0.518, 0.414, 0.307) * (1.0 + dust * 0.53 + 0.20 * grain);
+                footing *= 1.0 - 0.31 * roadLine(roadPhase(v, 8.0), 0.55, aa);
+                col = lerp(col, footing, 1.0 - smoothstep(10.5-aa, 10.5+aa, end));
+                col = lerp(col, black, roadLine(end-11.2, 1.21, aa));
+                col += brass * roadLine(end-10.74, 0.48, aa);
+                const float paint = roadLine(roadPhase(v + end * 0.64, 6.4), 1.46, aa);
+                col = lerp(col, lerp(black, brass, paint), roadLine(end - 6.74, 1.81, aa) * (0.67+grain*.29));
+                alpha = smoothstep(-aa, 6.0 + aa, toEnd + dust * 7.0);
+            } else if (endCode >= 3) {
+                // Four fractured plates, with a pair of damaged girders in
+                // the gaps. A scorched edge survives at low resolution.
+                const bool reverse = (int(floor(v / 32.0)) % 2) != 0;
+                const float f = vertical != reverse ? 32.0-local : local;
+                const float t = f - 8.0*floor(f/8.0);
+                const float4 edge = endCode == 3 ? float4(12,10,8,15) : float4(7,10,14,6);
+                const float4 rake = endCode == 3 ? float4(2,-6,3,-2) : float4(-3,1,-6,3);
+                const int k = clamp(int(f/8.0), 0, 3);
+                const float torn = edge[k] + rake[k]*t/8.0;
+                const float rib = endCode == 3 ?
+                    max(max(roadLine(f-3.4, 2.2, aa), roadLine(f-6.8, .8, aa)), roadLine(f-25.6, 2.6, aa)) :
+                    max(max(roadLine(f-10.1, 1.1, aa), roadLine(f-17.4, 3.2, aa)), roadLine(f-28.9, .8, aa));
+                const float exposed = 1.0 - smoothstep(torn-aa, torn+aa, toEnd);
+                const float depth = endCode == 3 ? (f < 6.0 ? 4.3-.43*(f-1.0) :
+                    f < 9.0 ? 1.2+.48*(f-6.0) : 2.5+.72*(f-23.0)) :
+                    (f < 14.0 ? 2.4+.22*(f-9.0) : f < 24.0 ? 5.6-.61*(f-14.0) : 1.1+.44*(f-28.0));
+                const float stub = rib*smoothstep(depth-aa, depth+aa, toEnd);
+                alpha = max(1.0-exposed, max(stub, .29 * smoothstep(-1.0, 4.0, toEnd)));
+                col = lerp(col, lerp(black, rust, stub), exposed);
+                col *= 0.47 + 0.53 * smoothstep(6.0, 25.0, toEnd + dust*8.0);
+                col += brass * 0.46 * roadLine(toEnd-torn, 0.58, aa);
+            }
+        } else {
+            const float across = side == 1 ? 32.0 - local : local;
+            const float d = across - 10.0; // 10 px service strip (SpanBuilder::ledge).
+            // Boxed side beams. Keep braces inside the rail to avoid a saw
+            // edge where it meets open sand. Simulate the lip shadow in 2D.
+            const float post = roadLine(roadPhase(u - 5.0, 32.0), 2.57, aa);
+            const float truss = roadLine(roadPhase(u + abs(d - 4.0), 8.0), 1.05, aa);
+            col = black * (1.16 + 0.68 * truss + 0.14 * grain);
+            col = lerp(col, rust, roadLine(d - 2.64, 2.04, aa));
+            col += brass * .58 * roadLine(d - 2.07, .73, aa);
+            col += rust * .78 * roadLine(d - 7.29, .79, aa);
+            const float pad = roadLine(d - 3.86, 4.45, aa) * post;
+            col = lerp(col, float3(.46, .357, .231), pad);
+            col += float3(.56, .397, .17) * pad * roadLine(d - 2.83, 1.31, aa);
+            alpha = 1.0 - smoothstep(8.35-aa, 10.4+aa, d - post * 1.12);
+            // Solid side plates carry the outside wheels of a Harvester.
+            const float joint = roadLine(seam, .76, aa);
+            const float inset = roadLine(across - 4.8, 3.51, aa);
+            const float hatch = roadLine(across - 4.8, 2.91, aa);
+            const float drain = roadLine(roadPhase(u, 5.333333), .61, aa) * hatch;
+            float3 strip = lerp(rust, float3(.337,.293,.239), inset);
+            strip += float3(.064,.061,.045) * hatch;
+            strip *= 1.0 + .22 * iron + .19 * grain * fine - .29 * drain - .64 * joint;
+            strip += .39 * brass * pin * roadLine(across-1.6, .72, aa);
+            col = lerp(strip, col, smoothstep(-aa, aa, d));
+            if (endCode >= 3) col *= .52 + .48 * smoothstep(3.0, 25.0, toEnd + dust*8.0);
+            // The shallow penumbra is visible from overhead. The 3D
+            // girders cast a real shadow and skip this branch entirely.
+            const float shade = 0.36 * (1.0 - smoothstep(6.0, side == 1 ? 14.0 : 20.0, d));
+            col = lerp(black, col, alpha);
+            alpha = max(alpha, shade);
+            if (endCode > 0) {
+                const float trim = endCode >= 3 ? (side == 1 ? 6.0 : 11.0) : 3.8;
+                alpha *= smoothstep(trim-aa, trim+aa, toEnd);
+                col = lerp(col, brass, roadLine(toEnd - trim - 1.8, 1.25, aa) * roadLine(d - 3.3, 2.3, aa));
+            }
+        }
+    }
+    // Wind streaks and small piles of sand soften the joints and the landings.
+    const float worn = vnoise(float2(u * 0.032, v * 0.57));
+    const float grit = vnoise(p * 1.09);
+    const float veil = smoothstep(0.08, 0.74, dust + 0.26 * (worn - 0.5) + 0.14 * grit);
+    col *= 0.88 + 0.32 * worn + 0.26 * dust + (grit - 0.5) * 0.34 * fine;
+    col = lerp(col, float3(0.69, 0.474, 0.258) * (0.82 + 0.28 * grit), 0.66 * veil);
+    return float4(col, alpha);
+}
+
+// The function exists three times (docs/3d-mode.md "Ground cache"): terrain3_fs = all of it; groundbake_fs = its first half, the
+// look of the ground at a place, into the cache's tiles; ground_fs = its second half, the light, over the look read from the
+// tiles. The compilers get D2K_ENTRY_<name> (tools/compile_shaders.sh, cmake/EmbedDXIL.cmake).
+#if defined(D2K_ENTRY_ground_fs)
+Texture2DArray<float4> TileA : register(t0, space2);
+Texture2DArray<float4> TileB : register(t1, space2);
+SamplerState TileSampA : register(s0, space2);
+SamplerState TileSampB : register(s1, space2);
+Texture2D<float4> TilePage : register(t4, space2);
+SamplerState TilePageSamp : register(s4, space2);
+float4 ground_fs(TVOut i) : SV_Target0 {
+#elif defined(D2K_ENTRY_groundbake_fs)
+// What is baked for a tile (groundpack_fs packs it). a: rgb = the colour x its cavity light, a = open sand (the sand drift).
+// b: xy = the normal's x and z, z = the gloss, w = the spice's glow (positive) or, on slopes the sandstone cliffs cover, how
+// dark the cavity is (negative: the cliff has a colour of its own).
+struct TileOut {
+    float4 a : SV_Target0;
+    float4 b : SV_Target1;
+};
+TileOut groundbake_fs(TVOut i) {
+#else
 float4 terrain3_fs(TVOut i) : SV_Target0 {
+#endif
     const float2 p = i.wpos.xz;
     const float2 mapSize = t2Fog2.yz;
     // Shroud / the map's edge (fog2.w: 0 no shroud, 1 shroud, 2 baked: no shroud, no edge fade).
@@ -1849,26 +2065,86 @@ float4 terrain3_fs(TVOut i) : SV_Target0 {
     // procedural desert by its weight wF). fog2.w 3 = shroud without the edge fade (2: neither).
     float4 sk = float4(t3Reim[2].yw, 0.5, 0.0);
     const bool ring = sk.y > 1.5;
+#if !defined(D2K_ENTRY_ground_fs)
     // (The procedural rock's tone and ruggedness: mottled like the map's own broken rock, in patches.)
     if (ring) sk.zw = float2(0.5 + (vnoise(i.wpos.xz / 15.0 + 3.0) * 0.6 + vnoise(i.wpos.xz / 4.5 + 9.0) * 0.4 - 0.5) * 0.55,
                              smoothstep(0.38, 0.7, vnoise(i.wpos.xz / 70.0 + 17.0)) * 0.75);
+#endif
     const float2 outXZ = max(max(-p, p - mapSize), float2(0.0, 0.0));
     const float dOut = length(outXZ);
+#if !defined(D2K_ENTRY_ground_fs)
     float4 fr = float4(0.0, 0.0, 0.0, 0.0);
     if (ring) fr = T3Far.SampleLevel(T3FarSamp, (p + sk.x + 4.0) / (mapSize + 2.0 * sk.x + 8.0), 0.0);
     const float wF = fr.b;
+#endif
+#if !defined(D2K_ENTRY_groundbake_fs)
     float s2 = 0.0;
     if (t2Fog2.w > 0.5 && t2Fog2.w < 1.5) s2 = shroudLit(T2Shroud.Sample(T2ShroudSamp, p / mapSize).a);
     if (t2Fog2.w > 2.5) SHROUD_AT(T2Shroud, T2ShroudSamp, p, mapSize, s2);  // (beyond the map: the fixed fog level)
     const float2 ed = min(p, mapSize - p);
     if (t2Fog2.w < 1.5) s2 = max(s2, 1.0 - smoothstep(0.0, 8.0, min(ed.x, ed.y)));
+#endif
     // Per cell (DesignedTerrain::buildSpiceTex): b > 0 = spice within reach of spiceField, a > 0 =
     // relief within reach of the slope / rim taps. Without them those reads are all zeros: skipped.
+#if !defined(D2K_ENTRY_ground_fs)
     const float4 near = T2Spice.Sample(T2SpiceSamp, p / mapSize);
+#endif
+#if defined(D2K_ENTRY_groundbake_fs)
+    const float3 dpx = ddx(i.wpos) * t3Tiles[1].y, dpy = ddy(i.wpos) * t3Tiles[1].y;
+#else
     const float3 dpx = ddx(i.wpos), dpy = ddy(i.wpos);
+#endif
     const float3 gn = normalize(i.nrm);
     const bool bake = t3Guide.z > 0.5;
 
+#if defined(D2K_ENTRY_ground_fs)
+    float4 b = T2SplatB.Sample(T2SplatSamp2, p / mapSize);
+    if (ring) b.y = 0.0;
+    const float cfw = max(fwidth(b.y), 1e-3);
+    const float cw = smoothstep(0.5 - cfw, 0.5 + cfw, b.y);
+    const float pxWorld = max(length(dpx.xz), length(dpy.xz));
+    const bool reim = true;
+    const float slopeW = 0.0, rockW = 0.0, reliefW = 0.0;  // (all rock is lit alike in the Reimagined picture)
+    // The tile this pixel reads: its level by the view depth (GroundTiles::levelFor), one coarser or finer where it is not there yet,
+    // then the base (GroundTiles::baseLevel).
+    float4 ta = float4(0.3, t3Tiles[1].z, t3Tiles[1].z, 1.0), tb = float4(0.45, 128.0 / 255.0, 0.0, 128.0 / 255.0);
+    {
+        const float z = dot(t3Tiles[0].xyz, i.wpos) + t3Tiles[0].w;
+        const int want = int(clamp(ceil(2.0 * log2(t3Tiles[1].x / max(z, 1.0))), -6.0, 8.0));
+        bool found = false;
+        [loop] for (int k = 0; k < 5 && !found; ++k) {
+            const int l = k == 4 ? (want < -4 ? -6 : (want + 4) / 4 * 4 - 6) : want + (k == 1 ? -1 : k == 2 ? 1 : k == 3 ? 2 : 0);
+            if (l >= -6 && l <= 8) {
+                const float d = exp2(0.5 * float(l));  // texels per world px
+                const float2 q = p * (d / 256.0), t = floor(q);
+                const int2 ti = int2(t) & int2(63, 63);
+                const float4 e = TilePage.Load(int3(ti.x, ti.y + 64 * (l + 6), 0));
+                if (e.a >= 0.5) {
+                    const float slot = floor(e.r * 255.0 + 0.5) + 256.0 * floor(e.g * 255.0 + 0.5);
+                    const float2 uv = ((q - t) * 256.0 + 8.0) / 272.0;
+                    const float g = d / 272.0 * t3Tiles[1].y;
+                    ta = TileA.SampleGrad(TileSampA, float3(uv, slot), dpx.xz * g, dpy.xz * g);
+                    tb = TileB.SampleGrad(TileSampB, float3(uv, slot), dpx.xz * g, dpy.xz * g);
+                    found = true;
+                }
+            }
+        }
+    }
+    const float co = tb.x * 1.6 - 0.25, cg = (tb.y * 255.0 - 128.0) / 255.0;
+    float3 albedo = max(float3(1.0 - cg + co, 1.0 + cg, 1.0 - cg - co), 0.0) * (ta.r * 2.0);  // (its cavity light is in it)
+    float3 n;
+    n.xz = (ta.gb - t3Tiles[1].z) / t3Tiles[1].w;
+    n.y = sqrt(max(1.0 - dot(n.xz, n.xz), 0.0));
+    const float gloss = tb.z, tw = (tb.w * 255.0 - 128.0) / 127.0, glow = max(tw, 0.0) * 0.6, sandDry = ta.a;
+    float ao = 1.0;
+    // The mesh's steep faces in sandstone, with every pixel's own detail (terrain3_fs, below).
+    const float cliffGeo = (1.0 - smoothstep(0.42, 0.78, gn.y)) * (1.0 - cw) * t3Reim[3].z;
+    if (cliffGeo > 0.004) {
+        ao = max(1.0 + min(tw, 0.0), 0.1);
+        albedo /= ao;
+        reimCliff(i.wpos, gn, pxWorld, cliffGeo, t3Reim[3].w > 0.5, albedo, n, ao, dpx, dpy);
+    }
+#else
     float4 a = T2SplatA.Sample(T2SplatSamp, p / mapSize);
     float4 b = T2SplatB.Sample(T2SplatSamp2, p / mapSize);
     if (ring) {  // beyond the map: dunes and the far texture's cliff mask further out; no concrete
@@ -1877,7 +2153,11 @@ float4 terrain3_fs(TVOut i) : SV_Target0 {
     }
     const float cfw = max(fwidth(b.y), 1e-3);
     const float cw = smoothstep(0.5 - cfw, 0.5 + cfw, b.y);
+#if defined(D2K_ENTRY_groundbake_fs)
+    const float pxWorld = t3Tiles[1].x * length(ddx(i.wpos).xz);
+#else
     const float pxWorld = max(length(dpx.xz), length(dpy.xz));
+#endif
     // The cells no vehicle can use (splat A.a: binary per cell): the only place for the raised
     // cliff look. Rock vehicles can use is always drawn low and light.
     const float cliffM = smoothstep(0.3, 0.7, a.w);
@@ -2130,17 +2410,79 @@ float4 terrain3_fs(TVOut i) : SV_Target0 {
         }
         n = normalize(n);
         // Round 2: the mesh's steep faces in world-space sandstone, lit by their own relief.
+#if !defined(D2K_ENTRY_groundbake_fs)
         const float cliffGeo = (1.0 - smoothstep(0.42, 0.78, gn.y)) * (1.0 - cw) * t3Reim[3].z;
         reimCliff(i.wpos, gn, pxWorld, cliffGeo, t3Reim[3].w > 0.5, albedo, n, ao, dpx, dpy);
         reliefW = lerp(reliefW, 1.0, cliffGeo);
+#endif
     }
+
+    // A linear sample only gates the lookup. Fetch the exact code at the cell centre.
+    if (t3RoughTex.z > 0.5 && !ring && near.a > 0.0 && near.a < 1.0) {
+        const float2 centerUV = (floor(p / 32.0) + 0.5) * (32.0 / mapSize);
+        const int tag = int(T2Spice.SampleLevel(T2SpiceSamp, centerUV, 0.0).a * 255.0 + 0.5);
+        if (tag > 0 && tag < 96) {
+            const float4 road = crossingSurface(p, tag, pxWorld);
+            const float coat = road.a * (1.0 - cw) * (1.0 - spice);
+            albedo = lerp(albedo, road.rgb, coat);
+            n = normalize(lerp(n, bake ? float3(0.0, 1.0, 0.0) : gn, coat));
+            reliefW = lerp(reliefW, 0.0, coat);
+            ao = lerp(ao, 1.0, coat);
+            gloss = lerp(gloss, 0.0, coat);
+        }
+    }
+
+#if defined(D2K_ENTRY_groundbake_fs)
+    TileOut o;
+    o.a = float4(albedo * ao, (1.0 - rockW) * (1.0 - cw) * (1.0 - spice));
+    o.b = float4(n.x, n.z, gloss, glow > 0.0 ? glow / 0.6 : gn.y < 0.8 ? ao - 1.0 : 0.0);
+    return o;
+}
+#else
+
+    // The bridge shares the terrain and shadow passes. All vertices on
+    // one face carry the same negative tag in the visibility channel.
+    if (i.sun < -0.5) {
+        const int part = int(-i.sun + 0.5);
+        const float2 q = p + i.wpos.y * float2(.56, .91);
+        const float stain = vnoise(q * .115);
+        const float mark = vnoise(q * 1.05);
+        if (part >= 10) {
+            albedo = crossingSurface(p, part, pxWorld).rgb;
+        } else if (part == 8 || part == 9) {
+            const float3 body = float3(.474,.297,.176);
+            const float3 cap = float3(.765,.568,.336);
+            const float bed = i.wpos.y + .17*mark;
+            const float offset = floor(bed/6.0);
+            const float chip = vnoise(float2(floor((p.x+p.y+6.0*offset)/12.0),offset)*.83);
+            const float cut = min(abs(roadPhase(bed,6.0)),abs(roadPhase(p.x+p.y+6.0*offset,12.0)));
+            albedo = part == 8 ? body*(1.0-.47*roadLine(cut,.35,.3)) : cap;
+            albedo *= .62 + .27*stain + .28*mark + .26*chip;
+        } else {
+            albedo = part == 1 ? float3(.18,.152,.133) :
+                     part == 2 ? float3(.33,.31,.277) :
+                     part == 3 ? float3(.51,.315,.171) :
+                     part == 4 ? float3(.72,.55,.31) :
+                     part == 5 ? float3(.63,.458,.313) :
+                     part == 6 ? float3(.93,.58,.21) : float3(.17,.124,.087);
+            albedo *= .73 + stain * .37 + mark * .23;
+        }
+        n = gn;
+        reliefW = 1.0;
+        ao = part == 1 ? .84 : .98;
+        gloss = part == 4 ? .35 : .14;
+        glow = part == 6 ? .42 : 0.0;
+    }
+#endif
+#endif  // ground_fs
+#if !defined(D2K_ENTRY_groundbake_fs)
 
     // Light: level ground under detailSun + the sun shadow map; broken rock under sunDir (baked
     // from above without cast shadow: the original's shading of the rock is in its tone levels).
     // (Baked: sand under the ramp the mesh makes of a steep lee face is looked up at ground level.)
     float3 sp = i.wpos;
     if (bake && rockW < 0.5 && gn.y < 0.85 && dot(gn.xz, t2SunDir.xz) < 0.0) sp.y = 0.0;
-    float sv = i.sun;
+    float sv = i.sun < 0.0 ? 1.0 : i.sun;
     if (t2Shadow.x > 0.5) {
         const float3 lp = mul(t2LightVP, float4(sp, 1.0)).xyz;
         if (reim && t3Reim[3].y > 0.0) sv = shadowSoft(lp, i.pos.xy);
@@ -2171,14 +2513,24 @@ float4 terrain3_fs(TVOut i) : SV_Target0 {
         }
     }
     rgb = moonSilver(rgb);  // night: pale ground moonlit silver, not lilac (MSL twin)
-    if (plDrift.w > 0.0) {  // Reimagined: sand drift (docs/3d-mode.md "Sand drift"; MSL twin)
+    // Drift samples the ground beneath a bridge. Do not project it up the piers or onto the vault.
+    if (i.sun >= 0.0 && plDrift.w > 0.0) {  // Reimagined: sand drift (docs/3d-mode.md "Sand drift"; MSL twin)
+#if defined(D2K_ENTRY_ground_fs)
+        const float4 dr = sandDrift(i.wpos, gn, t2Fog.xyz, sandDry, pxWorld);
+#else
         const float4 dr = sandDrift(i.wpos, gn, t2Fog.xyz, (1.0 - rockW) * (1.0 - cw) * (1.0 - spice), pxWorld);
+#endif
         const float3 lit = sunAmb(t2Light.x, t2Light.y * max(t3DetailSun.y, 0.0) * visAll) * t3DetailSun.w;
         if (dr.y > 0.0) {  // the ground's own sand flowing (MSL twin)
             const float2 fq = driftFlowAt(i.wpos, t2Fog.xyz), fq2 = fq - plDrift.xy * 3.0;
             float dA;
             if (reim && t3Photo[0].x > 0.5) {
+#if defined(D2K_ENTRY_ground_fs)
+                const float2 sd = T2SplatA.SampleLevel(T2SplatSamp, p / mapSize, 0.0).xy;
+                const uint li = !ring && sd.y <= sd.x ? 0u : 1u;
+#else
                 const uint li = dunes > 0.5 ? 1u : 0u;
+#endif
                 const float sc = 1.0 / t3Photo[2 + li].a;
                 const float3 c = (T3PhAlb.SampleGrad(T3PhSamp, float3(fq * sc, float(li)), dpx.xz * sc, dpy.xz * sc).rgb +
                                   T3PhAlb.SampleGrad(T3PhSamp, float3(fq2 * sc, float(li)), dpx.xz * sc, dpy.xz * sc).rgb) * t3Photo[2 + li].rgb;
@@ -2208,6 +2560,45 @@ float4 terrain3_fs(TVOut i) : SV_Target0 {
     rgb = lerp(rgb, t2FogColor.rgb, f) * (1.0 - s2);
     return float4(rgb, 1.0);
 }
+#endif
+
+// A baked tile into the two textures the cache keeps (with fxc_vs; MSL twin kGroundPack in render3d/terrain_v3_msl.hpp).
+#if defined(D2K_ENTRY_groundpack_fs)
+Texture2D<float4> PackA : register(t0, space2);
+Texture2D<float4> PackB : register(t1, space2);
+SamplerState PackSampA : register(s0, space2);
+SamplerState PackSampB : register(s1, space2);
+cbuffer PackFU : register(b0, space3) {
+    float4 packK;   // x the sharpening on sand, y 1 = the colours (half size), zw the codes of 0 and 1 in the normal
+    float4 packK2;  // x the sharpening on rock and concrete
+};
+float3 packFine(int2 p) {
+    uint w, h;
+    PackA.GetDimensions(w, h);
+    const int3 q = int3(clamp(p, int2(0, 0), int2(int(w), int(h)) - 1), 0);
+    return float3(dot(PackA.Load(q).rgb, float3(0.25, 0.5, 0.25)), PackB.Load(q).xy);
+}
+float4 groundpack_fs(float4 pos : SV_Position) : SV_Target0 {
+    const int2 p = int2(pos.xy);
+    if (packK.y < 0.5) {
+        const float3 c = packFine(p);
+        const float3 r = packFine(p + int2(1, 0)) + packFine(p - int2(1, 0)) + packFine(p + int2(0, 1)) + packFine(p - int2(0, 1));
+        const float sand = PackA.Load(int3(p, 0)).a, spice = step(0.001, PackB.Load(int3(p, 0)).w);
+        const float3 s = c + (c - 0.25 * r) * lerp(packK2.x, packK.x, max(sand, 0.6 * spice));
+        return float4(s.x * 0.5, clamp(s.yz, -1.0, 1.0) * packK.w + packK.z, sand);
+    }
+    float3 rgb = float3(0.0, 0.0, 0.0);
+    float2 e = float2(0.0, 0.0);
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const int3 q = int3(p * 2 + int2(k & 1, k >> 1), 0);
+        rgb += PackA.Load(q).rgb;
+        e += PackB.Load(q).zw * 0.25;
+    }
+    const float y = max(dot(rgb, float3(0.25, 0.5, 0.25)), 1e-3);
+    const float co = 0.5 * (rgb.r - rgb.b) / y, cg = 0.25 * (2.0 * rgb.g - rgb.r - rgb.b) / y;
+    return float4((co + 0.25) / 1.6, cg + 128.0 / 255.0, e.x, clamp(e.y, -1.0, 1.0) * (127.0 / 255.0) + 128.0 / 255.0);
+}
+#endif
 
 struct RVIn {
     float3 pos : TEXCOORD0;
@@ -2388,7 +2779,6 @@ float4 clutter_fs(CVOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     if (cFog2.w > 2.5) SHROUD_AT(ClutterShroud, ClutterShroudSamp, p, mapSize, s);  // (3: no edge fade; beyond the map the fixed fog)
     const float2 e = min(p, mapSize - p);
     if (cFog2.w < 1.5) s = max(s, 1.0 - smoothstep(0.0, 8.0, min(e.x, e.y)));
-    if (s > 0.996) discard;
     rgb *= dustHaze(i.wpos);  // Reimagined: drifting dust veils
     // (The world beyond the map: its pieces darker and greyer, as its ground - terrain3_fs.)
     const float outW = smoothstep(0.0, 20.0, length(max(max(-p, p - mapSize), float2(0.0, 0.0))));

@@ -6,6 +6,7 @@
 #include "render/side_colour.hpp"
 #include "render/build_icons.hpp"
 #include "render/compact_hud.hpp"
+#include "render/hud_bounds.hpp"
 #include "render/production_menu.hpp"
 #include "render/producer_shortcuts.hpp"
 #include "render/radar_detail.hpp"
@@ -26,6 +27,8 @@
 #include "formats/zip_reader.hpp"
 #include "platform/pack_update.hpp"
 #include "launcher/launcher_core.hpp"
+#include "launcher/launcher_place.hpp"
+#include "launcher/launcher_layout.hpp"
 #include "game/geometry.hpp"
 #include "render/camera_smooth.hpp"
 #include "render/terrain_composite.hpp"
@@ -37,20 +40,25 @@
 #include "render/scroll_input.hpp"
 #include "render/haze_noise.hpp"
 #include "render/lighting.hpp"
+#include "render/icon_scale.hpp"
 #include "render/scene_lights.hpp"
 #include "render/motion.hpp"
 #include "render/shroud_field.hpp"
 #include "render/work_lamp.hpp"
 #include "render3d/cargo_hang.hpp"
+#include "render3d/pose_cache.hpp"
 #include "render3d/house_unit_model.hpp"
 #include "render3d/flyer_motion.hpp"
 #include "render/infantry_sheet.hpp"
+#include "render/machinery_sheet.hpp"
+#include "render/barracks_exit.hpp"
 #include "render3d/infantry_motion.hpp"
 #include "render3d/model_anim.hpp"
 #include "render3d/model_visibility.hpp"
 #include "render/smooth_drive.hpp"
 #include "render/haze_look.hpp"
 #include "render/storm_clear.hpp"
+#include "render/crossings.hpp"
 #include "render/decor_props.hpp"
 #include "render/storm_gusts.hpp"
 #include "render/storm_motion.hpp"
@@ -60,6 +68,7 @@
 #include "render/worm_sand.hpp"
 #include "render3d/sandworm.hpp"
 #include "render3d/sandworm_mesh.hpp"
+#include "render/breach_raster.hpp"
 #include "render3d/sandworm_fx.hpp"
 #include "render/wormsign.hpp"
 #include "render3d/model_texture.hpp"
@@ -70,6 +79,7 @@
 #include "platform/touch_logic.hpp"
 #include "platform/production_input.hpp"
 #include "platform/ping_gesture.hpp"
+#include "platform/ally_panel.hpp"
 #include "platform/start_positions.hpp"
 #include "platform/wifi_receive.hpp"
 #include "platform/wifi_send.hpp"
@@ -86,10 +96,19 @@
 #include "formats/content_manifest.hpp"
 #include "platform/resolution3d.hpp"
 #include "platform/draw_scale.hpp"
+#include "render3d/mobile_quality.hpp"
 #include "render3d/upscale_mode.hpp"
 #include "render3d/vehicle_flash.hpp"
+#include "platform/device_class.hpp"
 #include "platform/frame_pacing.hpp"
+#include "platform/frame_report.hpp"
+#include "platform/sprite_budget.hpp"
+#include "platform/mp_start.hpp"
+#include "platform/pause_grid.hpp"
+#include "platform/pointer.hpp"
 #include "platform/settings.hpp"
+#include "platform/split_logic.hpp"
+#include "platform/spacemouse_camera.hpp"
 #include "platform/stereo_layout.hpp"
 #include "platform/ui.hpp"
 #include "render3d/camera3d.hpp"
@@ -103,6 +122,7 @@
 #include "net/handshake.hpp"
 #include "net/lobby.hpp"
 #include "net/lobby_memory.hpp"
+#include "net/local_pair.hpp"
 #include "net/loopback.hpp"
 #include "net/net_session.hpp"
 #include "net/protocol.hpp"
@@ -148,6 +168,9 @@
 namespace d2k::game {
 // Test hooks into World internals (declared as a friend in world.hpp).
 struct WorldTestAccess {
+    static void depart(World& w, Unit& u) { w.updateLeavingRefinery(u); }
+    static void idleCheck(World& w, std::uint32_t t) { w.gameTicks_ = t; w.updateIdleHarvesters(); }
+    static void harvest(World& w, Unit& u) { w.updateHarvesting(u); }
     static bool capture(World& w, int from, int to, int i) { return w.captureBuilding(from, to, i); }
     static int freeLine(World& w, int s, int type) { return w.idleProducer(s, type); }
     static void freeVeteran(World& w, Unit& u) { w.freeUnit(w.sides_[u.side], u); }
@@ -156,6 +179,18 @@ struct WorldTestAccess {
     static bool autoTarget(World& w, Unit& u) { return w.unitAutoTarget(u); }
     static int startReinforcement(World& w, int side, int x, int y, const std::uint8_t* u, int n, int a, int t) { return w.startReinforcement(side, x, y, u, n, a, t); }
     static void loadEvents(World& w, const formats::MisFile& m) { w.loadMissionEvents(m); }
+    static bool none(World& w, int side) { return w.evaluateExists(side, false); }  // no building that counts
+    static void scriptHouse(World& w, int house, int unit, int building) {
+        w.setupYourHouse(house);
+        w.ext_.vars[7].value = unit;
+        w.ext_.vars[8].value = building;
+    }
+    static void runScript(World& w) { w.extCheckEvents(); }
+    static void placeScriptObjects(World& w, const formats::MapFile& m, const formats::TileData& data = {}) {
+        formats::TileAtr atr{};
+        atr.flags[0] = 0x6000 | (1u << 29);
+        w.spawnMapObjects(m, atr, data);
+    }
     static Unit* nextUnitOnTile(World& w, int x, int y, int side, int& index) { return w.getNextUnitOnTile(x, y, side, index); }
     static void evaluateAllExists(World& w) { w.evaluateAllExists(); }
     static void updateShroud(World& w, int x0, int y0, int x1, int y1) { w.updateShroudInRegion(x0, y0, x1, y1); }
@@ -1673,6 +1708,50 @@ void testCrushInfantry() {
     CHECK(deadTicks > 10);
 }
 
+// A vehicle that can crush drives straight through a group of enemy infantry in Unit movement: Modern as well
+// (bjorntrollgesicht1144, YouTube: tanks and harvesters turned on the spot and went round the troopers firing at
+// them). Also while it plans round the units in its way after a stop (kAvoidUnits). Own infantry and a vehicle
+// that cannot crush still go round.
+void testModernCrushGroup() {
+    CombatFixture f;
+    f.templates->bin.units[kInfantry].primaryWeapon = -1;  // they stand still
+    f.templates->bin.units[kTank].primaryWeapon = -1;      // only the tracks
+    for (const int rows : {1, 2})  // beside the lane: a detour of one or two rows more
+    for (const bool avoid : {false, true})
+        for (const int owner : {1, 0})
+            for (const int type : {kTank, kTrike}) {
+                auto w = f.world(24, 21);
+                w->setModernMovement(true);
+                const int a = w->addUnit(0, type, 2, 10, 2, 10);
+                std::vector<int> group;
+                for (int y = 10 - rows; y <= 10 + rows; ++y)
+                    for (int x = 8; x <= 10; ++x) group.push_back(w->addUnit(owner, kInfantry, x, y, x, y));
+                Unit& u = w->sides()[0].units[a];
+                w->orderMove(0, a, 20, 10);
+                int off = 0;
+                bool set = false;
+                for (int t = 0; t < 900 && !(set && u.state == UnitState::Idle && u.posSteps == 0); ++t) {
+                    w->tick();
+                    if (avoid && !set && u.blockFromX == 5) {  // as after a stop behind another unit
+                        u.mm.flags |= ModernMotion::kAvoidUnits;
+                        u.mm.goalTileX = -1;
+                    }
+                    set = set || u.blockFromX >= 5;
+                    off = std::max(off, std::abs(u.blockFromY - 10));
+                }
+                int dead = 0;
+                for (const int i : group) {
+                    const auto& side = w->sides()[owner];
+                    dead += side.links[i].kind != SlotKind::Unit || side.units[i].state == UnitState::Dead;
+                }
+                CHECK(u.blockFromX == 20 && u.blockFromY == 10);
+                if (type == kTank && owner == 1) CHECK(off == 0 && dead == 3);  // the row it drives along
+                else CHECK(off > rows && dead == 0);
+                if (std::getenv("D2K_TRACE_CRUSH"))
+                    std::printf("crush group: rows %d avoid %d owner %d type %d: %d off, %d dead\n", rows, avoid, owner, type, off, dead);
+            }
+}
+
 // A survivor walking out (LEAVING_BUILDING, state 8) whose exit cell an enemy vehicle takes after the step began
 // waits in state 8 forever (UpdateUnit case 6). Vanilla DamageTiles skips state 8, so it was immune (an original
 // bug); like the community patch we only skip it on building tiles (owner's O8V1 save).
@@ -3118,6 +3197,7 @@ void testStarportPurchase() {
     CHECK(w->orderStarportPurchase(0));
     CHECK(!w->orderStarportPurchase(0));  // already pending
     w->tick();
+    CHECK(w->battleEvents()[0].starport && !w->battleEvents()[1].starport);
     const std::uint32_t bought = w->gameTicks();
     CHECK(w->starportBusy(0) && w->starportPickedTotal(0) == 0);
     CHECK(s.deliveries[0].active && s.deliveries[0].type == 2 && s.deliveries[0].units[0] == kTank &&
@@ -3235,6 +3315,311 @@ void testBuildTopRowAndRuleSave() {
     d->setStarportRetry(true);
     loadWorldState(*d, stateOff);  // a save without the tail turns both off
     CHECK(!d->buildTopRow() && !d->starportRetry());
+}
+
+// "Construction: On site" (not original; docs/on-site-construction.md; the owner, after X3M, TAK02, TheVekToR, CTLN7,
+// Nanakio and Module, Discord): a building is placed first and then built on its place, over the original's building time.
+void testOnSite() {
+    EcoFixture fx;
+    constexpr int kWallT = 5;
+    auto& T = fx.templates->bin;
+    T.buildingCount = 6;
+    T.buildings[kWind].buildSpeedBuild = 128;  // 180 ticks
+    auto& wt = T.buildings[kWallT];
+    wt = T.buildings[kWind];
+    wt.buildingGroup = 5;
+    wt.specialBehavior = building_behaviour::kWall;
+    wt.tilesOccupiedAll = wt.tilesOccupiedSolid = 0x1;
+    wt.costBuild = 20;
+    wt.powerConsumption = 0;
+    wt.artHeight = wt.artWidth = 32;
+    wt.flags = 0;
+    wt.buildSpeedBuild = 512;
+    auto setup = [&](bool rule, int yards = 1) {
+        auto w = fx.world(40, 40, kBuildRock);
+        w->setOnSite(rule);
+        for (int s = 0; s < 2; ++s) w->sides()[static_cast<std::size_t>(s)].cash = 5000;
+        w->addBuilding(0, kYard, 5, 5, false, true);
+        for (int i = 1; i < yards; ++i) w->addBuilding(0, kYard, 1 + 4 * i, 1, false, true);
+        w->addBuilding(1, kYard, 30, 30, false, true);
+        w->tick();  // (the power counts from the first tick on)
+        return w;
+    };
+    auto run = [](World& w, int n) { for (int i = 0; i < n; ++i) w.tick(); };
+    auto at = [](const World& w, int x, int y) -> const Building* {
+        int bs = -1, bi = -1;
+        return w.buildingAt(x, y, bs, bi);
+    };
+    auto done = [&](const World& w, int type, int x, int y) {
+        const Building* b = at(w, x, y);
+        return b && b->type == type && !isSite(*b);
+    };
+    auto whole = [](const World& w, int side) { return w.credits(side) + w.economy(side).cashDrip; };
+    const auto windHp = static_cast<std::int32_t>(T.buildings[kWind].hitPoints);
+    const int windCost = int(setup(true)->buildingCost(kWind, 0, 0));
+
+    // The time from the order to the finished building is the original's: one and two yards, three difficulties, build speed.
+    for (int yards : {1, 2})
+        for (int level : {0, 1, 2})
+            for (int speed : {100, 200}) {
+                int ticks[2] = {0, 0};
+                for (bool rule : {false, true}) {
+                    auto w = setup(rule, yards);
+                    w->difficulty = level;
+                    w->setBuildSpeedPercent(speed);
+                    CHECK(rule ? w->orderPlaceBuilding(0, kWind, 9, 5) : w->orderBuildBuilding(0, kWind));
+                    const int before = whole(*w, 0);
+                    int t = 0;
+                    do { w->tick(); ++t; } while (t < 20000 && !(rule ? done(*w, kWind, 9, 5) : w->buildingQueue(0).ready));
+                    ticks[rule] = t;
+                    CHECK(t == w->buildDurationTicks(0, kWind, true));
+                    run(*w, 100);
+                    CHECK(whole(*w, 0) == before - int(w->buildingCost(kWind, 0, 0)));
+                }
+                CHECK(ticks[0] == ticks[1] && ticks[0] > 1);
+            }
+
+    {   // Off: nothing of it. The original sidebar still needs the finished building.
+        auto w = setup(false);
+        CHECK(!w->onSite() && !w->orderPlaceBuilding(0, kWind, 9, 5) && w->sites(0).empty());
+        CHECK(w->orderBuildBuilding(0, kWind));
+    }
+    {   // On: the foundation stands in the same tick, it gives nothing, health and money go with the progress.
+        auto w = setup(true);
+        CHECK(!w->orderBuildBuilding(0, kWind) && !w->orderQueueBuilding(0, kWind, 1));
+        const std::uint32_t power = w->sides()[0].powerOutput;
+        const int built = w->sides()[0].buildingsBuilt, group = w->sides()[0].buildingsExistPerGroup[T.buildings[kWind].buildingGroup];
+        const int before = whole(*w, 0), time = w->buildDurationTicks(0, kWind, true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+        w->tick();
+        const Building* b = at(*w, 9, 5);
+        CHECK(b && isSite(*b) && w->siteOf(*b) && w->sites(0).size() == 1 && w->siteState(0, 0) == World::SiteState::Building);
+        if (!b) return;
+        const int index = b->index;
+        CHECK(b->health >= windHp / 10 && b->health < windHp / 5 && (w->cell(9, 5).flags & cell_flags::kBuilding));
+        run(*w, time / 2 - 1);
+        CHECK(std::abs(int(siteProgress(*b)) - kBuildDone / 2) < kBuildDone / 50);
+        CHECK(std::abs(b->health - windHp * 55 / 100) < windHp / 40);
+        CHECK(std::abs(before - whole(*w, 0) - windCost / 2) <= windCost / 40 + 1);
+        CHECK(w->sides()[0].powerOutput == power && w->sides()[0].buildingsBuilt == built);
+        CHECK(w->sides()[0].buildingsExistPerGroup[T.buildings[kWind].buildingGroup] == group);
+        CHECK(!w->canPlaceBuilding(0, kWind, 12, 5) && !w->canPlaceBuilding(0, kWind, 9, 5));  // no building area; taken
+        CHECK(!w->orderRepairBuilding(0, index) && !w->orderSetPrimary(0, index) && !(b->flags & building_flags::kCapturable));
+        run(*w, time - time / 2 - 1);
+        CHECK(isSite(*b));
+        w->tick();
+        CHECK(!isSite(*b));
+        w->tick();  // (the power is counted before the production)
+        CHECK( b->health == windHp && w->sites(0).empty() && w->sides()[0].powerOutput > power);
+        CHECK(w->sides()[0].buildingsBuilt == built + 1 && w->canPlaceBuilding(0, kWind, 12, 5));
+        CHECK(!(b->flags & building_flags::kDecays));
+    }
+    {   // Several: one after another in the order placed; waiting ones block nobody and cost nothing.
+        auto w = setup(true);
+        const int time = w->buildDurationTicks(0, kWind, true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 5, 8));
+        w->tick();
+        CHECK(w->sites(0).size() == 2 && w->siteState(0, 1) == World::SiteState::Waiting && !at(*w, 5, 8));
+        CHECK(!w->canPlaceBuilding(0, kWind, 6, 8) && w->siteAt(0, 5, 8) == 1 && w->siteAt(1, 5, 8) == -1);
+        run(*w, time - 1);
+        CHECK(done(*w, kWind, 9, 5) && !at(*w, 5, 8));
+        w->tick();
+        CHECK(at(*w, 5, 8) && isSite(*at(*w, 5, 8)));
+    }
+    {   // A unit in the way: a moment's wait, then the next one first; built when the unit has gone.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 5, 8) && w->orderPlaceBuilding(0, kWind, 2, 5));
+        w->tick();
+        const int tank = w->addUnit(0, kTank, 5, 9, 5, 8);
+        run(*w, w->buildDurationTicks(0, kWind, true) + 20);
+        CHECK(done(*w, kWind, 9, 5) && w->siteState(0, 0) == World::SiteState::Blocked);
+        run(*w, int(World::kSiteWaitTicks));
+        CHECK(at(*w, 2, 5) && isSite(*at(*w, 2, 5)) && w->sites(0).size() == 2);
+        w->orderMove(0, tank, 20, 12);
+        for (int i = 0; i < 6000 && !w->sites(0).empty(); ++i) w->tick();
+        CHECK(done(*w, kWind, 2, 5) && done(*w, kWind, 5, 8));
+    }
+    {   // A place that can never be built on is dropped, unpaid.
+        auto w = setup(true);
+        const int before = whole(*w, 0);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 5, 8));
+        w->tick();
+        w->addBuilding(1, kWind, 5, 8, true);
+        for (int i = 0; i < 6000 && !w->sites(0).empty(); ++i) w->tick();
+        run(*w, 100);
+        CHECK(w->sites(0).empty() && whole(*w, 0) == before - windCost);
+    }
+    {   // No money: the work pauses and goes on.
+        auto w = setup(true);
+        w->sides()[0].cash = windCost / 2;
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, w->buildDurationTicks(0, kWind, true) * 2);
+        CHECK(at(*w, 9, 5) && isSite(*at(*w, 9, 5)) && w->siteState(0, 0) == World::SiteState::NoMoney);
+        w->sides()[0].cash += 5000;
+        run(*w, w->buildDurationTicks(0, kWind, true));
+        CHECK(done(*w, kWind, 9, 5));
+    }
+    {   // Cancelled in the middle, by the cell, the sell order or the card: exactly what was paid comes back, the ground is free.
+        for (int how = 0; how < 3; ++how) {
+            auto w = setup(true);
+            const int before = whole(*w, 0);
+            CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+            run(*w, w->buildDurationTicks(0, kWind, true) / 3);
+            CHECK(whole(*w, 0) < before && !w->orderCancelSite(1, 9, 5));
+            CHECK(how == 0 ? w->orderCancelSite(0, 10, 6) : how == 1 ? w->orderSellBuilding(0, at(*w, 9, 5)->index) : w->orderCancelSiteType(0, kWind));
+            run(*w, 200);
+            CHECK(w->sites(0).empty() && !at(*w, 9, 5) && whole(*w, 0) == before && w->canPlaceBuilding(0, kWind, 9, 5));
+            CHECK(w->sides()[0].unitsBuilt == 0);  // (no survivors walk out)
+        }
+    }
+    {   // Damage stays; a destroyed site is gone with its money and nobody walks out of it.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, w->buildDurationTicks(0, kWind, true) / 2);
+        Building* b = const_cast<Building*>(at(*w, 9, 5));
+        CHECK(b != nullptr);
+        if (!b) return;
+        b->health -= windHp / 5;
+        run(*w, w->buildDurationTicks(0, kWind, true));
+        CHECK(done(*w, kWind, 9, 5) && b->health == windHp - windHp / 5);
+
+        w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 5, 8));
+        run(*w, w->buildDurationTicks(0, kWind, true) / 2);
+        const int paid = w->sites(0)[0].slot.paid, now = whole(*w, 0);
+        CHECK(paid > 0);
+        w->destroyBuilding(*const_cast<Building*>(at(*w, 9, 5)), false);
+        w->tick();
+        w->tick();
+        CHECK(w->sites(0).size() == 1 && at(*w, 5, 8) && whole(*w, 0) <= now);
+        run(*w, 60);
+        CHECK(!at(*w, 9, 5) && w->sides()[0].unitsBuilt == 0);
+        CHECK(w->sides()[0].buildingsExistPerGroup[T.buildings[kWind].buildingGroup] == 0);
+    }
+    {   // The yard lost: the work stops, the site can be cancelled; the next yard goes on with it.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, 20);
+        w->destroyBuilding(*const_cast<Building*>(at(*w, 5, 5)), true);
+        run(*w, 60);
+        const auto stood = siteProgress(*at(*w, 9, 5));
+        run(*w, 200);
+        CHECK(siteProgress(*at(*w, 9, 5)) == stood && stood > 0 && w->siteState(0, 0) == World::SiteState::NoYard);
+        auto w2 = setup(true);
+        loadWorldState(*w2, saveWorldState(*w));
+        CHECK(w2->orderCancelSite(0, 9, 5));
+        run(*w2, 20);
+        CHECK(w2->sites(0).empty());
+        w->addBuilding(0, kYard, 5, 12, false, true);
+        run(*w, w->buildDurationTicks(0, kWind, true) + 5);
+        CHECK(done(*w, kWind, 9, 5));
+    }
+    {   // Late orders: a place that was taken meanwhile is refused, a double click counts once.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 9, 6));
+        w->tick();
+        CHECK(w->sites(0).size() == 1);
+        // From a peer: nonsense is ignored.
+        World::Order o{World::Order::PlaceWalls, 0, kNoIndex, -5, 9000, 0, 250};
+        w->injectOrders({o, {World::Order::PlaceBuilding, 0, kNoIndex, 4000, -3, 0, kWind}, {World::Order::CancelSite, 0, kNoIndex, -1, 999}});
+        o = {World::Order::PlaceWalls, 0, kNoIndex, 9, 8, 0, kWallT};
+        o.payload = {0xFF, 0xFF, 8, 0};
+        w->injectOrders({o});
+        w->tick();
+        CHECK(!w->sites(0).empty() && w->sites(0).size() < 40);
+    }
+    {   // Walls: the longer axis wins, cells that are not free are left out, one after another, each paid as it goes up.
+        auto w = setup(true);
+        using Cells = std::vector<std::pair<int, int>>;
+        CHECK((w->wallCells(0, kWallT, 9, 8, 12, 8) == Cells{{9, 8}, {10, 8}, {11, 8}, {12, 8}}));
+        CHECK((w->wallCells(0, kWallT, 9, 8, 10, 5) == Cells{{9, 8}, {9, 7}, {9, 6}, {9, 5}}));
+        CHECK((w->wallCells(0, kWallT, 9, 8, 9, 8) == Cells{{9, 8}}));
+        CHECK(w->wallCells(0, kWind, 9, 8, 12, 8).empty() && w->wallCells(0, kWallT, 20, 9, 25, 8).empty());
+        w->cell(11, 8).flags &= ~cell_flags::kBuildOn;
+        CHECK((w->wallCells(0, kWallT, 9, 8, 13, 8) == Cells{{9, 8}, {10, 8}, {12, 8}, {13, 8}}));
+        const int before = whole(*w, 0), each = w->buildDurationTicks(0, kWallT, true);
+        CHECK(w->orderPlaceWalls(0, kWallT, 9, 8, 13, 8));
+        w->tick();
+        CHECK(w->sites(0).size() == 4 && at(*w, 9, 8) && !(w->cell(10, 8).flags & cell_flags::kBuilding));
+        // A second line starts at the end of the first one, which isn't built yet.
+        CHECK((w->wallCells(0, kWallT, 13, 9, 13, 11) == Cells{{13, 9}, {13, 10}, {13, 11}}));
+        run(*w, each - 1);
+        CHECK(done(*w, kWallT, 9, 8) && !at(*w, 10, 8));
+        run(*w, each);
+        CHECK(done(*w, kWallT, 10, 8) && !at(*w, 12, 8));
+        run(*w, 2 * each);
+        CHECK(done(*w, kWallT, 13, 8) && w->sites(0).empty());
+        run(*w, 100);
+        CHECK(whole(*w, 0) == before - 4 * int(w->buildingCost(kWallT, 0, 0)));
+        // Cancelling one segment cancels the rest of its line, not another line.
+        CHECK(w->orderPlaceWalls(0, kWallT, 9, 13, 12, 13) == false);  // (too far from anything)
+        CHECK(w->orderPlaceWalls(0, kWallT, 9, 10, 12, 10) && w->orderPlaceWalls(0, kWallT, 5, 8, 5, 10));
+        w->tick();
+        CHECK(w->sites(0).size() == 7 && w->orderCancelSite(0, 11, 10));
+        w->tick();
+        CHECK(w->sites(0).size() == 3 && w->siteAt(0, 5, 9) >= 0);
+    }
+    {   // "Building placement: Push infantry": own soldiers walk off when the turn comes.
+        auto w = setup(true);
+        w->setPushInfantry(true);
+        w->addUnit(0, kInfantry, 9, 5, 9, 5);
+        CHECK(w->canPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, 150);
+        CHECK(at(*w, 9, 5) && isSite(*at(*w, 9, 5)));
+    }
+    {   // Multiplayer: the lobby's bit, not this machine's setting. Bit 4 (the wall lines of a test build) means nothing.
+        auto w = setup(false);
+        w->setHumanSides(0x3);
+        w->setOnSite(true);
+        CHECK(!w->onSite());
+        w->setMpRules(0, 1u << 4);
+        CHECK(!w->onSite() && mp_rules2::knownRules2(1u << 4) == 0 && mp_rules2::knownRules2(mp_rules2::kOnSite) == 1u << 5);
+        w->setMpRules(0, mp_rules2::kOnSite);
+        CHECK(w->onSite() && w->concreteNotNeeded() && w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, 5);
+        CHECK(at(*w, 9, 5) && isSite(*at(*w, 9, 5)));
+    }
+    {   // Save and load in the middle: the same game goes on. With the rule off no byte is added.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceWalls(0, kWallT, 9, 8, 13, 8));
+        run(*w, 37);
+        const auto saved = saveWorldState(*w);
+        auto back = setup(false);
+        loadWorldState(*back, saved);
+        CHECK(back->onSite() && back->sites(0).size() == 6 && worldStateHash(*back) == worldStateHash(*w));
+        run(*w, 1500);
+        run(*back, 1500);
+        CHECK(worldStateHash(*back) == worldStateHash(*w) && worldSyncHash(*back) == worldSyncHash(*w) && done(*back, kWallT, 13, 8));
+        // A record that points at nothing is refused.
+        auto broken = setup(true);
+        CHECK(broken->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*broken, 5);
+        const_cast<Building*>(at(*broken, 9, 5))->flags &= ~building_flags::kSite;
+        bool threw = false;
+        try { loadWorldState(*back, saveWorldState(*broken)); } catch (const SaveError&) { threw = true; }
+        CHECK(threw);
+        auto off = setup(false);
+        const auto plain = saveWorldState(*off);
+        auto on = setup(true);
+        CHECK(saveWorldState(*on).size() > plain.size());
+        for (std::uint32_t v : {35u, 44u}) {  // 0.0.7 and test build 4
+            loadWorldState(*on, plain, v);
+            CHECK(!on->onSite() && saveWorldState(*on) == plain);
+        }
+        // Test build 4 with "Wall placement: Line" and a line under way: the planned cells go, the rest stays as it is.
+        off->setPushInfantry(true);  // (a rule tail before it, as in a real save)
+        const auto push = saveWorldState(*off);
+        SaveWriter old;
+        old.u32(0x4C4C4157);
+        old.u32(1);
+        for (std::int32_t v : {0, kWallT, 10, 6, 1, 0, 3}) old.u32(std::uint32_t(v));
+        old.u32(500);
+        old.u32(0);
+        auto v44 = push;
+        v44.insert(v44.end(), old.data().begin(), old.data().end());
+        loadWorldState(*on, v44, 44);
+        CHECK(!on->onSite() && saveWorldState(*on) == push);
+    }
 }
 
 // "Wall repair" (not original; Wolfblade / TAK02, Discord): with the rule on, repair mode works on an own wall at the
@@ -4125,6 +4510,7 @@ void testSkirmishDefaultRules() {
 int phantomVehicleCells(const World& w);
 int runLargeMapTests(const char* only);  // tests/large_maps_test.cpp
 int runSizeGate(const char* spec);       // tests/large_maps_test.cpp
+int runModTests();                       // tests/mod_layer_test.cpp
 int runMapgenTests();                    // tests/mapgen_test.cpp
 
 // Skirmish start (Setup_SpawnMapObjects skirmish pass) on a real 4-player map.
@@ -4798,7 +5184,7 @@ void testSardaukarDrop() {
         // The two heavy factories share the normal frames. An Imperial
         // factory keeps its design under a new owner after a capture.
         auto building = [](int first, int house, std::string_view type, auto available) {
-            return render::ArtPack::buildingVariant(first, house, type, available);
+            return render::ArtPack::buildingVariant(first, house == 3, type, available);
         };
         CHECK(building(3331, 3, "IMPERIAL HEAVY FACTORY", all) == 1000000);
         CHECK(building(3331, 1, "IMPERIAL HEAVY FACTORY", all) == 1000000);
@@ -4884,6 +5270,171 @@ void testSardaukarDrop() {
                     if (wd.addBuilding(side, type, cx + dx, cy + dy, true, true) >= 0) return true;
         return false;
     };
+    // The optional Imperial heavy unit lives next to the palace power without changing the source templates.
+    {
+        SkirmishSetup g = setup;
+        g.imperialGuard = true;
+        g.startingCredits = 20000;
+        auto make = [&](const SkirmishSetup& options) {
+            return std::make_unique<World>(map, mis, tileAtr, tileData, rules, options);
+        };
+        auto base = make(g);
+        const int tank = base->imperialGuardType();
+        CHECK(w->imperialGuardType() == -1 && base->sardaukarDropType() == drop && tank == drop + 1);
+        CHECK(templates->bin.unitCount == drop && w->rules().templates->bin.unitCount == drop + 1);
+        if (tank < 0) return;
+        const auto& units = base->rules().templates->bin;
+        const auto& heavy = units.units[tank];
+        int emperorFactory = -1, otherFactory = -1, lab = -1, barracks = -1, combat = -1;
+        for (int i = 0; i < T0.buildingCount; ++i) {
+            const std::string name(T0.buildingNames[i]);
+            if (name == "IMPERIAL HEAVY FACTORY") emperorFactory = i;
+            if (name == "HARKONNEN HEAVY FACTORY") otherFactory = i;
+            if (name == "HARKONNEN RESEARCH CENTRE") lab = i;
+            if (name == "HARKONNEN BARRACKS") barracks = i;
+        }
+        for (int i = 0; i < T0.unitCount; ++i)
+            if (std::string(T0.unitNames[i]) == "HARKONNEN COMBAT TANK") combat = i;
+        if (emperorFactory < 0 || otherFactory < 0 || lab < 0 || combat < 0 || barracks < 0) { CHECK(false); return; }
+        const auto& normal = T0.units[combat];
+        CHECK(heavy.cost > normal.cost && heavy.hitPoints > normal.hitPoints && heavy.speed < normal.speed);
+        CHECK(heavy.primaryWeapon == T0.weaponCount && heavy.unitArt >= T0.unitArtCount && heavy.barrelArt > heavy.unitArt);
+        CHECK(!heavy.availableInStarport && heavy.techLevel == 6 && heavy.ownerHouse == 8);
+        // The weapon identity drives the modern cannon effects and barrel-mounted flash.
+        CHECK(std::string(units.weaponNames[heavy.primaryWeapon]) == "130MM GUN");
+        CHECK(units.weapons[heavy.primaryWeapon].damage > T0.weapons[normal.primaryWeapon].damage);
+        CHECK(units.weapons[normal.primaryWeapon].damage == T0.weapons[normal.primaryWeapon].damage);
+        auto offered = [&](World& wd, int side) {
+            wd.updateIcons(side);
+            const auto& icons = wd.sides()[side].unitIcons;
+            return std::find(icons.begin(), icons.end(), tank) != icons.end();
+        };
+        // addBuilding is a spawn primitive. Give each producer a separate empty footprint and a free exit.
+        int grid = 0;
+        auto put = [&](int side, int type) {
+            const int cols = (base->width() - 6) / 6;
+            while (cols > 0) {
+                const int x = 3 + (grid % cols) * 6, y = 4 + (grid / cols) * 6;
+                ++grid;
+                if (y + 6 >= base->height()) break;
+                bool clear = true;
+                for (int dy = 0; dy < 6; ++dy)
+                    for (int dx = 0; dx < 6; ++dx)
+                        if (base->cell(x + dx, y + dy).flags & cell_flags::kOccupied) clear = false;
+                if (!clear) continue;
+                for (int dy = 0; dy < 6; ++dy)
+                    for (int dx = 0; dx < 6; ++dx)
+                        base->cell(x + dx, y + dy).flags |= cell_flags::kDriveOn | cell_flags::kWalkOn;
+                return base->addBuilding(side, type, x + 1, y + 1, true, true) >= 0;
+            }
+            return false;
+        };
+        CHECK(put(0, otherFactory) && put(0, lab));
+        CHECK(!offered(*base, 0));  // Even the Emperor needs the right factory.
+        CHECK(put(0, emperorFactory));
+        CHECK(offered(*base, 0));
+        CHECK(put(1, emperorFactory) && !offered(*base, 1));
+        CHECK(put(1, lab) && offered(*base, 1));  // AI, too
+        // No old skirmish file includes our unit. Give a map's existing tank preference
+        // to the Guard too, without changing how it values the ordinary tank.
+        const float combatWeight = base->ai(1).get<float>(0x19f8 + 4 * combat);
+        const float guardWeight = base->ai(1).get<float>(0x19f8 + 4 * tank);
+        std::printf("  imperial guard AI priority %.3f, standard tank %.3f\n", guardWeight, combatWeight);
+        CHECK(combatWeight > 0 && guardWeight > 0);
+        CHECK(base->ai(1).get<float>(0x19f8 + combat * 4) == w->ai(1).get<float>(0x19f8 + combat * 4));
+        CHECK(put(2, emperorFactory) && put(2, lab) && !offered(*base, 2));
+        CHECK(!base->orderBuildUnit(2, tank));
+        base->sides()[0].techLevel = 5;
+        CHECK(!offered(*base, 0));
+        base->sides()[0].techLevel = 7;
+        CHECK(put(0, barracks) && put(0, imperialPalace));
+        for (int k = 0; k < 10; ++k) CHECK(put(0, windTrap));
+        CHECK(offered(*base, 0));
+        base->setVeterancy(true);
+        CHECK(base->orderBuildUnit(0, tank));
+        CHECK(base->orderBuildUnit(0, sardaukar));
+        for (int i = 0; i < 80; ++i) base->tick();
+        CHECK(base->unitQueueFor(0, tank).active);
+        // Saves carry the actual choice in both directions, including after a preferences change.
+        auto restored = make(setup);
+        const auto off = saveWorldState(*restored);
+        loadWorldState(*restored, saveWorldState(*base));
+        CHECK(restored->imperialGuardType() == tank && worldStateHash(*restored) == worldStateHash(*base));
+        for (int i = 0; i < 2000; ++i) { base->tick(); restored->tick(); }
+        CHECK(worldStateHash(*base) == worldStateHash(*restored));
+        int produced = 0, trained = 0;
+        for (const Unit& u : restored->sides()[0].units) {
+            if (u.alive && u.type == tank && u.health > 0) ++produced;
+            if (u.alive && u.type == sardaukar && restored->veteranRank(u) == 1) ++trained;
+        }
+        if (produced != 1 || trained != 1) {
+            const auto& s = restored->sides()[0];
+            const auto& q = restored->unitQueueFor(0, tank);
+            std::printf("  guard queue type %d active %d progress %d ready %d power %d built %d lost %d\n",
+                        q.type, q.active, int(q.progress), q.ready, s.powerPercent,
+                        s.unitsBuiltPerType[tank], s.unitsLostPerType[tank]);
+        }
+        CHECK(produced == 1 && trained == 1);
+        loadWorldState(*restored, off);
+        CHECK(restored->imperialGuardType() == -1 && restored->rules().templates->bin.unitCount == drop + 1);
+        CHECK(saveWorldState(*restored) == off && base->imperialGuardType() == tank);
+        // A solo save records the number of computer players but not their individual house choices.
+        // On load, an Imperial bot can therefore be missing from the initial local skirmish setup.
+        {
+            SkirmishSetup versus = g;
+            versus.playerHouse = 1;
+            auto bot = make(versus);
+            CHECK(bot->imperialGuardType() == tank);
+            CHECK(bot->addUnit(1, tank, 12, 12, 12, 12) >= 0);
+            SaveMeta meta;
+            meta.map = "4PLAY1.MAP";
+            meta.skirmish = true;
+            meta.playerHouse = versus.playerHouse;
+            meta.aiPlayers = versus.aiPlayers;
+            const auto payload = writeSaveFile(meta, *bot);
+            std::span<const std::uint8_t> section;
+            const auto file = readSaveFile(payload, section);
+            SkirmishSetup resume;
+            resume.playerHouse = file.playerHouse;
+            resume.aiPlayers = file.aiPlayers;
+            CHECK(file.imperialOpponent && !resume.hasEmperor());
+            auto local = make(resume);
+            CHECK(!readSaveMeta(writeSaveFile(meta, *local)).imperialOpponent);
+            bool loaded = false;
+            try {
+                loadWorldState(*local, section, file.version);
+                loaded = local->imperialGuardType() == tank && worldStateHash(*bot) == worldStateHash(*local);
+            } catch (const SaveError&) {}
+            CHECK(loaded);
+            resume.savedImperialOpponent = file.imperialOpponent;
+            auto withHeader = make(resume);
+            CHECK(resume.hasEmperor() && withHeader->sardaukarDropType() == drop);
+            loadWorldState(*withHeader, section, file.version);
+            CHECK(withHeader->imperialGuardType() == tank && worldStateHash(*bot) == worldStateHash(*withHeader));
+        }
+        // A mod's Templates.bin without a free unit type, group, weapon or art slot: no Guard, and nothing else changes.
+        // (Every peer has the same data, so the roster is the same everywhere.)
+        for (int full = 0; full < 5; ++full) {
+            auto mod = std::make_unique<formats::Templates>(*templates);
+            auto& B = mod->bin;
+            if (full == 0) B.unitCount = formats::kMaxUnitTypes - 1;  // (the Sardaukar drop takes the last one)
+            if (full == 1) B.unitGroupCount = formats::kMaxUnitTypes - 1;
+            if (full == 2) B.weaponCount = formats::kMaxWeapons;
+            if (full == 3) B.unitArtCount = formats::kMaxUnitArt - 1;
+            if (full == 4) B.unitCount = formats::kMaxUnitTypes;
+            const auto roster = makeImperialRoster(*mod, true);
+            CHECK(bool(roster) == (full < 4));
+            if (roster) CHECK(roster->guard == -1 && roster->drop >= 0 && roster->data.bin.unitCount == B.unitCount + 1);
+        }
+        // Lobby rules win over local settings.
+        g.humans = {{kSkirmishEmperor, 3}, {1, 1}};
+        CHECK(make(g)->imperialGuardType() == -1);
+        g.imperialGuard = false;
+        g.mpRules2 = mp_rules2::kImperialGuard;
+        CHECK(make(g)->imperialGuardType() == tank);
+        std::printf("  imperial guard: %d completed, %d veteran Sardaukar, %d HP, %d credits\n",
+                    produced, trained, int(heavy.hitPoints), int(heavy.cost));
+    }
     for (int side : {0, 2}) {
         CHECK(place(*w, side, imperialPalace));
         for (int k = 0; k < 4; ++k) place(*w, side, windTrap);
@@ -5130,8 +5681,10 @@ void testEmperorSkirmishSweep(int ticks) {
                 setup.unitCount = 10;
                 setup.difficulty = diffEnv ? std::clamp(std::atoi(diffEnv), 0, 2) : 1;  // (2: the computer players start with 14000)
                 setup.seed = 7 + static_cast<std::uint32_t>(foe) + seedAdd;
+                setup.imperialGuard = std::getenv("D2K_TEST_EMPEROR_GUARD") != nullptr;
                 World w(map, mis, tileAtr, tileData, rules, setup);
                 w.setModernAi(modern);
+                w.setFactoryQueues(std::getenv("D2K_TEST_EMPEROR_QUEUES") != nullptr);
                 {
                     Side& h = w.sides()[0];
                     for (int i = h.firstUnit; i != -1;) {
@@ -5171,10 +5724,12 @@ void testEmperorSkirmishSweep(int ticks) {
                 }
                 for (int s = 1; s <= 2; ++s) {
                     const Side& E = w.sides()[static_cast<std::size_t>(s)];
+                    const auto& roster = w.rules().templates->bin;
                     std::map<std::string, int> byGroup, byBuilding;
-                    for (int t = 0; t < formats::kMaxUnitTypes && t < T.unitCount; ++t)
+                    for (int t = 0; t < formats::kMaxUnitTypes && t < roster.unitCount; ++t)
                         if (E.unitsBuiltPerType[static_cast<std::size_t>(t)])
-                            byGroup[std::string(T.unitGroupNames[T.units[t].unitGroup], strnlen(T.unitGroupNames[T.units[t].unitGroup], 50))] +=
+                            byGroup[std::string(roster.unitGroupNames[roster.units[t].unitGroup],
+                                                strnlen(roster.unitGroupNames[roster.units[t].unitGroup], 50))] +=
                                 E.unitsBuiltPerType[static_cast<std::size_t>(t)];
                     for (int t = 0; t < formats::kMaxBuildingTypes && t < T.buildingCount; ++t)
                         if (E.buildingsBuiltPerType[static_cast<std::size_t>(t)])
@@ -5900,6 +6455,195 @@ void testRepairPad() {
     CHECK(w->credits(0) == 1000 - 25 * 7);
 }
 
+// A crowd at one pad (SgtTibs, GitHub #136): with Modern movement the vehicles queue instead of pushing each other.
+struct PadCrowd {
+    int full = 0, ticks = 0;
+    double tiles = 0;  // driven by all of them together
+    int turns = 0;     // changes of direction of more than a quarter turn
+};
+PadCrowd runPadCrowd(EcoFixture& fx, int pad, bool modern, int count, int blockX, int limit, bool rally) {
+    auto w = fx.world(48, 48, kBuildRock);
+    w->setModernMovement(modern);
+    Side& s = w->sides()[0];
+    s.cash = 1000000;
+    const int pi = w->addBuilding(0, pad, 22, 22, true, true);
+    if (rally) CHECK(w->orderSetRallyPoint(0, pi, 40, 23));
+    std::vector<int> ids;
+    for (int i = 0; i < count; ++i) {
+        const int x = blockX + i % 6, y = 20 + i / 6;
+        ids.push_back(w->addUnit(0, kTank, x, y, x, y));
+        s.units[ids.back()].health = 300;
+        CHECK(w->orderRepairUnit(0, ids.back(), pi));
+    }
+    PadCrowd r;
+    std::vector<std::array<int, 3>> last;
+    for (int i : ids) last.push_back({s.units[i].posX, s.units[i].posY, -1});
+    for (; r.ticks < limit; ++r.ticks) {
+        w->tick();
+        r.full = 0;
+        for (std::size_t k = 0; k < ids.size(); ++k) {
+            const Unit& u = s.units[ids[k]];
+            r.full += u.health == 400;
+            const double dx = u.posX - last[k][0], dy = u.posY - last[k][1];
+            r.tiles += std::sqrt(dx * dx + dy * dy) / (32.0 * 65536);
+            if (r.ticks % 25 == 0) {
+                if (last[k][2] >= 0) {
+                    const int d = std::abs(int(u.facing) - last[k][2]);
+                    r.turns += std::min(d, 32 - d) > 8;
+                }
+                last[k][2] = u.facing;
+            }
+            last[k][0] = u.posX;
+            last[k][1] = u.posY;
+        }
+        if (r.full == count) break;
+    }
+    return r;
+}
+
+void testRepairPadCrowd() {
+    EcoFixture fx;
+    const int pad = addPadTemplate(fx);
+    for (bool rally : {false, true})
+        for (int count : {2, 6, 8, 24}) {
+            // (2 and 8 already stand at the pad's left side; without the queue 3 of the 24 with a flag were never repaired)
+            const PadCrowd r = runPadCrowd(fx, pad, true, count, count == 2 || count == 8 ? 15 : 8, 2400, rally);
+            CHECK(r.full == count && r.ticks < 120 + 50 * count);
+            std::printf("repair pad crowd: %d vehicles%s: %d repaired in %d ticks, %.0f tiles driven, %d sharp turns\n", count,
+                        rally ? " with a flag" : "", r.full, r.ticks, r.tiles, r.turns);
+        }
+}
+
+// Optional return flight. Exercise real orders, repair, pickup, landing and resume.
+void testRepairAirlift() {
+    EcoFixture fx;
+    const int pad = addPadTemplate(fx);
+    enum Trial { Flight, Default, Near, NoPlane, NoBase, Hostile, Unknown, Island, Blocked,
+                 Recalled, BaseLost, Occupied, Rerouted, Cancel, ShotDown, Line, LostPad, Barrier };
+    for (bool modern : {false, true}) for (Trial trial : {Flight, Default, Near, NoPlane, NoBase, Hostile,
+            Unknown, Island, Blocked, Recalled, BaseLost, Occupied, Rerouted, Cancel, ShotDown, Line, LostPad, Barrier}) {
+        auto w = fx.world(56, 32, kBuildRock);
+        w->setModernMovement(modern);
+        CHECK(!w->repairAirlift());
+        if (trial != Default) w->setRepairAirlift(true);
+        Side& s = w->sides()[0];
+        s.cash = 1000;
+        const int pi = w->addBuilding(0, pad, 10, 10, true, true);
+        const int tx = trial == Near ? 31 : 43, ty = 11;  // exactly 20 tiles from the dock
+        const int bi = trial == NoBase ? -1 : w->addBuilding(0, kWind, tx, ty + 4, true, true);
+        if (trial == Hostile) w->addBuilding(1, kWind, tx + 5, ty, true, true);
+        if (trial == Line) w->addBuilding(1, kWind, 27, ty, true, true);
+        if (trial == Island)
+            for (int j = 0; j < w->height(); ++j) w->cell(33, j).flags &= ~cell_flags::kDriveOn;
+        const int ci = trial == NoPlane ? -1 : w->addUnit(0, kCarry, 10, 10, 10, 10);
+        const int ti = w->addUnit(0, kTank, 4, 11, 4, 11);
+        Unit& tank = s.units[ti];
+        tank.health = 200;
+        w->revealMap();
+        if (trial == Unknown) w->cell(tx, ty).shroud = 0x11;
+        if (trial == Blocked) w->addUnit(0, kTank, tx, ty, tx, ty);
+        if (ci >= 0) {
+            for (int k = 0; k < 900 && s.units[ci].state != UnitState::Idle; ++k) w->tick();
+            CHECK(s.units[ci].state == UnitState::Idle);
+        }
+        CHECK(w->orderSetRallyPoint(0, pi, tx, ty));
+        CHECK(w->orderRepairUnit(0, ti, pi));
+        bool asked = false, lifted = false, landed = false;
+        int fromX = -1, fromY = -1;
+        const bool flight = trial == Flight || trial == BaseLost || trial == Occupied || trial == Rerouted ||
+                            trial == LostPad || trial == Barrier;
+        auto restored = fx.world(56, 32, kBuildRock);
+        for (int k = 0; k < 2800; ++k) {
+            w->tick();
+            if (!asked && tank.state == UnitState::AwaitingAirlift) {
+                asked = true;
+                CHECK(tank.health == 400 && tank.blockFromX < 15);
+                fromX = tank.blockFromX;
+                fromY = tank.blockFromY;
+                if (trial == Cancel) w->orderMove(0, ti, 5, 6);
+                if (trial == Recalled) CHECK(w->orderClearRallyPoint(0, pi));
+                if (trial == ShotDown && ci >= 0) w->destroyUnit(s.units[ci]);
+            }
+            if (!lifted && tank.state == UnitState::Airlifted) {
+                lifted = true;
+                if (trial == BaseLost && bi >= 0) s.buildings[bi].flags |= building_flags::kSelling;
+                if (trial == Occupied) w->addUnit(0, kTank, tx, ty, tx, ty);
+                if (trial == LostPad) w->destroyBuilding(s.buildings[pi], true);
+                if (trial == Barrier)
+                    for (int j = 0; j < w->height(); ++j) w->cell(33, j).flags &= ~cell_flags::kDriveOn;
+                if (trial == Rerouted) CHECK(w->orderSetRallyPoint(0, pi, 5, 6));
+                if (trial == Flight) {
+                    loadWorldState(*restored, saveWorldState(*w));
+                    CHECK(restored->repairAirlift());
+                }
+            } else if (lifted && !landed && tank.state != UnitState::Airlifted) {
+                landed = true;
+                if (trial == Flight) CHECK(tank.blockFromX == tx && tank.blockFromY == ty);
+                else CHECK(std::abs(tank.blockFromX - fromX) <= 4 && std::abs(tank.blockFromY - fromY) <= 4);
+                CHECK(tank.health == 400 && tank.posZ == 0);
+            } else if (lifted && trial == Flight) {
+                restored->tick();
+            }
+            if (landed && trial == Flight) {
+                restored->tick();
+                CHECK(saveWorldState(*w) == saveWorldState(*restored));
+                break;
+            }
+            if (landed && trial != Flight) break;
+            if (asked && !lifted && (trial == Recalled || trial == Cancel || trial == ShotDown) &&
+                tank.state == UnitState::Idle) break;
+            if (!asked && k > 300 && tank.state == UnitState::Idle) break;
+        }
+        CHECK(asked == (flight || trial == Recalled || trial == Cancel || trial == ShotDown));
+        CHECK(lifted == flight && landed == flight);
+        if (trial == Default || trial == NoPlane || trial == Near || trial == NoBase || trial == ShotDown)
+            CHECK(tank.blockFromX == tx && tank.blockFromY == ty);
+        if (trial == Cancel) CHECK(tank.blockFromX == 5 && tank.blockFromY == 6);
+        if (trial == Island || trial == Barrier) CHECK(tank.blockFromX < 33);
+    }
+    // Two peers with different view shrouds. Player 1 has scouted the route.
+    // Player 2 must drive. A local preference cannot change the host's decision.
+    for (bool host : {false, true}) {
+        int pads[2]{}, tanks[2]{};
+        auto make = [&] {
+            auto w = fx.world(56, 48, kBuildRock);
+            w->setHumanSides(3);
+            w->setMpRules(mp_rules::kRallyPoints, host ? mp_rules2::kRepairAirlift : 0);
+            w->setRepairAirlift(!host);
+            CHECK(w->repairAirlift() == host);
+            for (int side : {0, 1}) {
+                const int y = 8 + 24 * side;
+                Side& s = w->sides()[side];
+                s.cash = 1000;
+                pads[side] = w->addBuilding(side, pad, 10, y, true, true);
+                w->addBuilding(side, kWind, 42, y + 4, true, true);
+                tanks[side] = w->addUnit(side, kTank, 4, y + 1, 4, y + 1);
+                s.units[tanks[side]].health = 200;
+                w->addUnit(side, kCarry, 10, y, 10, y);
+            }
+            w->revealMap(0);
+            for (int i = 0; i < 300; ++i) w->tick();
+            return w;
+        };
+        bool lifted[2]{};
+        auto script = [&](World& w, int side, int, std::uint32_t step) {
+            Side& s = w.sides()[side];
+            const int y = 9 + 24 * side;
+            if (step == 0) {
+                CHECK(w.orderSetRallyPoint(side, pads[side], 43, y));
+                CHECK(w.orderRepairUnit(side, tanks[side], pads[side]));
+            }
+            const Unit& u = s.units[tanks[side]];
+            if (u.state == UnitState::Airlifted) lifted[side] = true;
+            if (step == 1799)
+                CHECK(u.state == UnitState::Idle && u.health == 400 && u.blockFromX == 43 && u.blockFromY == y);
+        };
+        const auto report = runLockstepPair(make, {0, 1}, 1800, 3, 100, script);
+        CHECK(report.ok && report.checks == 18 && report.orders == 4);
+        CHECK(lifted[0] == host && !lifted[1]);
+    }
+}
+
 void testRepairRally() {
     using d2k::platform::commandButtons;
     EcoFixture fx;
@@ -6092,7 +6836,9 @@ void testEnterOrders() {
 // Deviator hit: the unit changes to the attacker's side (flag 0x1000, timer 0xf0, oldSide).
 void testDeviator() {
     CombatFixture f;
+    std::strcpy(f.templates->bin.unitNames[kTank], "ORDOS COMBAT TANK");
     auto w = f.world(16, 16);
+    w->setDiplomacy(1, 0, 1);
     w->addUnit(0, kTank, 2, 2, 2, 2);  // keeps side 0 alive (deviated units only return then)
     const int ti = w->addUnit(0, kTank, 8, 8, 8, 8);
     f.armour.warheads[0].radius = 16;
@@ -6102,6 +6848,7 @@ void testDeviator() {
     CHECK(old && old->state == UnitState::Dead);
     const Unit* nu = nullptr;
     for (int i = w->sides()[1].firstUnit; i != -1; i = w->sides()[1].nextObject(i)) nu = &w->sides()[1].units[i];
+    CHECK(w->battleEvents()[1].deviation && !w->battleEvents()[0].deviation);
     CHECK(nu && (nu->flags & unit_flags::kDeviated) && nu->byte2E == 0xf0 && nu->oldSide == 0 && nu->blockFromX == 8);
     CHECK((w->cell(8, 8).flags & cell_flags::kOwnerMask) == 1 && (w->cell(8, 8).flags & cell_flags::kVehicle));
 }
@@ -6142,8 +6889,82 @@ void testBuildingSkirt() {
     CHECK(w->cell(8, 2).tile != 0x269 && w->cell(9, 3).tile == 0x28b);
 }
 
+// Presentation only. One side drives off the worm, the other harvests.
+void testBattleEvents() {
+    {
+        EcoFixture f;
+        auto w = f.world(16, 16);
+        auto& c = w->cell(5, 5);
+        c.flags |= 0x400000;
+        c.tile = 0x2ed;
+        const int hi = w->addUnit(1, kHarv, 5, 5, 5, 5);
+        CHECK(hi >= 0);
+        if (hi < 0) return;
+        w->sides()[1].units[hi].byte29 = 6;
+        CHECK(!w->battleEvents()[1].fullLoad);
+        w->tick();
+        CHECK(w->battleEvents()[1].fullLoad && !w->battleEvents()[0].fullLoad);
+        const auto saved = saveWorldState(*w);
+        auto restored = f.world(16, 16);
+        loadWorldState(*restored, saved);
+        CHECK(saved == saveWorldState(*restored) && worldSyncHash(*restored) == worldSyncHash(*w));
+        CHECK(!restored->battleEvents()[1].fullLoad);
+        loadWorldState(*w, saved);
+        CHECK(!w->battleEvents()[1].fullLoad);
+        CHECK(worldSyncHash(*restored) == worldSyncHash(*w));
+    }
+    {
+        CombatFixture f;
+        auto& t = f.templates->bin.units[kTank];
+        t.specialBehavior = behaviour::kSandworm;
+        t.hitPoints = 150;
+        f.armour.warheads[0].radius = 16;
+        f.armour.warheads[0].versusArmour[0] = 100;
+        auto w = f.world(16, 16);
+        w->cell(5, 5).flags = kDunes;
+        const int i = w->addUnit(7, kTank, 5, 5, 5, 5);
+        CHECK(i >= 0);
+        if (i < 0) return;
+        auto& u = w->sides()[7].units[i];
+        u.state = UnitState::Wandering;
+        u.flags &= ~unit_flags::kCloaked;
+        w->damageTiles(u.posX >> 16, u.posY >> 16, 0, 0, 1, kNoIndex, false);
+        CHECK(u.health == 50);
+        CHECK(w->battleEvents()[1].worm && !w->battleEvents()[7].worm);
+        w->tick();
+        CHECK(u.state == UnitState::Sleeping);
+    }
+}
+
 // Sandworm states 29 (sleeping) -> 27 (wandering) -> 28 (eating) and the shot-sleep rule.
 void testSandworm() {
+    using Settings = d2k::platform::Settings;
+    using Style = Settings::Sandworm;
+    CHECK(Settings{}.epicSandworm == Style::Round);
+    CHECK(Settings::sandwormFrom("1") == Style::Round && Settings::sandwormFrom("on") == Style::Round);
+    CHECK(Settings::sandwormFrom("0") == Style::Off && Settings::sandwormFrom("off") == Style::Off);
+    CHECK(Settings::sandwormFrom("three-jaws") == Style::ThreeJaws);
+    for (Style s : {Style::Off, Style::Round, Style::ThreeJaws})
+        CHECK(Settings::sandwormFrom(Settings::sandwormName(s)) == s);
+    {
+        // The dead unit's slot can already contain another vehicle at this
+        // point. Sheet entries for two successive meals are distinct too.
+        using Sheet = d2k::render::MachinerySheet;
+        Sheet sheet;
+        sheet.slots[Sheet::key(2, 0)] = {};
+        for (int i = 0; i < 2; ++i) {
+            auto& caught = sheet.slots[Sheet::key(Sheet::kPrey, i)];
+            caught.x = 9;
+            caught.ground = 100;
+            caught.y = 90;
+            caught.lift = 26;
+        }
+        CHECK(sheet.arrange(2.f, 512, 0, 0));
+        CHECK(sheet.find(2, 0)->tile != sheet.find(Sheet::kPrey, 0)->tile);
+        CHECK(sheet.find(Sheet::kPrey, 1)->tile != sheet.find(Sheet::kPrey, 0)->tile);
+        const auto& c = *sheet.find(Sheet::kPrey, 1);
+        CHECK(std::abs(sheet.project(c, c.ground, c.lift) - (90 - 26 * sheet.cosine)) < 0.0001f);
+    }
     Fixture fx;
     auto& b = fx.templates->bin;
     constexpr int kWormType = 3;
@@ -6178,6 +6999,31 @@ void testSandworm() {
     CHECK(worm->targetX == ex && worm->targetY == ey);
     CHECK(w->rng().seed() == ref.seed());
     CHECK(w->wormMeals().empty());
+
+    // A mod may reuse one sound for electricity and feeding. Only the spark event carries the tag.
+    fx.templates->explosions[0].sound = 17;
+    for (int i = 73; i < 79; ++i) b.groupIds[i] = 0;
+    {
+        auto travelling = fx.world(24, 24, kDunes);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 24; ++x) travelling->cell(x, y).shroud = 0;
+        const int index = travelling->addUnit(7, kWormType, 4, 4, 4, 4);
+        travelling->unit(7, index)->animDelay = 0;
+        int signs = 0, crackles = 0;
+        for (int i = 0; i < 1200 && signs < 2; ++i) {
+            travelling->tick();
+            for (const auto& e : travelling->soundEvents()) {
+                if (e.name && std::string(e.name) == "WORMSIGN") {
+                    CHECK(!e.wormElectricity && e.house && e.side == 0);
+                    ++signs;
+                } else if (e.wormElectricity) {
+                    CHECK(e.onScreen && e.unique && e.side == 0 && e.id == 17);
+                    ++crackles;
+                }
+            }
+        }
+        CHECK(signs > 0 && signs == crackles);
+    }
     // A tank on sand is swallowed when the worm arrives on its tile.
     const int ti = w->addUnit(0, kTank, 9, 4, 9, 4);
     CHECK(ti >= 0);
@@ -6187,9 +7033,16 @@ void testSandworm() {
     CHECK(worm->state == UnitState::Eating && worm->animDelay <= 0x32 && worm->byte29 == 1);
     CHECK(w->sides()[0].unitsLost == 1);
     CHECK(w->unit(0, ti) && w->unit(0, ti)->state == UnitState::Dead);
+    bool feeding = false;
+    for (const auto& e : w->soundEvents()) {
+        CHECK(!e.wormElectricity);
+        if (e.id == 17) feeding = true;
+    }
+    CHECK(feeding);
     // The animation gets the actual pre-death unit. Its presentation record must outlive
     // the pool slot and must never enter a save or either simulation hash.
     CHECK(w->wormMeals().size() == 1);
+    CHECK(w->battleEvents()[0].meals == 0);  // a tank does not count as a harvester
     if (!w->wormMeals().empty()) {
         const auto& meal = w->wormMeals().front();
         CHECK(meal.tick == w->gameTicks() && meal.wormSide == 7 && meal.wormIndex == wi);
@@ -6348,16 +7201,88 @@ void testSandworm() {
             CHECK(lo < 105 && hi > 235);
             sandworm::Mesh mesh;
             for (float age : {0.35f, 1.05f, 1.7f, 2.28f, 2.67f}) {
-                mesh.clear();
-                mesh.breach(sandworm::pose(strike, age), {}, age < 1.5f);
-                CHECK(!mesh.v.empty() && mesh.idx.size() % 3 == 0);
-                CHECK(mesh.v.size() < 85000 && mesh.idx.size() < 500000);
-                for (auto i : mesh.idx) CHECK(i < mesh.v.size());
-                for (const auto& vert : mesh.v) {
-                    CHECK(std::isfinite(length(vert.p)) && length(vert.p) < 280);
-                    CHECK(std::abs(length(vert.n) - 1) < 0.001f);
-                    CHECK(std::isfinite(vert.u) && std::isfinite(vert.v) && std::isfinite(length(vert.rgb)));
+                std::size_t larger = 500000;
+                for (int level = 0; level < 3; ++level) {  // near, as it mostly is, from far away
+                    mesh.clear();
+                    mesh.breach(sandworm::pose(strike, age), {}, level);
+                    CHECK(!mesh.v.empty() && mesh.idx.size() % 3 == 0);
+                    CHECK(mesh.v.size() < 85000 && mesh.idx.size() < larger);
+                    larger = mesh.idx.size() * 6 / 10;
+                    for (auto i : mesh.idx) CHECK(i < mesh.v.size());
+                    for (const auto& vert : mesh.v) {
+                        CHECK(std::isfinite(length(vert.p)) && length(vert.p) < 280);
+                        CHECK(std::abs(length(vert.n) - 1) < 0.001f);
+                        CHECK(std::isfinite(vert.u) && std::isfinite(vert.v) && std::isfinite(length(vert.rgb)));
+                    }
                 }
+            }
+            // The Enhanced view has to let the vehicle pass behind the nearer teeth.
+            // Depth increases towards the viewer. Keep the two styles on the same clock.
+            render::BreachRaster raster;
+            const auto eye = render::BreachRaster::project({0, 10, 0});
+            CHECK(eye.y < -7 && eye.z > 7 && eye.x == 0);
+            CHECK(std::abs(render::BreachRaster::project({0, 10, 10}).y) < 0.001f);
+            for (const bool jaws : {false, true}) {
+                const auto p = sandworm::pose(strike, 0.82f);
+                const auto head = p.section(0);
+                for (int level = 0; level < 3; ++level) {
+                    mesh.clear();
+                    mesh.breach(p, {}, level, jaws);
+                    CHECK(mesh.v.size() < 85000 && mesh.idx.size() % 3 == 0);
+                    for (auto index : mesh.idx) CHECK(index < mesh.v.size());
+                    // Look down the throat. There must be three separate
+                    // peaks, with valleys between them, at every detail level.
+                    std::array<bool, 24> tall{};
+                    const auto tip = [&](const auto& vert) {
+                        return vert.textured && dot(vert.p - head.p, head.axis) > 18;
+                    };
+                    for (const auto& vert : mesh.v) {
+                        CHECK(std::isfinite(length(vert.p)) && length(vert.p) < 280);
+                        CHECK(std::abs(length(vert.n) - 1) < 0.001f);
+                        CHECK(std::isfinite(vert.u) && std::isfinite(vert.v) && std::isfinite(length(vert.rgb)));
+                        if (!tip(vert)) continue;
+                        const auto d = vert.p - head.p;
+                        const auto a = std::atan2(dot(d, head.crown), dot(d, head.side));
+                        tall[int((a + 3.141593f) * tall.size() / 6.283186f) % tall.size()] = true;
+                    }
+                    int lobes = 0;
+                    for (std::size_t i = 0; i < tall.size(); ++i)
+                        if (tall[i] && !tall[(i + 1) % tall.size()]) ++lobes;
+                    CHECK(lobes == (jaws ? 3 : 0));
+                    // A missing end cap can only be seen when looking at
+                    // a tip edge-on. Each edge there needs two neighbours.
+                    std::map<std::pair<unsigned, unsigned>, int> edges;
+                    for (std::size_t k = 0; k + 2 < mesh.idx.size(); k += 3)
+                        for (int j = 0; j < 3; ++j) {
+                            auto a = mesh.idx[k + j], b = mesh.idx[k + (j + 1) % 3];
+                            if (tip(mesh.v[a]) && tip(mesh.v[b])) ++edges[std::minmax(a, b)];
+                        }
+                    CHECK(std::all_of(edges.begin(), edges.end(), [](const auto& e) { return e.second == 2; }));
+                    CHECK(raster.paint(mesh, 1, {-0.5f, 0.7f, -0.5f}, {}));
+                    const auto h = render::BreachRaster::project(head.p);
+                    CHECK(raster.depthAt(h.x, h.y) > -180.f);
+                    CHECK(raster.depthAt(-700, 500) < -500.f);
+                    const auto surface = raster.depthAt(h.x, h.y);
+                    // A lamp behind the lip disappears. One turned into the
+                    // mouth reaches the skin and one facing the camera stays lit.
+                    CHECK(raster.beamLength({h.x, h.y, surface - 5}, {1, 0, 0}, 80) == 0.f);
+                    const auto hit = raster.beamLength({h.x, h.y, surface + 23}, {0, 0, -1}, 80);
+                    CHECK(hit >= 22 && hit <= 25);
+                    CHECK(raster.beamLength({h.x, h.y, surface + 5}, {0, 0, 1}, 80) == 80.f);
+                    CHECK(raster.pixels().size() == std::size_t(raster.w() * raster.h()));
+                    CHECK(raster.w() > 55 && raster.h() > 55);
+                    CHECK(raster.w() <= 1024 && raster.h() <= 1024);
+                    auto pixels = raster.pixels();
+                    CHECK(std::count(pixels.begin(), pixels.end(), 0u) > 0);
+                    CHECK(raster.paint(mesh, 1, {-0.5f, 0.7f, -0.5f}, {}));
+                    CHECK(pixels == raster.pixels());  // re-rendering a paused frame
+                    CHECK(raster.paint(mesh, 20, {-0.5f, 0.7f, -0.5f}, {}));
+                    CHECK(raster.w() <= 1024 && raster.h() <= 1024);  // free zoom
+                }
+                mesh.clear();
+                mesh.breach(end, {}, 2, jaws);
+                CHECK(!raster.paint(mesh, 1, {}, {}));  // a submerged worm has no surface
+                CHECK(raster.depthAt(0, 0) < -500.f);
             }
             // The soft inner rows meet the load, release it at the apex, catch
             // it again, then retreat. Measure the tips in the head's own frame.
@@ -6365,7 +7290,7 @@ void testSandworm() {
                 mesh.clear();
                 const auto p = sandworm::pose(strike, t);
                 const auto head = p.section(0);
-                mesh.breach(p, {}, true);
+                mesh.breach(p, {}, 0);
                 float r = 100;
                 for (const auto& vert : mesh.v) {
                     if (vert.textured) continue;
@@ -6762,6 +7687,356 @@ struct ModernAiFixture {
 };
 #endif
 
+void testAllyPanel() {
+    using namespace d2k::platform;
+    for (bool gifts : {false, true})
+        for (bool many : {false, true}) {
+            for (const auto& sz :
+                 {SDL_FRect{0, 0, 640, 400}, SDL_FRect{80, 4, 1720, 856}, SDL_FRect{0, 0, 1280, 720}, SDL_FRect{0, 0, 640, 300}}) {
+                for (float anchor : {0.f, 500.f, 1500.f}) {
+                    const AllyPanelLayout layout(sz, anchor, 2.5f, gifts, many);
+                    const auto p = layout.box;
+                    CHECK(p.x >= sz.x && p.y >= sz.y && p.x + p.w <= sz.x + sz.w + 0.1f && p.y + p.h <= sz.y + sz.h + 0.1f);
+                    CHECK(layout.hit(p.x - 1, p.y - 1) == -1);
+                    if (sz.w >= 900) CHECK(anchor < p.x - 13 * layout.k || anchor > p.x + p.w + 13 * layout.k);
+                    for (int i = 0; i < layout.cells(); ++i) {
+                        const auto r = layout.cell(i);
+                        CHECK(r.w > 1 && r.h > 1 && r.x >= p.x && r.x + r.w <= p.x + p.w && r.y + r.h <= p.y + p.h);
+                        CHECK(layout.hit(r.x + r.w / 2, r.y + r.h / 2) == i);
+                        for (int d = 0; d < 4; ++d) {
+                            const int j = layout.step(i, d);
+                            CHECK(j >= 0 && j < layout.cells() + int(many));
+                        }
+                    }
+                    CHECK(layout.step(0, 1) == 1 && layout.step(1, 2) == 3 && layout.step(3, 3) == 2);
+                    CHECK(layout.step(0, 0) == layout.cells() - (many ? 0 : 2));
+                    CHECK(layout.command(layout.cells() - 1) == AllyCommand::None);
+                    CHECK(layout.command(layout.cells() - 2) == AllyCommand::Cancel);
+                    CHECK(layout.command(8) == (gifts ? AllyCommand::Units : AllyCommand::Cancel));
+                    if (many) {
+                        const auto bar = layout.selector();
+                        CHECK(layout.hit(bar.x + bar.w * .5f, bar.y + bar.h * .5f) == layout.cells());
+                        CHECK(layout.step(layout.cells(), 2) == 0);
+                    }
+                }
+            }
+        }
+}
+
+// A command to a computer ally goes through the same stream as a human move.
+// Test both delivery and the controller following it, including a save in flight.
+void testAllyRequests() {
+#ifdef D2K_GAME_DATA_DIR
+    using C = AllyCommand;
+    ModernAiFixture fx;
+    if (!fx.ok) return;
+    auto make = [&](int transfers = -1) {
+        SkirmishSetup setup;
+        setup.techPos = &fx.techPos;
+        setup.aiPlayers = 3;
+        setup.techLevel = 7;
+        setup.unitCount = 10;
+        setup.difficulty = 1;
+        setup.seed = 11;
+        setup.playerTeam = 1;
+        setup.aiTeams = {1, 2, 2};
+        auto w = std::make_unique<World>(fx.map, fx.mis, fx.tileAtr, fx.tileData, Rules{fx.templates.get(), &fx.speed, &fx.armour},
+                                         setup);
+        w->setModernAi(true);
+        if (transfers >= 0) {
+            w->setHumanSides(1);
+            w->setMpRules(mp_rules::withTransfers(mp_rules::kModernAi, transfers));
+        }
+        return w;
+    };
+    {
+        auto w = make();
+        CHECK(w->canAskAlly(0, 1));
+        for (int bad : {-1, 0, 2, 3, 5, 8, 256}) CHECK(!w->orderAlly(0, bad, C::Defend, 12, 12));
+        CHECK(!w->orderAlly(1, 0, C::Defend, 12, 12));
+        CHECK(!w->orderAlly(0, 1, C::Defend, -1, 12));
+        CHECK(!w->orderAlly(0, 1, C::Defend, 5, w->height()));
+        CHECK(!w->orderAlly(0, 1, C(256), 5, 6));
+        CHECK(!w->orderAlly(0, 1, C::None, 5, 6));
+        CHECK(!w->orderAlly(0, 1, C::Credits, 5, 6));
+        w->setModernAi(false);
+        CHECK(!w->orderAlly(0, 1, C::Defend, 10, 10));
+        w->setModernAi(true);
+        w->skirmish = false;
+        CHECK(!w->orderAlly(0, 1, C::Attack, 10, 10));
+        w->skirmish = true;
+        CHECK(w->takeOrders().empty());
+        CHECK(w->orderAlly(0, 1, C::Defend, 10, 10));
+        w->setDiplomacy(1, 0, 1); // no longer mutual by execution time
+        w->tick();
+        CHECK(w->allyPlan(1).task == C::None);
+    }
+    {
+        auto a = make(), b = make();
+        for (int i = 0; i < 320; ++i) {
+            a->tick();
+            b->tick();
+        }
+        CHECK(a->orderAlly(0, 1, C::Defend, 28, 27));
+        CHECK(a->orderAlly(0, 1, C::Tanks, 28, 27));
+        CHECK(a->allyPlan(1).task == C::None); // still in the queue
+        a->tick();
+        CHECK(a->allyPlan(1).task == C::Defend && a->allyPlan(1).training == C::Tanks);
+        for (int i = 0; i < 96; ++i) a->tick();
+        const auto& p = a->allyPlan(1);
+        CHECK(p.group > 0 && p.group < 32 && p.group != a->modernArmy(1).group && p.by == 0);
+        auto count = [&](int group) {
+            int n = 0;
+            auto& s = a->sides()[1];
+            for (int i = s.firstUnit; i >= 0; i = s.nextObject(i))
+                if (int(s.units[i].groupId) == group && s.units[i].health > 0) ++n;
+            return n;
+        };
+        CHECK(count(p.group) > 0 && count(p.group) <= 6);
+        CHECK(a->modernArmyOwnsGroup(1, p.group));
+        bool travelling = false;
+        for (const auto& m : a->attackMoves())
+            if (m.side == 1 && a->sides()[1].units[m.unit].groupId == p.group && std::abs(m.destX - 28) < 8 &&
+                std::abs(m.destY - 27) < 8)
+                travelling = true;
+        CHECK(travelling);
+        loadWorldState(*b, saveWorldState(*a));
+        CHECK(b->allyPlan(1) == p);
+        for (int n = 0; n < 800; ++n) {
+            a->tick();
+            b->tick();
+            if ((n % 100) == 0) CHECK(worldSyncHash(*a) == worldSyncHash(*b));
+        }
+        CHECK(a->orderAlly(0, 1, C::Follow, 5, 5));
+        for (int i = 0; i < 50; ++i) a->tick();
+        CHECK(p.task == C::Follow && p.leader != kNoIndex);
+        CHECK(a->orderAlly(0, 1, C::AntiAir, 5, 5));
+        CHECK(a->orderAlly(0, 1, C::Attack, 33, 37));
+        a->tick();
+        CHECK(p.training == C::AntiAir && p.task == C::Attack && p.x == 33 && p.y == 37);
+        CHECK(a->orderAlly(0, 1, C::Cancel, 5, 5));
+        for (int i = 0; i < 50; ++i) a->tick();
+        CHECK(p.task == C::None && p.training == C::None && p.group == -1);
+        CHECK(a->orderAlly(0, 1, C::GuardBase, 5, 5));
+        for (int i = 0; i < 100; ++i) a->tick();
+        CHECK(p.task == C::GuardBase && p.group > 0);
+        CHECK(a->orderAlly(0, 1, C::Retreat, 5, 5));
+        for (int i = 0; i < 1850; ++i) a->tick();
+        CHECK(p.task == C::None && p.group == -1);
+    }
+    {
+        auto a = make(0);
+        CHECK(!a->orderAlly(0, 1, C::Credits, 10, 10));
+        CHECK(!a->orderAlly(0, 1, C::Units, 10, 10));
+        a->setMpRules(mp_rules::withTransfers(mp_rules::kModernAi, mp_rules::kTransfersUnits));
+        CHECK(!a->orderAlly(0, 1, C::Credits, 10, 10));
+        CHECK(a->allyReply(0, 1, C::Units) == AllyReply::LowForces);
+        int ready = 0;
+        while (a->allyReply(0, 1, C::Units) != AllyReply::Ok && ready < 5000) {
+            a->tick();
+            ++ready;
+        }
+        CHECK(ready < 5000);
+        CHECK(a->orderAlly(0, 1, C::Units, 10, 10));
+        a->setMpRules(mp_rules::kModernAi);
+        a->tick();
+        CHECK(a->transferEvents().empty());
+        CHECK(!a->canGiveUnits(1, 0) && !a->canSendCredits(1, 0));
+        a->setMpRules(mp_rules::withTransfers(mp_rules::kModernAi, mp_rules::kTransfersUnits));
+        int attempts = 0;
+        while (a->transferEvents().empty() && attempts < 500) {
+            a->orderAlly(0, 1, C::Units, 10, 10);
+            a->tick();
+            ++attempts;
+        }
+        CHECK(a->transferEvents().size() == 1);
+        for (const auto& t : a->transferEvents())
+            CHECK(t.fromSide == 1 && t.toSide == 0 && t.units > 0 && t.units <= 2 && t.credits == 0);
+        CHECK(a->allyReply(0, 1, C::Units) == AllyReply::CoolingDown);
+        CHECK(!a->orderAlly(0, 1, C::Units, 3, 5));
+        if (std::getenv("D2K_TEST_ALLY_ORDERS_ONLY"))
+            std::printf("Ally units ready tick %d, received after %d attempts\n", ready, attempts);
+    }
+    {
+        auto a = make();
+        CHECK(a->allyReply(0, 1, C::Escort) == AllyReply::NoHarvester);
+        const auto& b = fx.templates->bin;
+        int type = 0;
+        while (type < b.unitCount && b.units[type].specialBehavior != behaviour::kHarvester) ++type;
+        CHECK(type < b.unitCount);
+        if (type >= b.unitCount) return;
+        int id = -1;
+        for (int x = 57; x < 63 && id < 0; ++x) id = a->addUnit(0, type, x, 29, x, 29);
+        CHECK(id >= 0);
+        if (id < 0) return;
+        CHECK(a->orderAlly(0, 1, C::Escort, 57, 29));
+        for (int n = 0; n < 80; ++n) a->tick();
+        const auto& p = a->allyPlan(1);
+        CHECK(p.task == C::Escort && p.leader == id && p.group > 0);
+        auto& harv = a->sides()[0].units[id];
+        a->orderMove(0, id, 40, 28);
+        for (int n = 0; n < 350; ++n) a->tick();
+        CHECK(p.task == C::Escort && p.y != 29 && std::abs(p.x - harv.blockFromX) <= 3 && std::abs(p.y - harv.blockFromY) <= 3);
+        auto b2 = make();
+        loadWorldState(*b2, saveWorldState(*a));
+        CHECK(b2->allyPlan(1) == p);
+        for (int n = 0; n < 200; ++n) {
+            a->tick();
+            b2->tick();
+        }
+        CHECK(worldSyncHash(*a) == worldSyncHash(*b2));
+    }
+    {
+        auto a = make(2);
+        a->sides()[1].cash = 2300;
+        a->sides()[1].spice = a->sides()[1].cashDrip = a->sides()[1].spiceDrip = 0;
+        CHECK(a->allyReply(0, 1, C::Credits) == AllyReply::LowFunds);
+        a->injectOrders({{World::Order::AskAlly, 0, kNoIndex, 12, 12, 1, int(C::Credits)},
+                         {World::Order::AskAlly, 0, kNoIndex, -5, 12, 1, int(C::Attack)},
+                         {World::Order::AskAlly, 0, kNoIndex, 12, 12, 1, -3},
+                         {World::Order::AskAlly, 0, kNoIndex, 12, 12, 1, int(C::Attack), {1, 2}}});
+        a->tick();
+        CHECK(a->allyPlan(1) == AllyPlan{} && a->transferEvents().empty());
+        a->setHumanSides(3);
+        CHECK(!a->canAskAlly(0, 1));
+    }
+    {
+        auto a = make();
+        a->sides()[1].cash = 60000;
+        const auto& p = a->allyPlan(1);
+        int tanks = 0, aa = 0;
+        for (int n = 0; n < 40000 && (tanks == 0 || aa == 0); ++n) {
+            if (n % 1000 == 0) CHECK(a->orderAlly(0, 1, tanks == 0 ? C::Tanks : C::AntiAir, 10, 11));
+            const int count = n % 1000 == 0 ? 3 : p.remaining;
+            const auto request = n % 1000 == 0 ? (tanks == 0 ? C::Tanks : C::AntiAir) : p.training;
+            a->tick();
+            if (count < 1 || p.remaining >= count || request == C::None) continue;
+            bool matched = false;
+            for (const auto& q : a->sides()[1].unitQueue) {
+                if (q.type < 0 || q.type >= formats::kMaxUnitTypes) continue;
+                const auto& b = fx.templates->bin;
+                const auto& t = b.units[q.type];
+                auto antiAir = [&](int k) { return k >= 0 && k < formats::kMaxWeapons && b.weapons[k].antiAircraft; };
+                if (request == C::Tanks && t.canCrushInfantry && t.primaryWeapon >= 0) {
+                    ++tanks;
+                    matched = true;
+                }
+                if (request == C::AntiAir && (antiAir(t.primaryWeapon) || antiAir(t.secondaryWeapon))) {
+                    ++aa;
+                    matched = true;
+                }
+            }
+            CHECK(matched);
+        }
+        if (std::getenv("D2K_TEST_ALLY_ORDERS_ONLY")) {
+            int buildings = 0;
+            for (int i = a->sides()[1].firstBuilding; i != -1; i = a->sides()[1].nextObject(i)) ++buildings;
+            std::printf("Ally production orders: %d heavy, %d anti-air at tick %u, the ally's buildings %d\n", tanks, aa, a->gameTicks(), buildings);
+        }
+        CHECK(tanks > 0 && aa > 0);
+    }
+    {
+        // Two humans and a common bot. Each request category is independent,
+        // and a second player cannot cancel someone else's instructions.
+        auto w = make(2);
+        w->setHumanSides((1 << 0) | (1 << 2));
+        for (int i : {0, 1})
+            for (int j : {0, 1, 2}) {
+                w->setDiplomacy(i, j, 0);
+                w->setDiplomacy(j, i, 0);
+            }
+        for (int i : {0, 1, 2}) {
+            w->setDiplomacy(i, 3, 1);
+            w->setDiplomacy(3, i, 1);
+        }
+        CHECK(w->canAskAlly(0, 1) && w->canAskAlly(2, 1));
+        CHECK(!w->canAskAlly(0, 2));
+        const auto& p = w->allyPlan(1);
+        CHECK(w->orderAlly(0, 1, C::Defend, 23, 24));
+        CHECK(w->orderAlly(2, 1, C::Attack, 31, 32));
+        CHECK(w->orderAlly(2, 1, C::AntiAir, 31, 32));
+        w->tick();
+        CHECK(p.task == C::Defend && p.by == 0 && p.x == 23 && p.y == 24);
+        CHECK(p.training == C::AntiAir && p.trainFor == 2);
+        CHECK(w->allyReply(2, 1, C::Retreat) == AllyReply::Busy);
+        CHECK(w->allyReply(0, 1, C::Tanks) == AllyReply::Busy);
+        CHECK(w->orderAlly(2, 1, C::Cancel, 3, 6));
+        w->tick();
+        CHECK(p.task == C::Defend && p.by == 0 && p.training == C::None);
+        CHECK(w->orderAlly(0, 1, C::Cancel, 3, 6));
+        w->tick();
+        CHECK(w->orderAlly(2, 1, C::Attack, 31, 32));
+        CHECK(w->orderAlly(0, 1, C::Tanks, 31, 32));
+        w->tick();
+        CHECK(p.task == C::Attack && p.by == 2 && p.trainFor == 0);
+        for (unsigned n = 0; n < AllyPlan::kDuty + 32; ++n) w->tick();
+        CHECK(p.task == C::None && p.by == -1 && p.group == -1);
+        CHECK(p.training == C::Tanks && p.trainFor == 0);
+        for (unsigned n = 0; n < AllyPlan::kTraining - AllyPlan::kDuty; ++n) w->tick();
+        CHECK(p == AllyPlan{});
+    }
+    {
+        // A syntactically valid save can still name an impossible destination,
+        // an unrelated army's group or a leader beyond the player's unit pool.
+        auto a = make(), b = make();
+        CHECK(a->orderAlly(0, 1, C::Follow, 33, 37));
+        for (int i = 0; i < 80; ++i) a->tick();
+        auto& p = const_cast<AllyPlan&>(a->allyPlan(1));
+        auto reject = [&](std::int32_t& field, int bad) {
+            const int saved = field;
+            field = bad;
+            auto data = saveWorldState(*a);
+            field = saved;
+            bool failed = false;
+            try {
+                loadWorldState(*b, data);
+            } catch (const SaveError&) {
+                failed = true;
+            }
+            CHECK(failed);
+        };
+        reject(p.x, a->width());
+        reject(p.y, a->height());
+        reject(p.leader, int(a->sides()[0].units.size()));
+        reject(p.group, a->modernArmy(1).group);
+        loadWorldState(*b, saveWorldState(*a));
+        CHECK(worldSyncHash(*a) == worldSyncHash(*b));
+    }
+    {
+        auto a = make(2), b = make(2);
+        for (auto* w : {a.get(), b.get()}) {
+            w->sides()[1].cash = 10000;
+            w->sides()[1].spice = 0;
+        }
+        CHECK(a->orderAlly(0, 1, C::Credits, 10, 10));
+        CHECK(a->orderAlly(0, 1, C::Credits, 10, 10));
+        CHECK(a->orderAlly(0, 1, C::Attack, 21, 33));
+        std::vector<StampedOrder> net;
+        auto orders = a->takeOrders();
+        for (const auto& order : orders) {
+            StampedOrder stamped;
+            stamped.order = order;
+            stamped.seq = std::uint32_t(net.size());
+            net.push_back(stamped);
+        }
+        a->injectOrders(std::move(orders));
+        for (const auto& e : decodeOrders(encodeOrders(net))) b->injectOrders({e.order});
+        a->tick();
+        b->tick();
+        CHECK(a->transferEvents().size() == 1 && a->transferEvents()[0].credits == 500);
+        CHECK(a->allyPlan(1).task == C::Attack);
+        for (int i = 0; i < 500; ++i) {
+            a->tick();
+            b->tick();
+            if ((i % 40) == 0) CHECK(worldSyncHash(*a) == worldSyncHash(*b));
+        }
+        a->setDiplomacy(0, 1, 1);
+        for (int i = 0; i < 40; ++i) a->tick();
+        CHECK(a->allyPlan(1).task == C::None && a->allyPlan(1).group == -1);
+    }
+#endif
+}
+
 void testModernAiDeterminismAndSave() {
 #ifdef D2K_GAME_DATA_DIR
     ModernAiFixture fx;
@@ -6918,10 +8193,14 @@ void testTeamSkirmish() {
               back.state.players[1].house == 2 && back.state.players[1].difficulty == 2);
         // The second rules word ("Building placement: Push infantry", GitHub #90): lobby -> start -> wire; bits this
         // build does not know are dropped on decoding.
-        st.set.rules2 = game::mp_rules2::kPushInfantry | 0x80000000u;
-        CHECK(net::decodeLobbyState(net::encodeLobbyState(st, 0, 0)).state.set.rules2 == game::mp_rules2::kPushInfantry);
+        constexpr auto both = game::mp_rules2::kPushInfantry | game::mp_rules2::kRepairAirlift | game::mp_rules2::kSmarterHarvesters |
+                              game::mp_rules2::kImperialGuard | game::mp_rules2::kOnSite;
+        static_assert(both == 0x2F && both == game::mp_rules2::kKnownRules2Mask);  // (each rule its own bit)
+        st.set.rules2 = both | 0x80000000u;
+        CHECK(net::decodeLobbyState(net::encodeLobbyState(st, 0, 0)).state.set.rules2 == both);
         const game::MpStart m2 = net::startFromLobby(st, 9);
-        CHECK((m2.rules2 & game::mp_rules2::kPushInfantry) && decodeStart(encodeStart(m2)).rules2 == game::mp_rules2::kPushInfantry);
+        CHECK((m2.rules2 & both) == both && decodeStart(encodeStart(m2)).rules2 == both);
+        CHECK(skirmishSetupOf(m2, nullptr).mpRules2 == both);
         st.set.rules2 = 0;
     }
 #ifdef D2K_GAME_DATA_DIR
@@ -6991,6 +8270,32 @@ void testTeamSkirmish() {
     std::uint32_t seed = 31;
     reportRoundTrip("4PLAY1 team skirmish (2v2, per-side difficulty)", saveRoundTrip([&]() { return make(seed++); }, 3000, 3000,
                                                                                       [](World&, std::uint32_t) {}));
+    // A new solo skirmish gets a fresh seed (CTLN7, Discord): the same seed repeats the game, others move the player's
+    // start and change the computer houses. A save goes on with its own random stream whatever seed the World was
+    // built with (the round trip above builds each World with another one).
+    {
+        std::set<std::array<int, 2>> starts;
+        std::set<int> houses;
+        const auto where = [](const World& w) {
+            const Side& S = w.sides()[0];
+            const Unit& u = S.units[static_cast<std::size_t>(S.firstUnit)];
+            return std::array<int, 2>{u.tileX(), u.tileY()};
+        };
+        for (std::uint32_t s = 1; s <= 24; ++s) {
+            auto w = make(s), same = make(s);
+            CHECK(worldStateHash(*w) == worldStateHash(*same));
+            starts.insert(where(*w));
+            houses.insert(w->sides()[2].house);
+        }
+        std::printf("fresh seeds: %d start positions, %d houses for the computer in 24 games\n", int(starts.size()), int(houses.size()));
+        CHECK(starts.size() >= 4 && houses.size() == 3);
+        // A mission seeds the same stream through Rules::seed (Game_Init srand 0x4480f0).
+        Rules r{fx.templates.get(), &fx.speed, &fx.armour};
+        const World m1(fx.map, fx.mis, fx.tileAtr, fx.tileData, r, 0);
+        r.seed = 77;
+        const World m2(fx.map, fx.mis, fx.tileAtr, fx.tileData, r, 0), m3(fx.map, fx.mis, fx.tileAtr, fx.tileData, r, 0);
+        CHECK(worldStateHash(m2) == worldStateHash(m3) && worldStateHash(m1) != worldStateHash(m2));
+    }
     // Victory by team: with both enemy computers gone the human (and its ally) win.
     {
         auto w = make(5);
@@ -7173,6 +8478,71 @@ void testModernAiAssaultFightsOn() {
 #endif
 }
 
+// The target's base destroyed (owner 2026-12-24, E6V1 co-op): the wave goes on to the next enemy base, also while a few
+// units of the first enemy are left. Too weak for it: home, as before.
+void testModernAiGoesOnToNextBase() {
+#ifdef D2K_GAME_DATA_DIR
+    ModernAiFixture fx;
+    if (!fx.ok) return;
+    const auto& T = fx.templates->bin;
+    int tank = -1;
+    for (int i = 0; i < T.unitCount; ++i)
+        if (std::string(T.unitNames[i]) == "SIEGE TANK") tank = i;
+    for (int variant = 0; variant < 3; ++variant) {  // 0: the side is wiped out, 1: only its base, 2: as 1, the wave weak
+        auto w = fx.world(true, 1);
+        int s = -1;
+        for (int t = 0; t < 40000 && s < 0; ++t) {
+            w->tick();
+            for (int k = 1; k < 4 && s < 0; ++k)
+                if (w->modernArmy(k).phase == 3) s = k;
+        }
+        CHECK(s > 0 && tank >= 0);
+        if (s < 0) return;
+        const ModernAiArmy& a = w->modernArmy(s);
+        const int ts = a.targetSide & 7;
+        const auto armed = [&](const Unit& u) {
+            return T.units[u.type].primaryWeapon >= 0 && T.units[u.type].specialBehavior != behaviour::kHarvester;
+        };
+        for (int o = 0; o < kMaxSides; ++o) {  // no defenders; the target's base gone
+            if (o == s) continue;
+            Side& O = w->sides()[o];
+            for (int i = O.firstUnit; i != -1;) {
+                const int nx = O.nextObject(i);
+                if (armed(O.units[i]) || (o == ts && variant == 0)) w->destroyUnit(O.units[i]);
+                i = nx;
+            }
+            for (int i = O.firstBuilding; i != -1; i = O.nextObject(i)) {
+                Building& b = O.buildings[i];
+                if (b.state != 17 && (o == ts || T.buildings[b.type].primaryWeapon >= 0)) w->destroyBuilding(b, true);
+            }
+        }
+        if (variant > 0) CHECK(w->addUnit(ts, tank, 2, 2, 2, 2) >= 0);
+        if (variant == 2)
+            for (int o = 0; o < kMaxSides; ++o) {  // every other base well guarded
+                const Side& O = w->sides()[o];
+                if (o == s || o == ts || O.firstBuilding < 0) continue;
+                const Building& b = O.buildings[std::size_t(O.firstBuilding)];
+                int placed = 0;
+                for (int dy = -8; dy <= 8 && placed < 60; ++dy)
+                    for (int dx = -8; dx <= 8 && placed < 60; ++dx)
+                        if (const int x = b.tileX + dx, y = b.tileY + dy; w->inBounds(x, y) && w->addUnit(o, tank, x, y, x, y) >= 0) ++placed;
+            }
+        int next = -1;
+        bool wentHome = false;
+        for (int k = 0; k < 60; ++k) {
+            w->tick();
+            if (a.phase == 1) wentHome = true;
+            if (a.phase == 2 && a.targetSide != ts && next < 0) next = a.targetSide;
+        }
+        std::printf("modern AI, base destroyed (%s): %s, target %d -> %d, phase %d\n",
+                    variant == 0 ? "side wiped out" : variant == 1 ? "units left" : "next base guarded",
+                    next >= 0 ? "goes on" : wentHome ? "goes home" : "stays", ts, a.targetSide, a.phase);
+        if (variant < 2) CHECK(next >= 0 && !wentHome && w->sides()[std::size_t(next)].firstBuilding >= 0);
+        else CHECK(next < 0);
+    }
+#endif
+}
+
 // Flank attacks (0.0.7, MrChaser and strategyfun, owner 2026-12-14): an army of the target side standing on the direct way
 // between a wave's staging point and the target base (its other armed units gone) makes the wave split at launch into
 // flank groups that march to staging points on both sides of it (each group mixed: every rank present in the wave is in
@@ -7237,7 +8607,7 @@ void testModernAiFlankAttack() {
     }
     const int gx = a.targetX + (a.stageX - a.targetX) / 4, gy = a.targetY + (a.stageY - a.targetY) / 4;  // (just outside the base)
     const std::int64_t tankStrength = std::max<std::int64_t>(T.units[tank].cost, 50);
-    const int guards = static_cast<int>(std::max<std::int64_t>(1, own / 2 / tankStrength));
+    const int guards = static_cast<int>(std::max<std::int64_t>(1, (own / 2 + tankStrength - 1) / tankStrength));
     int placed = 0;
     for (int r = 0; r < 4 && placed < guards; ++r)
         for (int dy = -r; dy <= r && placed < guards; ++dy)
@@ -7759,6 +9129,25 @@ void testSaveRoundTrip() {
             CHECK(old6.kind == SaveKind::Battle && old6.missionNumber == 0 && old6.name == m.name);
             CHECK(section.size() == worldLen);
         }
+        // The version numbers: 0.0.7's own number (35) is accepted, the test builds between the releases get a message of
+        // their own, anything newer the general one. (The checksum covers the version, so it is written anew.)
+        {
+            const auto numbered = [&](std::uint32_t version) -> std::string {
+                std::vector<std::uint8_t> f(battle.begin(), battle.end() - 8);
+                for (int i = 0; i < 4; ++i) f[std::size_t(8 + i)] = std::uint8_t(version >> (8 * i));
+                SaveWriter sum;
+                sum.u64(fnv1a64(f));
+                f.insert(f.end(), sum.data().begin(), sum.data().end());
+                try {
+                    readSaveFile(f, section);
+                } catch (const SaveError& e) { return e.what(); }
+                return {};
+            };
+            CHECK(numbered(kSaveVersion).empty() && numbered(35).empty());
+            for (std::uint32_t v = 36; v < kRules008SaveVersion; ++v) CHECK(numbered(v) == kTestBuildSaveText);
+            CHECK(numbered(kSaveVersion + 1).starts_with("unsupported save game version"));
+            static_assert(kSaveVersion == 45 && kMpProtocol == 63);  // 0.0.8
+        }
         // Inconsistent kinds are rejected.
         bool threw = false;
         try {
@@ -7987,6 +9376,30 @@ int countMentat(const World& w, const char* name, bool queue, int throttle = 0) 
 
 // Simulation-side speech: construction complete once, unit lost, base under attack on every
 // hit (the queue's 300-tick guard spaces it out), only for the local player.
+// Split screen: one loudspeaker, a battlefield sound takes the mix of the view that hears it louder.
+void testSplitSound() {
+    const SoundView a{0, 0, 640, 480}, b{2000, 2000, 640, 480};
+    int pan = 0, vol = 0, p = 0, v = 0;
+    CHECK(SoundSystem::louderMix(70, 70, a, b, 128, 100, pan, vol));
+    SoundSystem::positionalMix(70, 70, b, 128, 100, p, v);
+    CHECK(pan == p && vol == v);
+    CHECK(!SoundSystem::louderMix(5, 5, a, b, 128, 100, pan, vol));
+    SoundSystem::positionalMix(5, 5, a, 128, 100, p, v);
+    CHECK(pan == p && vol == v);
+    CHECK(!SoundSystem::louderMix(40, 5, a, a, 128, 100, pan, vol));
+    // One speech queue: the second house's line waits behind the first's.
+    FakeChannels out;
+    SoundSystem s;
+    CHECK(s.queue(out, 11, true, 0, 0, 1) && s.queue(out, 12, true, 0, 0, 1) && !s.queue(out, 11, true, 0, 0, 1));
+    s.update(out, 100);
+    CHECK(out.ch[0].busy && out.sample(0) == 11);
+    s.update(out, 100);
+    CHECK(out.sample(0) == 11);
+    out.ch[0].busy = false;
+    for (int i = 0; i < 2; ++i) s.update(out, 100);  // (the end is noticed, then the next one starts)
+    CHECK(out.sample(0) == 12);
+}
+
 void testSoundEvents() {
     {
         EcoFixture fx;
@@ -8706,6 +10119,38 @@ void testTouchCommandButtons() {
     std::printf("touch command buttons: ok\n");
 }
 
+// "Long press: Attack-move" (Tempgame, Discord 2026-12-22; platform/touch_logic.hpp): when letting go is an order.
+void testTouchLongPress() {
+    using namespace d2k::platform;
+    LongPress good;
+    good.option = good.rule = good.battlefield = good.armed = true;
+    good.heldMs = 600;
+    good.moved = 3;
+    good.slop = 12;
+    CHECK(longPressOrder(good) == LongPressOrder::AttackMove);
+    auto with = [&](auto change) {
+        LongPress p = good;
+        change(p);
+        return longPressOrder(p);
+    };
+    CHECK(with([](LongPress& p) { p.under = LongPressUnder::Enemy; }) == LongPressOrder::Attack);
+    CHECK(with([](LongPress& p) { p.under = LongPressUnder::Own; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.option = false; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.rule = false; }) == LongPressOrder::None);  // multiplayer lobby: off
+    CHECK(with([](LongPress& p) { p.battlefield = false; }) == LongPressOrder::None);  // panel, radar, bar
+    CHECK(with([](LongPress& p) { p.mode = true; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.armed = false; }) == LongPressOrder::None);  // the tooltip only
+    CHECK(with([](LongPress& p) { p.heldMs = kLongPressMs - 1; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.heldMs = kLongPressMs; }) == LongPressOrder::AttackMove);
+    CHECK(with([](LongPress& p) { p.moved = p.slop; }) == LongPressOrder::None);  // dragged
+    CHECK(with([](LongPress& p) { p.secondFinger = true; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.box = true; }) == LongPressOrder::None);
+    CHECK(with([](LongPress& p) { p.cancelled = true; }) == LongPressOrder::None);
+    CHECK(longPressOrder(LongPress{}) == LongPressOrder::None);
+    CHECK(Settings{}.longPressAttackMove);  // on by default
+    std::printf("touch long press: ok\n");
+}
+
 // Save/load with a pending reinforcement and a rally point (+ a unit on its way to it).
 void testReinforcementSaveRoundTrip() {
     EcoFixture f;
@@ -9066,6 +10511,71 @@ void testConcreteNotNeededRule() {
 #endif
 }
 
+// #90. A shot during a move order can be a stationary shot. Check displacement as well
+// as the order and weapon timer, including a wait for a blocked route and both attack types.
+void testTankFireAndMovement() {
+    CombatFixture f;
+    auto& data = f.templates->bin;
+    data.units[kTank].primaryWeaponUseBarrel = 1;
+    data.units[kDummy].hitPoints = 10000;
+    data.buildings[kTurret].primaryWeapon = -1;
+    for (const bool building : {false, true}) {
+        auto w = f.world(28, 24);
+        CHECK(!w->fireOnTheMove());
+        const int tank = w->addUnit(0, kTank, 4, 10, 4, 10);
+        if (building) {
+            const int target = w->addBuilding(1, kTurret, 12, 8, false, true, true);
+            w->orderAttackBuilding(0, tank, 1, target);
+        } else {
+            const int target = w->addUnit(1, kDummy, 12, 8, 12, 8);
+            w->orderAttackUnit(0, tank, 1, target);
+        }
+        const Unit& u = w->sides()[0].units[tank];
+        int shots = 0, moved = 0;
+        for (int n = 0; n < 300 && shots < 2; ++n) {
+            const auto x = u.posX, y = u.posY;
+            const int reload = u.reloadDelay, steps = u.posSteps;
+            w->tick();
+            const bool driving = x != u.posX || y != u.posY;
+            if (driving) ++moved;
+            if (u.reloadDelay > reload) {
+                ++shots;
+                CHECK(moved > 0 && !driving && steps == 0);
+            }
+        }
+        CHECK(shots == 2);
+    }
+    for (const bool waiting : {false, true}) {
+        auto w = f.world(28, 24);
+        const int start = waiting ? 10 : 4;
+        const int tank = w->addUnit(0, kTank, start, 10, start, 10);
+        w->addUnit(1, kDummy, 12, 8, 12, 8);
+        Unit& u = w->sides()[0].units[tank];
+        if (waiting) {
+            // Start midway through the retry delay. A fresh Move would cancel that wait.
+            u.state = UnitState::Moving;
+            u.targetX = 14;
+            u.targetY = 10;
+            u.routeRetryDelay = 180;
+        } else {
+            w->orderMove(0, tank, 14, 10);
+        }
+        int shots = 0;
+        for (int n = 0; n < 300 && shots < 1; ++n) {
+            const auto x = u.posX, y = u.posY;
+            const int reload = u.reloadDelay;
+            w->tick();
+            if (u.reloadDelay > reload) {
+                ++shots;
+                CHECK(u.posX == x && u.posY == y && u.posSteps == 0);
+                if (waiting) CHECK(u.state == UnitState::Moving && u.routeRetryDelay && u.blockFromX == start);
+                else CHECK(u.blockFromX == 14 && u.blockFromY == 10);
+            }
+        }
+        CHECK(shots == 1);
+    }
+}
+
 // "Firing on the move: On" (World::fireOnTheMove): a turreted tank chasing a slower target fires between tile centres
 // too; Original only from a centre (AttackUnit 0x496b00, posSteps == 0). Deterministic and saved.
 void testFireOnTheMoveRule() {
@@ -9086,19 +10596,22 @@ void testFireOnTheMoveRule() {
     std::uint64_t hashOn = 0;
     for (bool on : {false, true}) {
         auto [w, t] = make(on);
-        int shots = 0, movingShots = 0;
+        int shots = 0, movingShots = 0, changedPosition = 0;
         for (int k = 0; k < 900; ++k) {
             const Unit& u = w->sides()[0].units[t];
             const int stepsBefore = u.posSteps, reloadBefore = u.reloadDelay;
+            const auto x = u.posX, y = u.posY;
             w->tick();
             if (u.reloadDelay > reloadBefore) {
                 ++shots;
                 if (stepsBefore != 0) ++movingShots;
+                if (u.posX != x || u.posY != y) ++changedPosition;
             }
         }
         std::printf("firing on the move %s: %d shots, %d between tile centres\n", on ? "On" : "Original", shots, movingShots);
         CHECK(shots > 0);
         CHECK(on ? movingShots > 0 : movingShots == 0);
+        CHECK(on ? changedPosition > 0 : changedPosition == 0);
         if (on) hashOn = worldStateHash(*w);
     }
     {
@@ -9394,7 +10907,200 @@ formats::MisFile mission(std::vector<Co> conds, std::vector<Ev> events) {
 }
 }  // namespace ext
 
+// Extended scripts use the same house exchange as the vanilla mission
+// conditions. Conditions, actions and tile occupants all go through the
+// script interpreter. Every flag below is written by a different event.
+void testExtendedHouseFilters() {
+    using namespace ext;
+    EcoFixture fx;
+    auto& t = fx.templates->bin;
+    constexpr int oldU = kTank, newU = kTrike, oldB = kWind, newB = 5;
+    t.unitGroupCount = t.unitCount;
+    t.units[oldU].unitGroup = oldU;
+    t.units[oldU].ownerHouse = 1;
+    t.units[newU].unitGroup = newU;
+    t.units[newU].ownerHouse = 2;
+    std::strcpy(t.unitGroupNames[oldU], "SONIC_TANK");
+    std::strcpy(t.unitGroupNames[newU], "DEVASTATOR");
+    t.buildingCount = t.buildingGroupCount = 6;
+    t.buildings[newB] = t.buildings[oldB];
+    t.buildings[newB].buildingGroup = newB;
+    t.buildings[oldB].ownerHouse = 1;
+    t.buildings[newB].ownerHouse = 2;
+    std::strcpy(t.buildingGroupNames[oldB], "ATREIDES_PALACE");
+    std::strcpy(t.buildingGroupNames[newB], "HARKONNEN_PALACE");
+    formats::recomputeDerived(*fx.templates);
+    // Generic extended-map objects carry explicit templates. The map
+    // and its objective must agree even before the first tick.
+    {
+        auto check = event(11, {-1});  // lose if the yard is missing
+        auto add = event(23, {});
+        add[0] = 18;
+        add[4] = 5;
+        add[16] = newU;  // intentionally the other house's unit
+        auto live = add;
+        live[4] = 11;
+        live[32] = 4;
+        live[16] = 7;  // already a resolved template, in variable 7
+        auto script = mission({cond(0, 0, oldB)}, {check, add, live});
+        formats::MapFile map;
+        map.width = map.height = 24;
+        map.cells.resize(24 * 24);
+        map.cells[5 * 24 + 5].special = 0x4000 | 0x2000 | (3 << 9) | oldU;
+        map.cells[5 * 24 + 11].special = 0x2000 | 0x1000 | oldB;
+        map.cells[11 * 24 + 11].special = 0x2000 | newB;
+        for (int h : {0, 1}) {
+            auto w = fx.world(24, 24);
+            WorldTestAccess::loadEvents(*w, script);
+            WorldTestAccess::scriptHouse(*w, h, newU, newB);
+            WorldTestAccess::placeScriptObjects(*w, map);
+            auto& us = w->sides()[0];
+            CHECK(us.firstBuilding >= 0 && us.firstUnit >= 0);
+            for (int i = us.firstBuilding; i >= 0; i = us.nextObject(i)) {
+                const auto& b = us.buildings[i];
+                CHECK(b.type == (bool(b.tag) != bool(h) ? oldB : newB));
+            }
+            if (us.firstUnit < 0) continue;
+            const auto& u = us.units[us.firstUnit];
+            CHECK(u.type == (h ? newU : oldU) && u.tag == 1 && u.facing == 12);
+            WorldTestAccess::runScript(*w);
+            CHECK(w->gameEndState() == GameEnd::None);
+            int added = 0;
+            for (int i = us.firstUnit; i >= 0; i = us.nextObject(i)) {
+                const auto& spawned = us.units[i];
+                if (spawned.tag) continue;
+                ++added;
+                CHECK(spawned.type == (spawned.blockFromY == 5 && h ? oldU : newU));
+            }
+            CHECK(added == 2);
+        }
+        // Repeat without the second building. A mismatched objective
+        // would lose the mission immediately, as on a custom single-yard start.
+        map.cells[11 * 24 + 11].special = 0;
+        auto w = fx.world(24, 24);
+        WorldTestAccess::loadEvents(*w, script);
+        WorldTestAccess::scriptHouse(*w, 1, newU, newB);
+        WorldTestAccess::placeScriptObjects(*w, map);
+        WorldTestAccess::runScript(*w);
+        CHECK(w->gameEndState() == GameEnd::None);
+
+        // A mission may also use a TILEDATA group to place an enemy
+        // palace in the player's base. The capture must stay foreign.
+        formats::TileData data{};
+        data[501] = {newB, 0, formats::SpecialType::Building};
+        data[502] = {newU, 0, formats::SpecialType::Unit};
+        map.cells[5 * 24 + 11].special = 501;
+        map.cells[5 * 24 + 5].special = 502;
+        auto foreign = fx.world(24, 24);
+        WorldTestAccess::loadEvents(*foreign, mission({cond(0, 0, newB)}, {check}));
+        WorldTestAccess::scriptHouse(*foreign, 1, newU, newB);
+        WorldTestAccess::placeScriptObjects(*foreign, map, data);
+        WorldTestAccess::runScript(*foreign);
+        CHECK(foreign->gameEndState() == GameEnd::None);
+        const auto& base = foreign->sides()[0];
+        CHECK(base.firstBuilding >= 0 && base.buildings[base.firstBuilding].type == oldB);
+        CHECK(base.firstUnit >= 0 && base.units[base.firstUnit].type == oldU);
+    }
+    auto filter = [](int condition, int side, int criterion, int value) {
+        auto c = cond(condition, side, 0, 1);
+        c[8] = static_cast<std::uint8_t>(criterion);
+        c[16] = static_cast<std::uint8_t>(value);
+        return c;
+    };
+    auto tile = [&](int x, int ct, int value) {
+        auto c = filter(17, 8, ct, value);
+        c[0] = c[2] = static_cast<std::uint8_t>(x);
+        c[1] = c[3] = 5;
+        c[4] = 1;
+        return c;
+    };
+    auto varUnit = filter(14, 0, 1, 7);
+    varUnit[5] = 1;  // the variable already holds the run-time type
+    auto varBld = cond(0, 0, 8);
+    varBld[15] = 2;
+    std::vector<Co> clauses{
+        cond(0, 0, oldB), cond(1, 0, 0, oldU), filter(14, 0, 1, oldU), filter(15, 0, 1, oldB),
+        filter(14, 0, 2, oldU), filter(15, 0, 2, oldB), tile(5, 15, oldU), tile(11, 20, oldB),
+        filter(14, 1, 1, newU), filter(15, 1, 1, newB),   // the other side trades too
+        filter(14, 2, 1, oldU), filter(15, 2, 1, oldB),   // side 2 keeps its own IDs
+        filter(14, 0, 1 | 64, newU), varUnit, varBld, filter(14, 0, 1 | 128, newU),
+        filter(14, 0, 38, newU), filter(14, 0, 39, newU), filter(15, 0, 37, newU),
+        filter(14, 0, 6, 0), filter(15, 0, 6, 0),  // membership in the original production roster
+        cond(21, 0, oldB, 0, 1, 0, 1), cond(22, 0, oldU, 0, 1, 0, 8),
+        cond(23, 0, oldU, 0, 1, 0, 550), cond(24, 0, oldU, 0, 1, 0, 2),
+        cond(27, 0, 0, 0, 0, oldB), cond(29, 0, 0, 0, 0, oldB),
+        cond(31, 0, oldU, 0, 1, 0, 7), cond(32, 0, oldB, 0, 1, 0, 9), cond(33, 0, oldU, 0, 1, 0, 3),
+    };
+    const int count = static_cast<int>(clauses.size());
+    std::vector<Ev> events;
+    for (int i = 0; i < count; ++i) {
+        events.push_back(event(19, {i}, count + i, 1, 1));
+        clauses.push_back(cond(9));
+    }
+    auto set = event(55, {}, 0, 27, 1);
+    set[16] = 14;  // the unit tag
+    set[47] = set[56] = 1;
+    set[64] = oldU;
+    events.push_back(set);
+    auto stock = event(42, {}, 0, 12, 1);
+    stock[16] = oldU;
+    events.push_back(stock);
+    auto make = [&](bool swap, bool captured) {
+        auto w = fx.world(24, 24);
+        WorldTestAccess::loadEvents(*w, mission(clauses, events));
+        WorldTestAccess::scriptHouse(*w, swap ? 1 : 0, newU, newB);
+        CHECK(w->houseSwapped() == (swap ? 3 : 0));
+        for (int s : {0, 1, 2}) {
+            const bool other = s == 0 ? !captured : s == 1 && captured;
+            const int y = 5 + 6 * s;
+            CHECK(w->addUnit(s, other ? newU : oldU, 5, y, 5, y) >= 0);
+            CHECK(w->addBuilding(s, other ? newB : oldB, 11, y, true, true) >= 0);
+        }
+        auto& us = w->sides()[0];
+        auto& gun = us.units[us.firstUnit];
+        auto& base = us.buildings[us.firstBuilding];
+        gun.enemySide = base.attackerSide = 1;
+        gun.enemyIndex = base.attackerIndex = w->sides()[1].firstUnit;
+        us.upgrades[newB] = 1;
+        us.starportStock[newU] = 8;
+        us.starportPrice[newU] = 550;
+        us.starportOrdered[newU] = 2;
+        us.buildingQueue.type = us.upgradeQueue.type = newB;
+        us.unitsBuiltPerType[newU] = 7;
+        us.buildingsBuiltPerType[newB] = 9;
+        us.unitsLostPerType[newU] = 3;
+        return w;
+    };
+    for (bool swapped : {false, true}) {
+        auto w = make(swapped, false);
+        auto copy = make(false, false);
+        loadWorldState(*copy, saveWorldState(*w));
+        for (auto* p : {w.get(), copy.get()}) {
+            WorldTestAccess::runScript(*p);
+            const auto& c = p->extMission().conditions;
+            for (int i = 0; i < count; ++i) {
+                const bool expected = swapped || i == 10 || i == 11 || (i >= 13 && i <= 15);
+                if (bool(c[count + i][8]) != expected) std::printf("house script mismatch %d, swap=%d\n", i, int(swapped));
+                CHECK(bool(c[count + i][8]) == expected);
+            }
+            const auto& us = p->sides()[0];
+            CHECK(us.units[us.firstUnit].tag == (swapped ? 27 : 0));
+            CHECK(us.starportStock[swapped ? newU : oldU] == 12);
+        }
+        CHECK(worldStateHash(*copy) == worldStateHash(*w));
+    }
+    clauses[2][16] = newU;
+    clauses[3][16] = newB;
+    auto captured = make(true, true);
+    WorldTestAccess::runScript(*captured);
+    const auto& c = captured->extMission().conditions;
+    CHECK(!c[count][8] && !c[count + 1][8]);  // a captured enemy version does not pass as the home one
+    CHECK(c[count + 2][8] && c[count + 3][8]);  // checking for the captured version succeeds
+    CHECK(!c[count + 15][8]);  // type >= newU is still a numerical lower bound
+}
+
 void testExtendedEvents() {
+    testExtendedHouseFilters();
     using namespace ext;
     Fixture f;
     // C0 timer ==5, C1 timer ==10, C2 Check Units (side 1, type tank, tag 7, >= 2), C3 flag,
@@ -9459,6 +11165,163 @@ void testExtendedEvents() {
     auto orders = [](World&, std::uint32_t) {};
     auto r = saveRoundTrip(make, 7, 40, orders, 5);
     reportRoundTrip("extended events", r);
+}
+
+// The review of "Construction: On site" (2026-12-22): sites that outlive a base, row 0, the object limit, a computer player
+// that takes over, extended mission scripts, a peer's old sidebar order.
+void testOnSiteReview() {
+    EcoFixture fx;
+    constexpr int kWallT = 5;
+    auto& T = fx.templates->bin;
+    T.buildingCount = 6;
+    T.buildings[kWind].buildSpeedBuild = 128;  // 180 ticks
+    auto& wt = T.buildings[kWallT];
+    wt = T.buildings[kWind];
+    wt.buildingGroup = 5;
+    wt.specialBehavior = building_behaviour::kWall;
+    wt.tilesOccupiedAll = wt.tilesOccupiedSolid = 0x1;
+    wt.costBuild = 20;
+    wt.powerConsumption = 0;
+    wt.artHeight = wt.artWidth = 32;
+    wt.flags = 0;
+    wt.buildSpeedBuild = 512;
+    auto setup = [&](bool people, int yardY = 5) {
+        auto w = fx.world(40, 40, kBuildRock);
+        if (people) {
+            w->skirmish = true;
+            w->setHumanSides(0x3);
+            w->setMpRules(0, mp_rules2::kOnSite);
+        } else {
+            w->setOnSite(true);
+        }
+        for (int s = 0; s < 2; ++s) w->sides()[static_cast<std::size_t>(s)].cash = 5000;
+        w->addBuilding(0, kYard, 5, yardY, false, true);
+        w->addBuilding(1, kYard, 30, 30, false, true);
+        w->tick();
+        return w;
+    };
+    auto run = [](World& w, int n) { for (int i = 0; i < n; ++i) w.tick(); };
+    auto at = [](World& w, int x, int y) -> Building* {
+        int bs = -1, bi = -1;
+        return const_cast<Building*>(w.buildingAt(x, y, bs, bi));
+    };
+    auto place3 = [&](World& w) {
+        CHECK(w.orderPlaceBuilding(0, kWind, 9, 5) && w.orderPlaceBuilding(0, kWind, 5, 8) && w.orderPlaceBuilding(0, kWind, 2, 5));
+        w.tick();
+        CHECK(w.sites(0).size() == 3);
+    };
+    {   // Surrender with sites waiting: nothing new goes up and nothing is left standing.
+        auto w = setup(true);
+        place3(*w);
+        w->surrender(0);
+        run(*w, 120);
+        CHECK(w->sides()[0].firstBuilding == -1 && w->sites(0).empty() && WorldTestAccess::none(*w, 0));
+    }
+    {   // The last yard destroyed: no new foundation by the dying yard. The site in work alone is no base any more.
+        auto w = setup(false);
+        place3(*w);
+        w->destroyBuilding(*at(*w, 9, 5), true);
+        w->destroyBuilding(*at(*w, 5, 5), true);
+        run(*w, 120);
+        CHECK(w->sides()[0].firstBuilding == -1 && w->sites(0).size() == 2 && WorldTestAccess::none(*w, 0));
+        w = setup(false);
+        place3(*w);
+        w->destroyBuilding(*at(*w, 5, 5), true);
+        run(*w, 120);
+        CHECK(at(*w, 9, 5) && isSite(*at(*w, 9, 5)) && !at(*w, 5, 8) && WorldTestAccess::none(*w, 0));
+        CHECK(!WorldTestAccess::none(*w, 1));
+        // The same for a yard that is being sold.
+        w = setup(false);
+        CHECK(w->orderSellBuilding(0, at(*w, 5, 5)->index) || true);
+        w->tick();
+        if (at(*w, 5, 5)) w->orderPlaceBuilding(0, kWind, 9, 5);
+        run(*w, 200);
+        CHECK(w->sides()[0].firstBuilding == -1);
+    }
+    {   // Row 0 can't be built on, by a horizontal or a vertical line, unless the rule for it is on.
+        auto w = setup(false, 1);
+        CHECK(w->wallCells(0, kWallT, 9, 0, 12, 0).empty() && w->wallCells(0, kWallT, 9, 0, 9, 0).empty());
+        CHECK((w->wallCells(0, kWallT, 9, 2, 9, 0) == std::vector<std::pair<int, int>>{{9, 2}, {9, 1}}));
+        CHECK((w->wallCells(0, kWallT, 9, 0, 9, 2) == std::vector<std::pair<int, int>>{{9, 1}, {9, 2}}));
+        CHECK(w->orderPlaceWalls(0, kWallT, 9, 2, 9, 0));
+        run(*w, 300);
+        CHECK(w->sites(0).empty() && at(*w, 9, 1) && !(w->cell(9, 0).flags & cell_flags::kBuilding));
+        w->setBuildTopRow(true);
+        CHECK(w->wallCells(0, kWallT, 10, 0, 12, 0).size() == 3);
+    }
+    {   // The object limit: one message, and the work goes on when there is room.
+        auto w = setup(false);
+        auto& s = w->sides()[0];
+        const auto slots = s.freeList;
+        s.freeList.clear();
+        const std::size_t before = w->messages().size();
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5));
+        run(*w, 200);
+        CHECK(w->messages().size() == before + 1 && w->sites(0).size() == 1 && !at(*w, 9, 5));
+        CHECK(w->siteState(0, 0) == World::SiteState::Waiting);
+        s.freeList = slots;
+        w->tick();
+        CHECK(at(*w, 9, 5) && isSite(*at(*w, 9, 5)));
+    }
+    {   // A computer player takes over: the person's waiting sites go, the one in work is finished.
+        auto w = setup(true);
+        CHECK(w->orderPlaceBuilding(0, kWind, 9, 5) && w->orderPlaceWalls(0, kWallT, 2, 8, 12, 8));
+        w->tick();
+        CHECK(w->sites(0).size() == 11);
+        w->aiTakeover(0);
+        CHECK(w->sites(0).size() == 1 && w->sites(0)[0].building != kNoIndex);
+        run(*w, 200);
+        CHECK(at(*w, 9, 5) && !isSite(*at(*w, 9, 5)));
+    }
+    {   // A peer's old sidebar order is dropped, in a co-op mission as well.
+        for (bool skirmish : {true, false}) {
+            auto w = setup(true);
+            w->skirmish = skirmish;
+            w->injectOrders({{World::Order::BuildingPick, 0, kNoIndex, kWind, 0}});
+            run(*w, 5);
+            CHECK(w->sides()[0].buildingQueue.type == -1);
+        }
+    }
+    using namespace ext;
+    {   // Scripts don't count a site as a building, and healing it never gives more than stands.
+        Co two = cond(15, 0, 0, 2);  // Check Buildings: side 0 has two
+        Ev heal = event(61, {1}, 0, 100);
+        heal[17] = heal[18] = 1;  // heal, percent
+        Ev win = event(10, {0}, 0, 0, 1);
+        auto w = setup(false);
+        WorldTestAccess::loadEvents(*w, mission({two, cond(3, 0, 0, 2, 0, 20)}, {heal, win}));
+        CHECK(w->extendedEvents() && w->orderPlaceBuilding(0, kWind, 9, 5));
+        const int hp = int(T.buildings[kWind].hitPoints), time = w->buildDurationTicks(0, kWind, true);
+        int top = 0;
+        bool within = true;
+        for (int t = 0; t < time - 2; ++t) {
+            w->tick();
+            const Building* b = at(*w, 9, 5);
+            within = within && b && b->health <= wholeHealth(*b, hp);
+            if (b) top = std::max(top, b->health);
+        }
+        CHECK(within && top < hp && w->gameEndState() == GameEnd::None);
+        run(*w, 6);
+        CHECK(at(*w, 9, 5)->health == hp && w->gameEndState() == GameEnd::Won);
+    }
+    {   // A script that picks a building and places it before it is ready pays once, as with the original rule.
+        int cash[2] = {0, 0};
+        for (bool rule : {false, true}) {
+            Ev pick = event(97, {0}, 0), place = event(99, {1}, 0);
+            pick[16] = kWind;
+            place[0] = 9;
+            place[4] = 5;
+            auto w = setup(false);
+            w->setOnSite(rule);
+            WorldTestAccess::loadEvents(*w, mission({cond(3, 0, 0, 2, 0, 10), cond(3, 0, 0, 2, 0, 40)}, {pick, place}));
+            run(*w, 60);
+            CHECK(at(*w, 9, 5) && !isSite(*at(*w, 9, 5)) && w->sites(0).empty() && w->sides()[0].buildingQueue.type == -1);
+            run(*w, 400);
+            cash[rule] = w->credits(0);
+        }
+        CHECK(cash[0] == cash[1]);
+    }
+    std::printf("on-site review ok\n");
 }
 
 // Check Tiles with a unit criterion (unit type on the tile) walks the tile's units with GetNextUnitOnTile from the list head.
@@ -10839,6 +12702,35 @@ void testFactoryQueues() {
         CHECK(!w->orderAutoInfinite(0, kTank, c));
     }
     {
+        // A captured barracks keeps its design (looksImperial; the owner, E5V1): the Emperor's prize stays the
+        // Harkonnen one, also while the computer player sells it, and the Emperor's own stays the lion.
+        auto w = make(true);
+        w->sides()[0].house = 1;
+        w->sides()[1].house = 3;
+        auto held = [&](int side) -> Building& {
+            int i = w->sides()[std::size_t(side)].firstBuilding;
+            while (i != -1 && !(w->sides()[std::size_t(side)].buildings[std::size_t(i)].flags & building_flags::kLookKept))
+                i = w->sides()[std::size_t(side)].nextObject(i);
+            CHECK(i != -1);
+            return w->sides()[std::size_t(side)].buildings[std::size_t(i)];
+        };
+        CHECK(!looksImperial(w->sides()[0].buildings[a], 1) && looksImperial(w->sides()[0].buildings[a], 3));
+        CHECK(WorldTestAccess::capture(*w, 0, 1, a));
+        CHECK(!looksImperial(held(1), 3));
+        held(1).flags &= ~building_flags::kCaptured;  // AiController::monitorBuildings
+        CHECK(!looksImperial(held(1), 3));
+        w->sides()[0].house = 3;
+        w->sides()[1].house = 1;
+        w->sides()[2].house = 0;
+        CHECK(WorldTestAccess::capture(*w, 0, 2, b));
+        CHECK(looksImperial(held(2), 0));
+        CHECK(WorldTestAccess::capture(*w, 2, 1, held(2).index));
+        int lions = 0;
+        for (int i = w->sides()[1].firstBuilding; i != -1; i = w->sides()[1].nextObject(i))
+            lions += looksImperial(w->sides()[1].buildings[std::size_t(i)], 1);
+        CHECK(lions == 1);
+    }
+    {
         auto w = make(true);
         CHECK(w->orderAutoInfinite(0, kTank, a) && w->orderAutoAdd(0, kTank, 4, b));
         w->tick();
@@ -11007,6 +12899,7 @@ void testAutoQueueOrder() {
         int fi = 0;
         auto w = fx.base(fi);
         w->orderAutoInfinite(0, kTank);
+        w->tick();  // (the first tank starts: it is not interrupted)
         w->orderAutoAdd(0, kTrike, 2);
         const std::string r = seq(autoBuilt(*w, 3000, 6));
         CHECK(r == "KTTKKK");
@@ -11020,6 +12913,68 @@ void testAutoQueueOrder() {
         const std::string r = seq(autoBuilt(*w, 3000, 5));
         CHECK(r == "TTTKK");
         std::printf("auto queue: finite then infinite %s\n", r.c_str());
+    }
+}
+
+// Single orders before endless ones (Slon, Discord #general-ru): the unit in production is finished, then every unit
+// ordered once, then the cycle goes on where it was. The same with Shared and Independent factory queues.
+void testSingleOrdersFirst() {
+    AutoQueueFixture fx;
+    for (bool independent : {false, true}) {
+        int factory = 0;
+        const auto start = [&] {
+            auto w = fx.base(factory);
+            w->setFactoryQueues(independent);
+            return w;
+        };
+        const auto line = [&] { return independent ? factory : kNoIndex; };
+        const auto run = [&](std::unique_ptr<World> w, std::size_t n) {
+            std::string r;
+            for (int t : autoBuilt(*w, 6000, n)) r += t == kTank ? 'K' : 'T';
+            return r;
+        };
+        {   // Two turns of tanks repeat; two trikes ordered while the first tank is half built.
+            auto w = start();
+            w->orderAutoCycle(0, kTank, line());
+            w->orderAutoCycle(0, kTank, line());
+            for (int i = 0; i < 12; ++i) w->tick();
+            const auto before = w->unitQueueFor(0, kTank, line());
+            CHECK(before.active && before.progress > 0);
+            w->orderAutoAdd(0, kTrike, 2, line());
+            w->tick();
+            const auto after = w->unitQueueFor(0, kTank, line());
+            CHECK(after.active && after.progress >= before.progress);  // not interrupted
+            CHECK(w->autoQueueFor(0, kTank, line()).repeats == 2);
+            CHECK(w->autoQueueFor(0, kTrike, line()).position == 1);   // next after the tank in production
+            const auto saved = saveWorldState(*w);
+            auto back = start();
+            loadWorldState(*back, saved);
+            const std::string r = run(std::move(w), 6);
+            CHECK(r == "KTTKKK" && run(std::move(back), 6) == r);
+            std::printf("single orders first (%s): %s\n", independent ? "independent" : "shared", r.c_str());
+        }
+        {   // A tank and a trike in turns, one more tank ordered once: the cycle's trike follows it.
+            auto w = start();
+            w->orderAutoCycle(0, kTank, line());
+            w->orderAutoCycle(0, kTrike, line());
+            w->tick();
+            w->orderAutoAdd(0, kTank, 1, line());
+            CHECK(run(std::move(w), 6) == "KKTKTK");
+        }
+        {   // An endless type switched on before the singles, with one unit of it already waiting its turn again.
+            auto w = start();
+            w->orderAutoInfinite(0, kTank, line());
+            w->tick();
+            w->orderAutoAdd(0, kTrike, 1, line());
+            w->tick();
+            w->orderAutoAdd(0, kTrike, 1, line());
+            CHECK(run(std::move(w), 5) == "KTTKK");
+        }
+        {   // Only singles: the click order, as before.
+            auto w = start();
+            for (int t : {kTank, kTrike, kTank}) w->orderAutoAdd(0, t, 1, line());
+            CHECK(run(std::move(w), 3) == "KTK");
+        }
     }
 }
 
@@ -11120,6 +13075,7 @@ void testAutoQueueClickOrder() {
         int fi = 0;
         auto w = fx.base(fi);
         w->orderAutoAdd(0, kTank);
+        w->tick();  // (the first tank starts; from there the single trike goes before the infinite tanks)
         w->orderAutoAdd(0, kTrike);
         w->orderAutoAdd(0, kTank);
         w->orderAutoInfinite(0, kTank);
@@ -11474,6 +13430,9 @@ void testResolution3D() {
     const float big = Resolution3D::cap(5120, 1924, 4);
     CHECK(big < 1.0f && big >= Resolution3D::kMin);
     CHECK(Resolution3D::cap(5120, 1924, 1) >= big);
+    CHECK(std::abs(Resolution3D::cap(1920, 2160, 4) - 0.90f) < 0.001f);  // a half of a 4K split screen
+    CHECK(std::abs(Resolution3D::cap(1920, 2160, 4, 1.0f, 0.5f) - 0.60f) < 0.001f);
+    CHECK(std::abs(Resolution3D::cap(960, 1080, 4, 1.0f, 0.5f) - 1.0f) < 0.001f);
     Resolution3D r;
     CHECK(r.update(75, 5120, 1924, 4, 30, 2, 10, true) == 0.75f);
     Resolution3D a;
@@ -11517,6 +13476,16 @@ void testResolution3D() {
     }
     CHECK(s == vc);
     CHECK(minSeen >= vc - 3 * Resolution3D::kStep - 1e-4f);
+
+    // A phone (iPhone 16 Pro Max, 2026-12-23) starts lower, one long frame changes nothing, a row of them does.
+    Resolution3D p;
+    s = p.update(0, 2868, 1320, 4, 16.7, 6, 16.67, true, 1.0f, Resolution3D::kDeviceShare);
+    CHECK(std::fabs(s - 0.65f) < 1e-4f);
+    p.update(0, 2868, 1320, 4, 550, 6, 16.67, true, 1.0f, Resolution3D::kDeviceShare);
+    for (int i = 0; i < 100; ++i) s = p.update(0, 2868, 1320, 4, 16.7, 6, 16.67, true, 1.0f, Resolution3D::kDeviceShare);
+    CHECK(std::fabs(s - 0.65f) < 1e-4f);
+    for (int i = 0; i < 12; ++i) s = p.update(0, 2868, 1320, 4, 550, 6, 16.67, true, 1.0f, Resolution3D::kDeviceShare);
+    CHECK(s < 0.65f);
 }
 
 // Render: Half where SDL keeps the window in real pixels (Windows / X11: pixel density 1, the desktop's scaling only in
@@ -11617,9 +13586,74 @@ void testUpscaleMode() {
     CHECK(!wholeUpscale(0, 900, 720, 450));
 }
 
+void testMobileQuality() {
+    using namespace d2k::render3d;
+    // Keep block compression and the old uncompressed policy. Android Low caps decoded layers at 512
+    // when the pack contains such a level. Even a single-level pack must keep its last image.
+    CHECK(photoMipStart(2048, 10, true, true) == 0);
+    CHECK(photoMipStart(2048, 10, false, false) == 1);
+    CHECK(photoMipStart(2048, 10, false, true) == 2);
+    CHECK(photoMipStart(4096, 11, false, true) == 3);
+    CHECK(photoMipStart(1024, 9, false, true) == 1);
+    CHECK(photoMipStart(512, 8, false, true) == 1);
+    CHECK(photoMipStart(4096, 2, false, true) == 1);
+    CHECK(photoMipStart(2048, 1, false, true) == 0);
+    // The projected quad in the middle spans 20 by 20 pixels. Half and a quarter remain at the edges.
+    const auto puff = [](float x, float y, float z) { return visiblePuffPixels(x, y, z, 10, 200, 200, 100); };
+    CHECK(puff(0, 0, 100) == 400 && puff(50, 0, 100) == 200 && puff(50, 25, 100) == 100);
+    CHECK(puff(-50, -25, 100) == 100 && puff(0, 0, 200) == 100);
+    CHECK(puff(0, 0, -4) == 0 && puff(0, 0, 0) == 0 && puff(60, 0, 100) == 0 && puff(0, -60, 100) == 0);
+    CHECK(puff(0, 0, 1) == 20000);
+    // A few puffs stay in the scene. The gap between thresholds prevents toggling as smoke expands.
+    CHECK(!useHalfParticles(100, 10000, true) && useHalfParticles(5000, 10000, false));
+    CHECK(!useHalfParticles(900, 10000, false) && useHalfParticles(900, 10000, true));
+    CHECK(useHalfParticles(0, 0, false));  // existing path without a mobile viewport
+}
+
 // The main loop's frame cap (platform/frame_pacing.hpp): under VSync always just above the display's rate (a
 // composited present does not always wait), a lower limit exactly, Unlimited none.
+// The class of a phone, tablet or TV (platform/device_class.hpp).
+void testDeviceClass() {
+    using namespace d2k::platform;
+    const auto phone = [](const char* gpu, int ram = 8000) { return classifyDevice({true, "maker phone", gpu, ram}); };
+    CHECK(phone("Adreno (TM) 619") == DeviceTier::Basic);
+    for (const char* n : {"Adreno (TM) 506", "Adreno (TM) 610", "Adreno (TM) 620", "Adreno (TM) 702", "Adreno (TM) 710", "Mali-G57 MC2", "Mali-G57",
+                          "Mali-G52", "Mali-G52 MC2", "Mali-T860", "Mali-G68 MC4", "Mali-G615 MC2", "Mali-G72 MP3", "PowerVR B-Series BXM-8-256",
+                          "PowerVR Rogue GE8320", "SwiftShader Device (LLVM 10.0.0)"})
+        CHECK(phone(n) == DeviceTier::Basic);
+    for (const char* n : {"Adreno (TM) 630", "Adreno (TM) 660", "Adreno (TM) 730", "Adreno (TM) 750", "Adreno (TM) 830", "Mali-G76 MP10", "Mali-G78 MP14",
+                          "Mali-G610 MC6", "Mali-G715-Immortalis MC11", "Samsung Xclipse 940", "NVIDIA Tegra X1", "Apple A17 Pro GPU",
+                          "PowerVR D-Series DXT-48-1536 MC1", "Something New 5000", "Adreno", ""})
+        CHECK(phone(n) == DeviceTier::Standard);
+    // Little memory first, whatever the chip; unknown memory says nothing.
+    CHECK(phone("Adreno (TM) 750", 2400) == DeviceTier::Low && phone("Mali-G52", 2400) == DeviceTier::Low && phone("Adreno (TM) 750", 0) == DeviceTier::Standard);
+    // iPads by model, computers never.
+    CHECK(classifyDevice({true, "iPad7,11", "Apple A10 GPU", 3000}) == DeviceTier::Low && classifyDevice({true, "iPad11,6", "", 3000}) == DeviceTier::Low);
+    CHECK(classifyDevice({true, "iPad12,1", "", 3000}) == DeviceTier::Standard && classifyDevice({true, "iPad14,1", "", 8000}) == DeviceTier::Standard);
+    CHECK(classifyDevice({false, "Mac16,8", "Mali-G52", 2000}) == DeviceTier::Standard);
+    CHECK(std::string(deviceTierName(DeviceTier::Basic)) == "basic" && std::string(deviceTierName(DeviceTier::Low)) == "lite");
+}
+
 void testFramePace() {
+    {  // The battle's frame times for the log (platform/frame_report.hpp): slow at first, then steady
+        d2k::platform::FrameReport r;
+        std::vector<std::string> lines;
+        for (int i = 0; i < 50; ++i) if (r.add(100, 5, 90)) lines.push_back(r.line());
+        CHECK(lines.size() == 1 && lines[0].rfind("0 to 5 s: 10.0 fps, frame 100.0 ms", 0) == 0);
+        CHECK(!r.add(60000, 1, 1));  // back from the background: not a frame
+        for (int i = 0; i < 175 * 32; ++i) if (r.add(31.25, 5, 20)) lines.push_back(r.line());
+        CHECK(lines.size() == 7);  // 5, 10, 20, 30, 60, 120, 180 s
+        CHECK(lines.back().find("120 to 180 s: 32.0 fps") == 0 && lines.back().find("CPU 5.0 ms") != std::string::npos);
+    }
+    {  // The sprite cache's limit by machine (platform/sprite_budget.hpp): never none, and room left when the whole map is prepared.
+        using d2k::platform::spriteBudget;
+        CHECK(spriteBudget(true, true, false, 8000).mb == 256 && spriteBudget(true, false, false, 2400).mb == 384);
+        CHECK(spriteBudget(true, true, false, 8000).fillMb == 0);
+        CHECK(spriteBudget(false, false, true, 65536).mb == 512 && spriteBudget(false, false, true, 65536).fillMb == 0);
+        CHECK(spriteBudget(false, false, false, 0).mb == 512 && spriteBudget(false, false, false, 8192).mb == 512);
+        CHECK(spriteBudget(false, false, false, 24576).mb == 768 && spriteBudget(false, false, false, 131072).mb == 768);
+        for (int ram : {0, 4096, 16384, 65536}) CHECK(spriteBudget(false, false, false, ram).fillMb * 10 < spriteBudget(false, false, false, ram).mb * 9);
+    }
     using d2k::platform::framePace;
     using d2k::platform::FramePace;
     FramePace p = framePace(-1, true, 100.0f);  // Display refresh + VSync
@@ -11628,6 +13662,17 @@ void testFramePace() {
     CHECK(p.hz > 100.0f && p.hz < 103.0f && !p.precise);
     p = framePace(60, true, 120.0f);  // below it: exactly the limit
     CHECK(p.hz == 60.0f && p.precise && p.why == FramePace::Why::Limit);
+    {  // Phones, tablets, TVs: never faster than the display, a lower limit stays
+        using d2k::platform::devicePlatformLimit;
+        CHECK(devicePlatformLimit(240, 60.0f) == -1 && devicePlatformLimit(0, 60.0f) == -1 && devicePlatformLimit(-1, 60.0f) == -1);
+        CHECK(devicePlatformLimit(60, 60.0f) == -1 && devicePlatformLimit(60, 120.0f) == 60 && devicePlatformLimit(30, 60.0f) == 30);
+        CHECK(devicePlatformLimit(120, 0.0f) == -1 && devicePlatformLimit(30, 0.0f) == 30);
+        const FramePace d = framePace(devicePlatformLimit(240, 60.0f), true, 60.0f);
+        CHECK(d.hz > 60.0f && d.hz < 62.0f && d.why == FramePace::Why::VsyncCap);
+        using d2k::platform::rendererPresentMode;
+        CHECK(std::string(rendererPresentMode(true, true, true)) == "vsync" && std::string(rendererPresentMode(false, true, true)) == "mailbox");
+        CHECK(std::string(rendererPresentMode(false, false, true)) == "immediate" && std::string(rendererPresentMode(false, false, false)) == "vsync");
+    }
     p = framePace(0, true, 100.0f);  // Unlimited
     CHECK(p.hz == 0.0f && p.why == FramePace::Why::None);
     p = framePace(-1, false, 100.0f);  // VSync off: the display's rate, precisely
@@ -11764,7 +13809,66 @@ void testLightGrid() {
     CHECK(grid.lights == 0 && grid.words.empty());
 }
 
+// A mission author's player slot may have no AI data. With Play as, only
+// that slot starts with a commander. The normal campaign has no bonus.
+void testPlayAsCommander() {
+    EcoFixture fx;
+    formats::MapFile map;
+    map.width = map.height = 24;
+    map.cells.resize(24 * 24);
+    formats::MisFile mis;
+    mis.startingMoney[0] = 4000;
+    mis.startingMoney[1] = 2700;
+    mis.startingMoney[2] = 1700;
+    mis.houseId[1] = 1;
+    mis.houseId[2] = 2;
+    mis.allegiance[0][1] = mis.allegiance[1][0] = 1;
+    formats::TileAtr tiles{};
+    tiles.flags[0] = kRock;
+    formats::TileData data{};
+    constexpr int money[]{5000, 6000, 7000}, interval[]{96, 80, 60}, attack[]{46, 50, 52};
+    for (int level = 0; level < 3; ++level) {
+        auto make = [&](int human, int script) {
+            return std::make_unique<World>(map, mis, tiles, data, fx.rules(), human, script, level);
+        };
+        auto normal = make(0, -1), chosen = make(0, 0), w = make(1, 0);
+        CHECK(worldStateHash(*normal) == worldStateHash(*chosen));
+        CHECK(normal->sides()[0].cash == 4000 && !normal->ai(0).enabled());
+        CHECK(w->mySide() == 1 && !w->ai(1).enabled() && w->ai(0).enabled());
+        CHECK(w->sides()[1].cash == 2700 && w->sides()[2].cash == 1700);
+        CHECK(w->sides()[0].cash == money[level]);
+        CHECK(w->ai(0).b(3) && w->ai(0).b(0x1d45));  // new bases, not just rebuilding
+        CHECK(w->ai(0).get<int>(0x1d2c) == interval[level]);
+        CHECK(w->ai(0).b(0xf3d) == attack[level]);
+        CHECK(w->sides()[0].firstUnit == -1 && w->sides()[0].firstBuilding == -1);
+        CHECK(w->ai(2).raw == normal->ai(2).raw && !w->modernAi());
+        loadWorldState(*chosen, saveWorldState(*w));
+        CHECK(worldStateHash(*chosen) == worldStateHash(*w) && chosen->sides()[0].cash == money[level]);
+        CHECK(w->playAsCommander(0) && w->modernAiFor(0) && !w->modernAiFor(2));
+        CHECK(chosen->playAsCommander(0) && !normal->playAsCommander(0));
+        CHECK(!w->playAsCommander(1));
+        auto quota = rawCondition(8, 0, 0, 0);
+        const std::uint32_t goal = 4500;
+        std::memcpy(&quota[8], &goal, sizeof(goal));
+        mis.conditions.push_back(quota);
+        auto withGoal = make(1, 0);
+        CHECK(withGoal->sides()[0].cash == 4499);
+        mis.conditions.clear();
+        mis.extended = true;
+        mis.extConditions.push_back(quota);
+        CHECK(make(1, 0)->sides()[0].cash == 4499);
+        mis.extConditions[0][27] = 1;   // credits condition on a different side
+        mis.extConditions[0][24] = 2;
+        CHECK(make(1, 0)->sides()[0].cash == money[level]);
+        mis.extConditions[0][15] = 32;  // variable threshold
+        CHECK(make(1, 0)->sides()[0].cash == 4000);
+        mis.extConditions.clear();
+        mis.extended = false;
+    }
+}
+
 void testPlayAs() {
+    testPlayAsCommander();
 #ifdef D2K_GAME_DATA_DIR
     const std::string data = D2K_GAME_DATA_DIR, bin = data + "/bin";
     const std::string mapPath = formats::findFileNoCase(data + "/Missions", "A9V1.MAP");
@@ -11802,7 +13906,7 @@ void testPlayAs() {
         auto w = make();
         CHECK(w->playAs() && w->mySide() == kSardaukar && w->scriptSide() == kAtreides);
         CHECK(!w->ai(kSardaukar).enabled() && w->ai(kAtreides).enabled());
-        // The former player's starting units guard (computer side), the chosen side's stay idle.
+        // The former player's starting units can join the army. The chosen side remains human.
         const Side& at0 = w->sides()[kAtreides];
         const int built0 = at0.unitsBuilt + at0.buildingsBuilt;
         int busyMax = 0;
@@ -11819,6 +13923,28 @@ void testPlayAs() {
         std::printf("play as: A9V1 as the Sardaukar, %u ticks: Atreides AI built %d, up to %d units busy, end state %d\n",
                     w->gameTicks(), built, busyMax, int(w->gameEndState()));
         CHECK(built > 0 || busyMax > 0);  // the Atreides AI acts
+    }
+    // Atreides mission 4 played as each other side on the map: the Atreides must build a base and fight (Luca and
+    // nithanoz, Discord: they only stood there in 0.0.7).
+    if (const std::string map4 = formats::findFileNoCase(data + "/Missions", "A4V1.MAP"), mis4 = formats::findFileNoCase(data + "/maps", "_A4V1.MIS");
+        !map4.empty() && !mis4.empty()) {
+        const auto m4 = formats::loadMap(map4);
+        const auto s4 = formats::loadMis(mis4);
+        const auto t4 = formats::loadTileAtr(formats::findFileNoCase(bin, s4.tileAttributes + ".BIN"));
+        const auto on4 = sideObjectCounts(m4, tileData);
+        int played = 0;
+        for (int side = 1; side < kMaxSides; ++side) {
+            if (on4[side] == 0 || s4.houseId[side] > 5) continue;
+            World w(m4, s4, t4, tileData, rules, side, kAtreides);
+            const Side& at = w.sides()[kAtreides];
+            const int buildings0 = at.buildingsBuilt, units0 = at.unitsBuilt;
+            for (int t = 0; t < 12000 && w.gameEndState() == GameEnd::None; ++t) w.tick();
+            std::printf("play as: A4V1 as side %d (house %d), %u ticks: the Atreides built %d buildings and %d units, end state %d\n", side,
+                        int(s4.houseId[side]), w.gameTicks(), at.buildingsBuilt - buildings0, at.unitsBuilt - units0, int(w.gameEndState()));
+            CHECK(at.buildingsBuilt > buildings0 && at.unitsBuilt > units0);
+            ++played;
+        }
+        CHECK(played > 0);
     }
     // Mission Win / Fail events decide for the Atreides: inverted for their enemy.
     {
@@ -11844,6 +13970,24 @@ void testPlayAs() {
                 WorldTestAccess::setExists(*w2, s, false, false);
         WorldTestAccess::checkPlayAsEnd(*w2);
         CHECK(w2->gameEndState() == GameEnd::Won);
+    }
+    // The human slot in A1 has a yard but no economy. It must build with
+    // real credits, deploy a refinery and bring in its first load.
+    const auto firstMap = formats::findFileNoCase(data + "/Missions", "A1V1.MAP");
+    const auto firstMis = formats::findFileNoCase(data + "/maps", "_A1V1.MIS");
+    if (!firstMap.empty() && !firstMis.empty()) {
+        const auto m = formats::loadMis(firstMis);
+        const auto t = formats::loadTileAtr(formats::findFileNoCase(bin, m.tileAttributes + ".BIN"));
+        auto w = std::make_unique<World>(formats::loadMap(firstMap), m, t, tileData, rules, 1, 0);
+        const auto& home = w->sides()[0];
+        const int placed = home.buildingsBuilt;
+        CHECK(home.harvesterCount == 0 && home.spiceHarvested == 0);
+        for (int tick = 0; tick < 9000 && w->gameEndState() == GameEnd::None && !home.spiceHarvested; ++tick)
+            w->tick();
+        CHECK(home.buildingsBuilt > placed && home.spiceHarvested > 0);
+        // Keep enough cash and storage to reach the quota.
+        CHECK(home.maxStorage + home.cash >= 2500);
+        CHECK(!w->modernAi() && w->modernArmy(1).group < 0);
     }
     reportRoundTrip("A9V1 played as the Sardaukar",
                     saveRoundTrip(make, 2000, 3000, [](World& w, std::uint32_t step) { scriptedOrders(w, 3, step); }));
@@ -13181,6 +15325,32 @@ void testEmperorCampaign() {
                             "partner (side %d), hits on the partner %d\n", byPartner ? "partner" : "host", ps, hit);
             }
         }
+        // (h) The company's pay (owner 2026-12-24): after the capture its barracks trains infantry, which guards the mesa
+        // and never marches, also with "AI: Modern"; nothing of the kind before the capture.
+        for (const bool modern : {false, true}) {
+            auto h = make();
+            h->setModernAi(modern);
+            for (int o : {1, 2}) h->ai(o).b(1) = 0;  // (no Ordos: only the company is looked at)
+            for (int t = 0; t < 10; ++t) h->tick();
+            const Side& m = h->sides()[kMerc];
+            clearMesa(*h);
+            const int before = countUnits(m, unitNamed("LIGHT INF")) + countUnits(m, unitNamed("TROOPER"));
+            CHECK(sendEngineer(*h));
+            for (int t = 0; t < 800 && h->diplomacy(kMerc, kEmperor) != 0; ++t) h->tick();
+            CHECK(h->diplomacy(kMerc, kEmperor) == 0 && m.cash + m.cashDrip >= 1000);
+            int far = 0;
+            for (int t = 0; t < 9000; ++t) {
+                h->tick();
+                if (t % 100) continue;
+                for (int i = m.firstUnit; i != -1; i = m.nextObject(i))
+                    far = std::max({far, std::abs(m.units[std::size_t(i)].blockFromX - 47), std::abs(m.units[std::size_t(i)].blockFromY - 39)});
+            }
+            int soldiers = 0, others = 0;
+            for (int i = m.firstUnit; i != -1; i = m.nextObject(i)) ++(T.units[m.units[std::size_t(i)].type].isInfantry ? soldiers : others);
+            std::printf("emperor campaign: E6 - the paid company (AI: %s): %d infantry before, %d after 9000 ticks, %d other units, "
+                        "farthest %d tiles from the port, credits %d\n", modern ? "Modern" : "Original", before, soldiers, others, far, int(m.cash));
+            CHECK(soldiers >= 8 && soldiers <= 20 && far <= 16 && h->modernArmy(kMerc).phase == 0);
+        }
         // Deliveries: our Sardaukar at 6000, the company's first frigate at 7000 (while the port is theirs).
         {
             while (w->gameTicks() < 6400) w->tick();
@@ -14153,6 +16323,66 @@ void testModernDockPocket() {
     CHECK(aField && bDocked);
 }
 
+// Harvesters by two refineries in a cramped base, spice on both sides (bjorntrollgesicht1144, YouTube; luca_hime,
+// Discord): with Unit movement: Modern two of them could re-plan round each other in turns for good. 60 small games
+// with and without Smarter harvesters; no trip to the field or the dock may take long.
+void testModernHarvestersTwoRefineries() {
+    for (const bool smart : {false, true}) {
+        int worst = 0, late = 0;
+        for (int game = 0; game < 60; ++game) {
+            Random rng(std::uint32_t(game) * 7919u + 1u);
+            EcoFixture fx;
+            auto w = fx.world(44, 44);
+            w->setModernMovement(true);
+            w->setSmarterHarvesters(smart);
+            Side& s = w->sides()[0];
+            const int gap = rng.next() % 3, vert = rng.next() % 2, n = 2 + rng.next() % 5;
+            const int rx = 18, ry = 18;
+            w->addBuilding(0, kRefin, rx, ry, true, true);
+            w->addBuilding(0, kRefin, vert ? rx : rx + 3 + gap, vert ? ry + 3 + gap : ry, true, true);
+            for (int k = 0; k < 3; ++k) {  // more buildings round them
+                const int bx = rx - 4 + rng.next() % 11, by = ry - 4 + rng.next() % 11;
+                bool ok = true;
+                for (int y = by - 1; y <= by + 2; ++y)
+                    for (int x = bx - 1; x <= bx + 2; ++x) ok = ok && !(w->cell(x, y).flags & cell_flags::kBuilding);
+                for (int y = by; ok && y < by + 2; ++y)
+                    for (int x = bx; x < bx + 2; ++x) w->cell(x, y).flags = cell_flags::kBuilding;
+            }
+            auto field = [&](int cx, int cy) {
+                for (int y = cy - 2; y <= cy + 2; ++y)
+                    for (int x = cx - 2; x <= cx + 2; ++x) w->cell(x, y).flags |= 0x700000;
+            };
+            field(6, 20);
+            field(37, 20);
+            if (game % 2) field(20, 37);
+            struct Trip { int index, since = 0; UnitState state = UnitState::Idle; };
+            std::vector<Trip> trips;
+            for (int k = 0; k < n; ++k) {
+                const int hx = (k % 2) ? 10 + k : 33 - k, hy = 24 + k % 3;
+                const int i = w->addUnit(0, kHarv, hx, hy, hx, hy);
+                s.units[i].byte29 = static_cast<std::uint8_t>(rng.next() % 8);
+                w->unitAdjustState(s.units[i], s.units[i].byte29 >= 4 ? UnitState::MovingToRefinery : UnitState::MovingToHarvest);
+                trips.push_back({i});
+            }
+            int longest = 0;
+            for (int t = 1; t <= 8000; ++t) {
+                w->tick();
+                if (t % 400 == 0) field(6, 20), field(37, 20);
+                for (Trip& trip : trips) {
+                    const UnitState st = s.units[trip.index].state;
+                    if (st != trip.state || (st != UnitState::MovingToRefinery && st != UnitState::MovingToHarvest)) trip.since = t;
+                    trip.state = st;
+                    longest = std::max(longest, t - trip.since);
+                }
+            }
+            worst = std::max(worst, longest);
+            late += longest > 3000;
+        }
+        std::printf("modern: harvesters by two refineries, smarter %d: longest trip %d ticks, %d of 60 games over 3000\n", smart, worst, late);
+        CHECK(late == 0);
+    }
+}
+
 // Owner report 2026-11-25 (item 4): "units walking through a base keep going towards the unit in
 // their way instead of trying another path". A line of busy tanks (firing at a tile, so nobody asks
 // them to move) across the way with a gap 5 tiles off the straight line: the tank should plan through
@@ -14711,6 +16941,74 @@ void testSmoothDrive() {
     CHECK(std::abs(d2k::render::SmoothDrive::facingOf(0, 1) - 16) < 1e-4f);
 }
 
+// Whole pictures in blocks (sprites): empty blocks stay clear, white shadow blocks white, the rest close to the source.
+void testPictureBlocks() {
+    using namespace d2k::render3d;
+    std::vector<std::uint32_t> px(16 * 8, 0), sh(16 * 8, 0xFFFFFFFFu);
+    for (int y = 0; y < 8; ++y)
+        for (int x = 8; x < 16; ++x) px[std::size_t(y * 16 + x)] = 0xFF000000u | std::uint32_t(x * 12) << 8 | 0x40u, sh[std::size_t(y * 16 + x)] = 0xFF808080u;
+    std::vector<std::uint8_t> bc3, bc1;
+    encodeBc3(px.data(), 16, 8, bc3);
+    encodeBc1(sh.data(), 16, 8, bc1);
+    CHECK(bc3.size() == 8 * 16 && bc1.size() == 8 * 8);
+    std::uint8_t a[16];
+    std::uint32_t c[16];
+    decodeBc4(&bc3[0], a);
+    CHECK(a[0] == 0 && a[15] == 0);
+    decodeBc4(&bc3[2 * 16], a);
+    decodeBc1(&bc3[2 * 16 + 8], c);
+    CHECK(a[0] == 255 && a[15] == 255 && std::abs(int(c[0] >> 8 & 0xFF) - 96) <= 6);
+    decodeBc1(&bc1[0], c);
+    CHECK((c[0] & 0xFFFFFF) == 0xFFFFFF && (c[15] & 0xFFFFFF) == 0xFFFFFF);
+    decodeBc1(&bc1[3 * 8], c);
+    for (int k = 0; k < 24; k += 8) CHECK(std::abs(int(c[5] >> k & 0xFF) - 128) <= 4);
+}
+
+// Model textures for the zoom (TexCaps::detail): enough texels for what is on screen, never past what the file or the
+// closest zoom has, and `fuller` says that there is more to read.
+void testTextureDetail() {
+    using namespace d2k::render3d;
+    const std::vector<std::uint32_t> img(1024 * 1024, 0xFF204060u);
+    TexCaps c;
+    c.bc = true;
+    const auto width = [&](float density, float detail) {
+        c.detail = detail;
+        const PreparedTexture t = prepareTexture(img, 1024, 1024, TexKind::Color, density, c);
+        CHECK(t.density == density * float(t.w) / 1024.0f || density == 0);
+        CHECK(t.w == 1024 || t.density >= std::min(detail > 0 ? detail : 1e9f, kMaxTexelsPerWorldPx));
+        return std::pair(t.w, t.fuller);
+    };
+    CHECK(width(6, 0) == std::pair(1024, false));
+    CHECK(width(6, 6.5f) == std::pair(1024, false));
+    CHECK(width(6, 3) == std::pair(512, true));
+    CHECK(width(6, 1) == std::pair(256, true));
+    CHECK(width(100, 0.1f) == std::pair(64, true));  // (not below 64)
+    CHECK(width(40, 0) == std::pair(512, false));    // (the closest zoom's own limit)
+    CHECK(width(0, 1) == std::pair(1024, false));    // (density unknown: all of it)
+}
+
+// The sharpest sprite level worth making (render/sprites.hpp): the one Sprite::level() would pick, with a margin.
+void testSpriteTopScale() {
+    using C = d2k::render::SpriteCache;
+    CHECK(C::topScale(4, 0) == 4 && C::topScale(4, 2) == 4 && C::topScale(4, 1) == 2 && C::topScale(4, 0.4f) == 1);
+    CHECK(C::topScale(4, 1.8f) == 4 && C::topScale(4, 1.7f) == 2 && C::topScale(1, 0.25f) == 1);
+    for (float full : {1.0f, 2.0f, 4.0f, 8.0f})
+        for (float zoom = 0.25f; zoom < 6; zoom += 0.05f) {
+            float pick = full;
+            while (pick > 1.01f && pick > 2 * zoom + 1e-3f) pick *= 0.5f;
+            CHECK(C::topScale(full, zoom) >= pick);
+        }
+}
+
+// Half floats of the packed model vertices (render3d/math3d.hpp): exact values, rounding, the ends of the range.
+void testHalfFloat() {
+    using d2k::render3d::halfFloat;
+    CHECK(halfFloat(0.0f) == 0 && halfFloat(1.0f) == 0x3C00 && halfFloat(2.0f) == 0x4000 && halfFloat(-0.5f) == 0xB800);
+    CHECK(halfFloat(65504.0f) == 0x7BFF && halfFloat(1e6f) == 0x7C00 && halfFloat(5.9604645e-8f) == 1 && halfFloat(1e-9f) == 0);
+    CHECK(halfFloat(2047.0f / 2048.0f + 1.0f / 8192.0f) == 0x3BFF && halfFloat(6.1035156e-5f) == 0x0400);
+    CHECK(halfFloat(1.0f + 1.0f / 2048.0f) == 0x3C00 && halfFloat(1.0f + 3.0f / 2048.0f) == 0x3C02);  // ties to even
+}
+
 // Model textures (render3d/model_texture.*, docs/memory.md): mip chains, BC1 / BC3 / BC5 blocks that decode
 // close to their source, exact 0 / 255 alpha (cut-out / opaque), levels dropped by texel density.
 void testModelTextures() {
@@ -14773,6 +17071,36 @@ void testModelTextures() {
 }
 
 // Scroll wheel vs trackpad (render/scroll_input.hpp): the Auto classifier.
+// Touch buttons Auto / On / Off (Settings::touchButtons, GitHub #130): hidden only where they would show, Auto only
+// while a hardware keyboard is connected and the pointer was the last input; the settings.ini names round-trip.
+void testTouchButtonsOption() {
+    using Settings = d2k::platform::Settings;
+    using TB = Settings::TouchButtons;
+    Settings s;
+    CHECK(s.touchButtons == TB::Auto);
+    // (standard, pointer in use, hardware keyboard)
+    CHECK(s.touchButtonsShown(true, false, false) && s.touchButtonsShown(true, false, true) && s.touchButtonsShown(true, true, false));
+    CHECK(!s.touchButtonsShown(true, true, true));   // an iPad with a Magic Keyboard, the trackpad in use
+    CHECK(!s.touchButtonsShown(false, false, false));  // never where they would not show (a Mac never touched, the TV layout)
+    s.touchButtons = TB::On;
+    CHECK(s.touchButtonsShown(true, true, true) && !s.touchButtonsShown(false, true, true));
+    s.touchButtons = TB::Off;
+    CHECK(!s.touchButtonsShown(true, false, false) && !s.touchButtonsShown(true, true, true));
+    for (TB v : {TB::Auto, TB::On, TB::Off}) CHECK(Settings::touchButtonsFrom(Settings::touchButtonsName(v)) == v);
+    CHECK(Settings::touchButtonsFrom("") == TB::Auto && Settings::touchButtonsFrom("bogus") == TB::Auto);
+}
+
+// Invert trackpad scroll (Settings::invertTrackpadScroll, GitHub #131; render::trackpadPan): off by default; on, the
+// pan is mirrored on both axes - the scroll that moved the view down-left now moves it up-right.
+void testInvertTrackpadScrollSetting() {
+    using d2k::render::trackpadPan;
+    CHECK(!d2k::platform::Settings{}.invertTrackpadScroll);
+    const auto n = trackpadPan(-1.5f, -2.0f, false), i = trackpadPan(-1.5f, -2.0f, true);
+    CHECK(n.x < 0 && n.y > 0);  // as SDL reports it: the view left and down
+    CHECK(i.x > 0 && i.y < 0 && i.x == -n.x && i.y == -n.y);  // inverted: right and up
+    CHECK(trackpadPan(0, 0, true).x == 0 && trackpadPan(0, 0, true).y == 0);
+}
+
 void testScrollClassifier() {
     using d2k::render::ScrollClassifier;
     using d2k::render::ScrollKind;
@@ -14813,6 +17141,67 @@ void testScrollClassifier() {
 void testPanSlide() {
     using namespace d2k::render;
     const float kPi = 3.14159265f;
+    {  // A 64 x 64 mission on a 32:9 desktop. At 2x only one axis fits.
+        PanRange x, y;
+        for (float zoom : {0.3f, 0.7f, 1.f, 1.7f, 2.f, 2.5f, 3.f, 6.f}) {
+            for (float angle : {0.f, kPi / 4, kPi / 2, -kPi / 3}) {
+                const float hw = 2560 / zoom, hh = 720 / zoom;
+                const float c = std::cos(angle), s = std::sin(angle);
+                stormPanRanges(2048, 2048, hw, hh, c, s, 160, x, y);
+                CHECK(x.lo < 0 && x.hi > 2048 && y.lo < 0 && y.hi > 2048);
+                // At the four limits, even the near-side corner must stay in
+                // view under perspective (especially at 45 degrees and 0.3x).
+                d2k::render3d::Camera3D camera;
+                camera.setViewport(5120, 1440);
+                for (float cx : {x.lo, x.hi}) for (float cy : {y.lo, y.hi}) {
+                    for (float tilt : {0.f, kPi / 12, 0.52f, d2k::render3d::Camera3D::kMaxTilt}) {
+                        camera.update({cx, cy, zoom, angle, tilt}, 0, 0, true);
+                        float sx = 0, sy = 0;
+                        CHECK(camera.project({cx < 0 ? 0.f : 2048.f, 0, cy < 0 ? 0.f : 2048.f}, sx, sy));
+                        CHECK(sx > 0 && sx < 5120 && sy > 0 && sy < 1440);
+                    }
+                }
+            }
+        }
+        stormPanRanges(2048, 2048, 1280, 360, 1, 0, 160, x, y);
+        CHECK(x.lo == -160 && x.hi == 2208 && y.lo == -160 && y.hi == 2208);
+        float dx, dy;
+        slidePan(-64, 0, 32, 96, x, y, true, dx, dy);
+        CHECK(dx == -64 && dy == 0);
+        slidePan(-20, 20, -160, 96, x, y, true, dx, dy);
+        CHECK(dx == 0 && dy > 28);
+        stormPanRanges(2048, 2048, 5120, 1440, 1, 0, 160, x, y);
+        CHECK(x.lo == -3072 && x.hi == 5120 && y.lo == -160);
+        stormPanRanges(2048, 2048, 1280, 360, 1, 0, 0, x, y);
+        CHECK(x.lo == 0 && x.hi == 2048 && y.lo == 0 && y.hi == 2048);
+    }
+    {  // A map that fits stays whole on screen, also when it is drawn larger off the middle (perspective).
+        d2k::render3d::Camera3D camera;
+        camera.setViewport(1920, 1080);
+        for (float zoom : {0.3f, 0.4f, 0.48f})
+            for (float angle : {0.f, kPi / 4}) {
+                const auto whole = [&](float cx, float cy) {
+                    camera.update({cx, cy, zoom, angle, 0.52f}, 0, 0, true);
+                    for (int i = 0; i < 4; ++i) {
+                        float sx = 0, sy = 0;
+                        if (!camera.project({(i & 1) ? 2048.f : 0.f, 0, (i & 2) ? 2048.f : 0.f}, sx, sy) || sx < 0 || sy < 0 || sx > 1920 || sy > 1080) return false;
+                    }
+                    return true;
+                };
+                if (!whole(1024, 1024)) continue;
+                for (float tx : {-900.f, 160.f, 1024.f, 3000.f})
+                    for (float ty : {-900.f, 160.f, 1024.f, 3000.f}) {
+                        float x = tx, y = ty;
+                        CHECK(holdWhole(x, y, 1024, 1024, whole) && whole(x, y));
+                        if (whole(tx, ty)) CHECK(x == tx && y == ty);
+                    }
+            }
+        float x = 5, y = 7;
+        CHECK(!holdWhole(x, y, 0, 0, [](float, float) { return false; }) && x == 5 && y == 7);
+        // At the limit of one axis the other one still moves the whole way.
+        x = 50, y = 30;
+        CHECK(holdWhole(x, y, 0, 0, [](float a, float b) { return std::abs(a) <= 10 && std::abs(b) <= 40; }) && x > 9.9f && x <= 10 && y > 29.9f);
+    }
     const PanRange R{100, 900};
     const float speed = 10.0f;
     // Bottom edge (y at its max), "right" turned by the yaw: the move along the edge keeps the asked speed at
@@ -15186,6 +17575,35 @@ void testCargoHang() {
 // Test the mapping independently of GPU availability, including the crowded fallback.
 void testInfantrySheet() {
     using render::InfantrySheet;
+    // The projected walk stays on the apron even when other infantry occupy
+    // the first two positions in the exit square. The path joins the real walk
+    // before hand-over, at the same velocity, regardless of tick rate.
+    using render::barracksExit;
+    for (auto house : {"ATREIDES BARRACKS", "HARKONNEN BARRACKS", "ORDOS BARRACKS"}) {
+        const auto start = barracksExit(house, 0, 0);
+        CHECK(start.south < 0);
+        for (float lateral : {0.f, 9.f, 16.f}) {
+            float peak = -20, lastX = start.east, lastY = start.south;
+            for (int i = 1; i <= 32 * 16; ++i) {
+                const float along = float(i) / 16, across = lateral * along / 32;
+                const auto off = barracksExit(house, across, along);
+                const float x = across + off.east, y = along + off.south;
+                CHECK(y > lastY && y - lastY < .14f);
+                CHECK(std::abs(x - lastX) < .14f);
+                if (y < 6.f) CHECK(std::abs(x) < 3.2f);
+                if (along >= 28) CHECK(off.east == 0 && off.south == 0);
+                if (!lateral) peak = std::max(peak, x);
+                lastX = x, lastY = y;
+            }
+            if (!lateral) {
+                if (house[0] == 'O') CHECK(peak > 3 && peak < 5);
+                if (house[0] == 'H') CHECK(peak > 2 && peak < 3);
+                if (house[0] == 'A') CHECK(peak == 0);
+            }
+        }
+    }
+    const auto custom = barracksExit("OTHER BARRACKS", 4, 2);
+    CHECK(custom.east == 0 && custom.south == 0);
     InfantrySheet sheet;
     CHECK(sheet.slot(1, 5).tile == -1);
     CHECK(!sheet.supports(1, 0));
@@ -15198,7 +17616,7 @@ void testInfantrySheet() {
     // partly occluded soldier and sprites resized about the feet.
     for (float scale : {.5f, 1.f, 1.5f}) {
         CHECK(sheet.layout(2, scale, 1024));
-        const InfantrySheet::Door door{.5f};
+        const InfantrySheet::Door door{.5f, 0};
         const auto tip = sheet.project(7, 13, -2, scale, 4, door);
         sheet.assign(1, 5, 1, 1, door, tip);
         const auto slot = sheet.slot(1, 5);
@@ -15257,6 +17675,15 @@ void testInfantrySheet() {
     // A trained soldier starts behind the entrance, then reaches the real position
     // without a jump. Pausing, changing the display rate and reusing a slot must
     // not restart the effect or shade an unrelated unit.
+    auto eagle = [](float y) { return InfantrySheet::arch("ATREIDES BARRACKS", y, 48); };
+    CHECK(eagle(45).inset() == 9 && eagle(54).inset() == 2.25f);
+    CHECK(eagle(62).inset() == 0 && eagle(78).light() == 1);
+    CHECK(eagle(46).lintel > 44 && eagle(52).lintel == eagle(46).lintel);  // still behind the arch
+    for (int i = 52; i < 58; ++i) CHECK(eagle(float(i)).lintel > eagle(float(i + 1)).lintel);
+    CHECK(eagle(56).lintel < 33 && eagle(58).lintel == eagle(76).lintel);  // helmet is clear even at 150%
+    CHECK(InfantrySheet::arch("HARKONNEN BARRACKS", 46, 48).inset() == 16);
+    CHECK(InfantrySheet::arch("ORDOS BARRACKS", 46, 48).lintel == 36);
+    CHECK(InfantrySheet::arch("OTHER", 46, 48).lintel == 0);
     const auto atDoor = InfantrySheet::leaving(0, 0);
     CHECK(atDoor.inset() >= 14 && atDoor.inset() <= 16);
     CHECK(atDoor.light() > 0 && atDoor.light() < .5f);
@@ -15710,6 +18137,132 @@ void testInfantryMotion() {
             planted = bottom < 0.04f;
         }
         CHECK(contacts >= 8 && contacts <= 11);
+    }
+    // At normal speed the eight types span roughly 1.3 to 2.4 leg lengths/s.
+    // Check footfall timing, actual toe clearance in flight, compression over
+    // the planted foot, and the same distance at different display rates.
+    for (float pace : {1.31f, 1.66f, 2.0f, 2.38f}) {
+        for (int fps : {30, 60, 120}) {
+            InfantryMotion jog;
+            InfantryMotion::Input in;
+            in.walking = true;
+            in.frameDt = 1.f / float(fps);
+            in.key = 917;
+            int touchdowns = 0, flight = 0, support = 0;
+            float onGround = 0, inAir = 0, lastHip = 0;
+            bool planted = false;
+            std::vector<float> palette;
+            auto at = [&](int joint, Vec4 bind) {
+                Mat4 m;
+                std::copy_n(&palette[16 * joint], 16, m.m);
+                return m * bind;
+            };
+            for (int f = 0; f < fps * 6; ++f) {
+                in.z -= pace * rig.legLength() * in.frameDt;
+                in.time += in.frameDt;
+                jog.step(in, rig.legLength());
+                palette.clear();
+                rig.pose(jog, flat, palette);
+                if (f < fps) continue;
+                float clearance[2];
+                for (int i = 0; i < 2; ++i) {
+                    const float x = i ? 1.f : -1.f;
+                    const float toe = at(foot[i], {x, 0, -1.69f, 1}).y;
+                    const float heel = at(foot[i], {x, 0, .95f, 1}).y;
+                    clearance[i] = std::min(toe, heel);
+                    CHECK(clearance[i] >= -0.002f);
+                }
+                if (!planted && clearance[0] < .04f) ++touchdowns;
+                planted = clearance[0] < .04f;
+                const float y = at(hip, {0, 9, 0, 1}).y;
+                if (f > fps) CHECK(std::abs(y - lastHip) < 11.f / fps);
+                lastHip = y;
+                if (std::min(clearance[0], clearance[1]) > .04f) {
+                    ++flight;
+                    inAir += y;
+                } else {
+                    ++support;
+                    onGround += y;
+                }
+            }
+            CHECK(touchdowns >= 5 && touchdowns <= 8);
+            CHECK(flight >= .33f * fps && flight <= 1.46f * fps);
+            CHECK(flight && support && inAir / flight > onGround / support + .12f);
+            CHECK(std::abs(in.z + 6 * pace * rig.legLength()) < .01f);
+        }
+    }
+    // Slowing a match should give more frames of the same stride. Feed
+    // identical samples to a normal-speed 120 Hz display and a half-speed
+    // 60 Hz one. Include the small lull when crossing a tile boundary.
+    {
+        InfantryMotion normal, slow;
+        InfantryMotion::Input in;
+        in.key = 917;
+        in.walking = true;
+        const float L = rig.legLength();
+        float drift = 0, jump = 0;
+        Vec3 prev[2]{}, velocity[2]{};
+        std::vector<float> p, q;
+        auto ankle = [&](const std::vector<float>& pose, int i) {
+            Mat4 m;
+            std::copy_n(&pose[16 * foot[i]], 16, m.m);
+            const Vec4 v = m * Vec4{i ? 1.f : -1.f, 1, 0, 1};
+            return Vec3{v.x, v.y, v.z + in.z};
+        };
+        for (int f = 0; f < 600; ++f) {
+            in.z -= (f % 154 < 6 ? .08f : 1.85f) * L / 120;
+            in.time += 1. / 120;
+            in.frameDt = 1.f / 120;
+            normal.step(in, L);
+            in.frameDt = 1.f / 60;
+            slow.step(in, L);
+            p.clear();
+            q.clear();
+            rig.pose(normal, flat, p);
+            rig.pose(slow, flat, q);
+            for (int i = 0; i < 2; ++i) {
+                const Vec3 now = ankle(q, i), delta = now - prev[i];
+                if (f >= 120) {
+                    drift = std::max(drift, length(ankle(p, i) - now) / L);
+                    jump = std::max(jump, length(delta - velocity[i]) / L);
+                }
+                prev[i] = now;
+                velocity[i] = delta;
+            }
+        }
+        CHECK(drift < .012f);
+        CHECK(jump < .025f);
+    }
+    // Crossing a narrow crest, an airborne boot must not tip over the
+    // slope at the same instant as its toe passes the summit.
+    {
+        InfantryMotion runner;
+        InfantryMotion::Input in;
+        in.walking = true;
+        in.frameDt = 1.f / 60;
+        const float L = rig.legLength();
+        auto ridge = [L](float, float z) {
+            return std::max(0.f, .48f * L - .72f * std::abs(std::remainder(z, 3.33f * L)));
+        };
+        std::vector<float> palette;
+        Vec3 last[2]{};
+        float jump = 0;
+        for (int f = 0; f < 360; ++f) {
+            in.z -= 2.65f * L * in.frameDt;
+            in.time += in.frameDt;
+            runner.step(in, L);
+            palette.clear();
+            rig.pose(runner, ridge, palette);
+            for (int i = 0; i < 2; ++i) {
+                Mat4 boot;
+                std::copy_n(&palette[16 * foot[i]], 16, boot.m);
+                const Vec4 v = boot * Vec4{i ? 1.f : -1.f, 1, 0, 1};
+                const Vec3 ankle{v.x, v.y + ridge(0, in.z), v.z + in.z};
+                if (f > 60) jump = std::max(jump, length(ankle - last[i]) / L);
+                last[i] = ankle;
+            }
+        }
+        CHECK(jump < .17f);
     }
     // Small independent changes of gaze and balance at rest, with both feet planted.
     {
@@ -16261,6 +18814,78 @@ void testInfantryMotion() {
                 CHECK(length(anchor - Vec3{tip.x, tip.y, tip.z}) < .002f);
             }
             CHECK(drift < .02f);
+            // The six barrels follow the carried receiver through a shot
+            // and coast after it. Their axle stays on the effect point.
+            const int rotor = node("rotor", carry, 0, 0);
+            CHECK(rig.load(model));
+            for (int action : {2, 6}) {
+                InfantryMotion spin;
+                InfantryMotion::Input s;
+                s.frameDt = 1.f / 60;
+                float last = 0, worst = 0, error = 0;
+                for (int i = 0; i < 150; ++i) {
+                    const bool pause = i == 34;
+                    if (!pause) s.time += s.frameDt;
+                    s.action = i < 55 ? action : 0;
+                    s.actionFrame = s.action ? float(i % 45) / 9 : -1;
+                    s.bracing = i < 7;
+                    spin.step(s, rig.legLength());
+                    std::vector<float> p;
+                    if (s.action) posePalette(sk, sk.find("stand.SE"), 0, p);
+                    else rig.pose(spin, flat, p);
+                    const int base = rig.transition(spin, 0, p);
+                    Mat4 a, b;
+                    std::copy_n(&p[16 * (base + carry)], 16, a.m);
+                    std::copy_n(&p[16 * (base + rotor)], 16, b.m);
+                    const auto centre = b * Vec4{2, 15, -5, 1};
+                    CHECK(rig.effectPoint(spin, s.key, anchor));
+                    error = std::max(error, length(anchor - Vec3{centre.x, centre.y, centre.z}));
+                    const float x = b.m[0]*a.m[0] + b.m[1]*a.m[1] + b.m[2]*a.m[2];
+                    const float y = b.m[0]*a.m[4] + b.m[1]*a.m[5] + b.m[2]*a.m[6];
+                    const float angle = std::atan2(y, x);
+                    const float turn = std::abs(std::remainder(angle - last, 2 * kPi));
+                    if (pause || s.bracing || i >= 145) CHECK(turn < .001f);
+                    if (i == 58) CHECK(turn > .01f);
+                    worst = std::max(worst, turn);
+                    last = angle;
+                }
+                CHECK(worst > .1f && worst < .4f);
+                CHECK(error < .002f);
+            }
+            // A second version has a belt cassette. Both ends of the loop must
+            // stay attached after blending the hands and the torso separately.
+            const int first = int(sk.nodes.size());
+            for (int i = 0; i < 16; ++i)
+                node("feed" + std::to_string(i / 10) + std::to_string(i % 10), root, 2, 14 - 4.f * i / 15, -3 + .2f * i);
+            CHECK(rig.load(model));
+            InfantryMotion feed;
+            for (int i = 0; i < 70; ++i) {
+                change.time += change.frameDt;
+                change.action = (i >= 14 && i < 41) ? 2 : 0;
+                change.actionFrame = change.action ? 1.f : -1;
+                change.crawlScale = 0;
+                feed.step(change, rig.legLength());
+                std::vector<float> p;
+                if (change.action) posePalette(sk, sk.find("stand.SE"), 0, p);
+                else rig.pose(feed, flat, p);
+                const int base = rig.transition(feed, 0, p);
+                auto at = [&](int n, int link, float depth = 0) {
+                    Mat4 m;
+                    std::copy_n(&p[16 * (base + n)], 16, m.m);
+                    const Vec4 v = m * Vec4{2, 14 - 4.f * link / 15, -3 + .2f * link - depth, 1};
+                    return Vec3{v.x, v.y, v.z};
+                };
+                CHECK(length(at(first, 0) - at(carry, 0)) < .002f);
+                CHECK(length(at(first + 15, 15) - at(chest, 15)) < .002f);
+                CHECK(at(first + 8, 8).y < at(chest, 15).y - 1);
+                float gap = 0;
+                for (int j = 0; j < 15; ++j)
+                    gap = std::max(gap, length(at(first + j, j, .63f * rig.legLength() / 8.415f) -
+                                               at(first + j + 1, j + 1)));
+                CHECK(gap < .002f);
+            }
+            sk.nodes.resize(first);
+            sk.nodes.pop_back();
             sk.nodes[carry].t[1] = 0;
         }
         // A free hand follows the swing a little later than the sleeve. The
@@ -16289,6 +18914,44 @@ void testInfantryMotion() {
             }
         }
         CHECK(flex > .04f && flex < .42f);
+        // A running Grenadier drives the elbows. With heavy cases hanging
+        // from the wrists the Engineer keeps the hands lower and steadier.
+        auto armDrive = [&](float reach) {
+            model.body.tris.clear();
+            for (int i = 0; i < 2; ++i) {
+                auto& v = model.body.tris.emplace_back();
+                v.joint[0] = std::uint8_t(wrist[i]);
+                v.weight[0] = 255;
+                v.pos[0] = i ? 1.3f : -1.3f;
+                v.pos[1] = 9.8f - reach;
+                v.pos[2] = -2;
+            }
+            CHECK(rig.load(model) && rig.hasWrists() && !rig.pairedHands());
+            InfantryMotion jog;
+            InfantryMotion::Input s;
+            s.walking = true;
+            s.frameDt = 1.f / 60;
+            float drive = 0;
+            for (int f = 0; f < 128; ++f) {
+                s.z -= 1.63f * rig.legLength() * s.frameDt;
+                s.time += s.frameDt;
+                jog.step(s, rig.legLength());
+                std::vector<float> p;
+                rig.pose(jog, flat, p);
+                if (f < 50) continue;
+                for (int a : arm) {
+                    const auto* u = &p[16 * a + 4];
+                    const auto* v = u + 16;
+                    drive = std::max(drive, 1 - (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]));
+                }
+            }
+            return drive;
+        };
+        const float freeDrive = armDrive(1.7f);
+        const float loaded = armDrive(4.3f);
+        CHECK(freeDrive > loaded + .2f);
+        CHECK(loaded > .04f && loaded < .24f);
+        model.body.tris.clear();
     }
     // A mod with the same names but a different hierarchy keeps its own clips.
     sk.nodes[foot[0]].parent = chest;
@@ -16393,6 +19056,32 @@ void testStereoLayouts() {
             }
         }
     }
+    // Native Quest stereo (GitHub #142): the compositor shows each eye over the entire panel.
+    // The centre click maps halfway into the logical frame even at a fractional render scale.
+    for (bool manual : {false, true}) {
+        setStereoPointer({640, 800}, L::FullSbs, true, manual);
+        for (int eye : {0, 1}) {
+            const SDL_FRect r = stereoPointerRect(L::FullSbs, eye, 1920, 1200, 1281, 800);
+            CHECK(r.x == 0 && r.y == 0 && r.w == 1920 && r.h == 1200);
+            CHECK((960 - r.x) * logicalFrameOverride().x / r.w == 320);
+        }
+        setStereoPointer();
+        CHECK(!stereoPointer() && !stereoSystemComposed() && !stereoWholePointer());
+        setStereoPointer({640, 800}, L::FullSbs, false, manual);
+        const SDL_FRect r = stereoPointerRect(L::FullSbs, 1, 1920, 1200, 1280, 800);
+        CHECK(r.x == (manual ? 0 : 960) && r.w == (manual ? 1920 : 960));
+        setStereoPointer();
+    }
+    // Full-window pointer (GitHub #107): the first picture as a viewer blows it up, so SteamVR's own pointer lies on ours.
+    for (L l : {L::FullSbs, L::HalfSbs, L::FullTb, L::HalfTb}) {
+        const SDL_FRect w = stereoWholeRect(l, stereoEyeRect(l, 0, 1920, 1080), 0.5f, 0.5f);
+        CHECK(w.x == 0 && w.y == 0 && w.w == 960 && w.h == 540);
+    }
+    {
+        const StereoRect e = stereoEyeRect(L::SbsAspect, 0, 1920, 1080);
+        const SDL_FRect w = stereoWholeRect(L::SbsAspect, e, 1, 1);
+        CHECK(w.w == 1920 && w.y == float(e.y) && w.h == float(e.h));  // (the bars above and below stay outside)
+    }
     using S = Settings::Stereo;
     for (S v : {S::Off, S::FullSbs, S::HalfSbs, S::SbsAspect, S::FullTb, S::HalfTb})
         CHECK(Settings::stereoFrom(Settings::stereoName(v)) == v);
@@ -16409,6 +19098,22 @@ void testStereoLayouts() {
     CHECK(Settings::stereoSeparationFromWorldScale(100, 10) == 400 && Settings::stereoSeparationFromWorldScale(0, 50) == 0);
     CHECK(Settings::kMaxStereoSeparation == 400);
     CHECK(int(S::HalfTb) == int(L::HalfTb) && int(S::SbsAspect) == int(L::SbsAspect));
+}
+
+// UI scale in a phone's menus (Settings::phoneMenuScale, GitHub #109): 1 up to the touch default, then growing to what the
+// screen has room for (never past a 620 x 300 dp layout, never past 1.5).
+void testPhoneMenuScale() {
+    using S = d2k::platform::Settings;
+    const float w = 2560 / 2.625f, h = 1096 / 2.625f;  // Xperia 1 IV
+    for (const char* v : {"auto", "100", "150", "175", "garbage"}) CHECK(S::phoneMenuScale(v, w, h) == 1.0f);
+    float last = 1;
+    for (const char* v : {"200", "250", "300"}) {
+        const float k = S::phoneMenuScale(v, w, h);
+        CHECK(k > last && w / k >= S::kPhoneMenuMinW && h / k >= S::kPhoneMenuMinH - 0.01f);
+        last = k;
+    }
+    CHECK(last > 1.35f && S::phoneMenuScale("300", 640, 360) < 1.05f);
+    CHECK(S::phoneMenuScale("300", 560, 280) == 1.0f && S::phoneMenuScale("300", 2000, 900) == 1.5f);
 }
 
 // The stereo depth controls (Settings Eye separation / Convergence -> Camera3D::stereoEye(side, separation, convergenceK);
@@ -17972,6 +20677,305 @@ NetPairResult runNetPair(const WorldFactory& make, MpStart start, std::uint32_t 
     return res;
 }
 
+// Split screen (docs/split-screen.md), step 1: two peers in ONE process over the clean in-memory transport, made without
+// a handshake (both NetConfigs come straight from one MpStart) and driven once per drawn frame each, as Session::update
+// does it: poll, collect, the ticks owed (at most 10 a frame), flush. Player k is peer k on transport node k.
+struct SplitPairResult {
+    bool ok = false;
+    std::uint32_t ticks[2] = {0, 0};
+    std::uint64_t hash[2] = {0, 0};
+    int checks[2] = {0, 0};
+    std::uint32_t delay = 0;          // the input delay at the end
+    std::uint32_t maxOrderTicks = 0;  // issue -> run, the longest seen
+    std::size_t orders = 0;
+    int shortFrames = 0;              // peer frames that ran fewer ticks than they owed
+    int frames = 0;
+    std::uint64_t sent = 0;
+};
+
+SplitPairResult runSplitPair(const WorldFactory& make, const MpStart& start, std::uint32_t ticks, const PeerScript& script, int fps,
+                             int ticksPerSecond, int hitchEvery = 0) {
+    SplitPairResult res;
+    net::LoopbackNetwork netw;
+    std::array<std::unique_ptr<net::LoopbackTransport>, 2> wire;
+    for (auto& t : wire) t = std::make_unique<net::LoopbackTransport>(netw);
+    std::array<std::unique_ptr<World>, 2> w{make(), make()};
+    std::array<std::unique_ptr<net::NetSession>, 2> ns;
+    for (int k = 0; k < 2; ++k) {
+        net::NetConfig cfg;
+        cfg.start = start;
+        cfg.localPlayer = k;
+        cfg.host = k == 0;
+        cfg.links = {{wire[1 - k]->node(), 1 - k, {}}};
+        cfg.ticksPerSecond = std::uint32_t(ticksPerSecond);
+        ns[k] = std::make_unique<net::NetSession>(*wire[k], cfg, 0);
+    }
+    std::array<double, 2> owed{0, 0};
+    std::array<std::uint32_t, 2> scripted{0xFFFFFFFFu, 0xFFFFFFFFu};
+    std::array<std::vector<std::uint32_t>, 2> issued;  // ticks at which peer k gave orders that have not run yet
+    double now = 1000;
+    for (; res.frames < int(ticks) * 20 && (w[0]->gameTicks() < ticks || w[1]->gameTicks() < ticks); ++res.frames) {
+        // A long frame now and then (art loading, another program): both halves wait for the same window.
+        const double dt = (hitchEvery && res.frames % hitchEvery == hitchEvery - 1 ? 10.0 : 1.0) / fps;
+        now += dt * 1000;
+        const auto nowMs = std::uint64_t(now);
+        netw.setTime(nowMs);
+        for (int k = 0; k < 2; ++k) {
+            net::NetSession& s = *ns[k];
+            World& ww = *w[k];
+            s.poll(nowMs);
+            s.collect(ww);
+            owed[k] += dt * ticksPerSecond * s.paceFactor(nowMs);
+            for (int n = 0; owed[k] >= 1.0 && n < 10 && ww.gameTicks() < ticks; ++n) {
+                if (!s.canTick(ww)) {
+                    owed[k] = std::min(owed[k], 1.5);
+                    ++res.shortFrames;
+                    break;
+                }
+                if (scripted[k] != ww.gameTicks()) {
+                    scripted[k] = ww.gameTicks();
+                    script(ww, s.localSide(), k, ww.gameTicks());
+                    if (ww.pendingOrders() > 0) issued[k].push_back(ww.gameTicks());
+                }
+                s.step(ww);
+                res.orders += k == 0 ? s.lastTickOrders().size() : 0;
+                for (const StampedOrder& o : s.lastTickOrders())
+                    if (o.player == k && !issued[k].empty()) {
+                        res.maxOrderTicks = std::max(res.maxOrderTicks, ww.gameTicks() - issued[k].front());
+                        issued[k].erase(issued[k].begin());
+                        break;
+                    }
+                owed[k] -= 1.0;
+            }
+            s.flush(nowMs);
+            (void)s.takeEvents();
+        }
+    }
+    for (int k = 0; k < 2; ++k) {
+        res.ticks[k] = w[k]->gameTicks();
+        res.hash[k] = worldSyncHash(*w[k]);
+        res.checks[k] = ns[k]->syncChecks();
+    }
+    res.delay = ns[0]->inputDelay();
+    res.sent = netw.sent();
+    res.ok = res.ticks[0] == ticks && res.ticks[1] == ticks && res.hash[0] == res.hash[1] && !ns[0]->desync() && !ns[1]->desync() &&
+             res.orders > 0;
+    return res;
+}
+
+// Split screen: two peers of one process on one clock (net/local_pair.hpp).
+struct LocalPairResult {
+    std::uint32_t ticks = 0, maxOrderTicks = 0;  // maxOrderTicks: given -> has run, the longest seen
+    std::uint64_t hash[2] = {0, 0};
+    int checks[2] = {0, 0};
+    std::size_t orders = 0;
+    bool left = false, desync = false;
+};
+
+// stallAt: the wall clock jumps by 100 s before that tick. floodAt: player 1 gives 3000 more stop orders in that tick.
+LocalPairResult runLocalPair(const WorldFactory& make, const MpStart& start, std::uint32_t ticks, const PeerScript& script,
+                             std::uint32_t stallAt = 0, std::uint32_t floodAt = 0) {
+    LocalPairResult res;
+    net::LoopbackNetwork netw;
+    std::array<std::unique_ptr<net::LoopbackTransport>, 2> wire;
+    for (auto& t : wire) t = std::make_unique<net::LoopbackTransport>(netw);
+    std::array<std::unique_ptr<World>, 2> w{make(), make()};
+    std::array<std::unique_ptr<net::NetSession>, 2> ns;
+    for (int k = 0; k < 2; ++k)
+        ns[k] = std::make_unique<net::NetSession>(*wire[k], net::localPairConfig(start, k, wire[1 - k]->node(), 60), 0);
+    std::array<std::deque<std::uint32_t>, 2> issued;  // ticks at which player k gave orders that have not run yet
+    std::uint64_t now = 1000;
+    while (res.ticks < ticks) {
+        const std::uint32_t t = w[0]->gameTicks();
+        now += stallAt && t == stallAt ? 100000 : 16;
+        netw.setTime(now);
+        for (int k = 0; k < 2; ++k) {
+            script(*w[k], ns[k]->localSide(), k, t);
+            if (k == 0 && floodAt && t == floodAt)
+                for (int i = 0; i < 3000; ++i) w[0]->orderStop(ns[0]->localSide(), w[0]->sides()[ns[0]->localSide()].firstUnit);
+            if (w[k]->pendingOrders() > 0) issued[k].push_back(t);
+        }
+        if (!net::exchangeLocalPair(*ns[0], *ns[1], *w[0], *w[1], now)) break;
+        for (int k = 0; k < 2; ++k) {
+            ns[k]->step(*w[k]);
+            if (k == 0) res.orders += ns[k]->lastTickOrders().size();
+            for (const StampedOrder& o : ns[k]->lastTickOrders())
+                if (o.player == k && !issued[k].empty()) {
+                    res.maxOrderTicks = std::max(res.maxOrderTicks, w[k]->gameTicks() - issued[k].front());
+                    issued[k].pop_front();
+                    break;
+                }
+        }
+        if (w[0]->gameTicks() != w[1]->gameTicks()) break;
+        res.ticks = w[0]->gameTicks();
+    }
+    net::pumpLocalPair(*ns[0], *ns[1], now);
+    for (int k = 0; k < 2; ++k) {
+        for (const net::NetEvent& e : ns[k]->takeEvents())
+            res.left |= e.kind == net::NetEvent::Kind::PlayerLeft || e.kind == net::NetEvent::Kind::PlayerDropped || e.kind == net::NetEvent::Kind::Ended;
+        res.hash[k] = worldSyncHash(*w[k]);
+        res.checks[k] = ns[k]->syncChecks();
+        res.desync |= ns[k]->desync() != nullptr;
+    }
+    return res;
+}
+
+// Split screen: the rules without a screen (platform/split_logic.hpp).
+void testSplitLogic() {
+    using namespace d2k::platform;
+    const SplitRects s = splitRects(SplitLayout::Side, 1920, 1080);
+    CHECK(s.half[0].w == 960 && s.half[1].x == 960 && s.half[1].w == 960 && s.half[1].h == 1080);
+    CHECK(s.divider.x == 958 && s.divider.w == 4 && s.divider.h == 1080);
+    const SplitRects o = splitRects(SplitLayout::Stacked, 1367, 769);  // odd: one free row, under the divider
+    CHECK(o.half[0].h == 384 && o.half[1].y == 385 && o.half[1].h == 384 && o.half[1].w == 1367);
+    CHECK(o.divider.y == 383 && o.divider.h == 2);
+    CHECK(splitRects(SplitLayout::Side, 3840, 2160).divider.w == 8 && splitRects(SplitLayout::Side, 1, 1).half[0].w == 1);
+    CHECK(splitScaleFloor(1.0f, 2.0f) == 1.5f && splitScaleFloor(1.75f, 2.0f) == 1.75f && splitScaleFloor(1.25f, 2.75f) == 2.0f);
+    CHECK(splitOriginalFit(960, 1080) == 1.5f && splitOriginalFit(1920, 1080) == 2.7f);
+    CHECK(mouseHalf(s, -1, 100, 100) == 0 && mouseHalf(s, -1, 1200, 100) == -1);
+    CHECK(mouseHalf(s, 1, 1200, 100) == 1 && mouseHalf(s, 1, 100, 100) == -1);  // player 2's menu is open
+
+    const PadInfo a{7, "A", true}, b{9, "B", true}, remote{3, "Remote", false};
+    CHECK(!assignSeats({}, true, false).ready() && !assignSeats({a}, false, false).ready() && !assignSeats({remote, a}, false, false).ready());
+    CHECK(assignSeats({a}, true, true).pad == (std::array<std::uint32_t, 2>{0, 7}));   // the only pad is player 2's
+    CHECK(assignSeats({b, a}, true, false).pad == (std::array<std::uint32_t, 2>{7, 9}));  // by connection (id), not list order
+    CHECK(assignSeats({a, b}, false, true).pad == (std::array<std::uint32_t, 2>{9, 7}));
+    const SplitSeats desk = assignSeats({a}, true, false), sofa = assignSeats({a, b}, false, false), both = assignSeats({a, b}, true, false);
+    CHECK(seatForPad(desk, {false, false}) == 0 && seatForPad(desk, {false, true}) == 1);
+    CHECK(seatForPad(sofa, {true, true}) == 0 && seatForPad(both, {true, true}) == 1 && seatForPad(both, {false, false}) == -1);
+
+    SplitClock c;
+    CHECK(c.advance(0.1, 20, false) == 2 && c.advance(0.07, 20, false) == 1 && std::abs(c.owed - 0.4) < 1e-9);
+    CHECK(c.advance(5.0, 60, true) == 0 && std::abs(c.owed - 0.4) < 1e-9);  // held: the phase stays
+    CHECK(c.advance(10.0, 60, false) == 10 && c.owed < 1.0);                 // the rest is dropped
+
+    using E = SplitEnd;
+    CHECK(splitOutcome(true, E::Won, E::Lost) == SplitOutcome::Player1Wins && splitOutcome(true, E::Lost, E::Won) == SplitOutcome::Player2Wins);
+    CHECK(splitOutcome(true, E::Lost, E::Playing) == SplitOutcome::None && splitOutcome(true, E::Lost, E::Lost) == SplitOutcome::Defeat);
+    CHECK(splitOutcome(false, E::Lost, E::Won) == SplitOutcome::Victory && splitOutcome(false, E::Lost, E::Lost) == SplitOutcome::Defeat);
+    const int none[] = {0, 0}, two[] = {1, 2}, all[] = {1, 2, 3, 4};
+    CHECK(splitTeams(SplitRole::Ally, 0, none) == std::pair(1, 1) && splitTeams(SplitRole::Ally, 0, two) == std::pair(3, 3));
+    CHECK(splitTeams(SplitRole::Ally, 0, all) == std::pair(1, 1) && splitTeams(SplitRole::Ally, 4, two) == std::pair(4, 4));
+    CHECK(splitTeams(SplitRole::Rival, 2, none) == std::pair(2, 0) && splitTeams(SplitRole::Shared, 2, none) == std::pair(2, 2));
+    CHECK(!splitOpponents(SplitRole::Ally, 2).offered() && splitOpponents(SplitRole::Ally, 4).max == 2);
+    CHECK(splitOpponents(SplitRole::Rival, 2).max == 0 && splitOpponents(SplitRole::Shared, 8).max == 7 && splitOpponents(SplitRole::Shared, 8).min == 1);
+    using K = SplitRow::Kind;
+    CHECK(splitRow(0, true).kind == K::Player1 && splitRow(1, false).kind == K::Computer && splitRow(1, false).computer == 0);
+    CHECK(splitRow(1, true).kind == K::Player2 && splitRow(2, true).kind == K::Computer && splitRow(2, true).computer == 0);
+    const int ones[] = {1, 1}, mixed[] = {1, 0}, zero[] = {0};
+    CHECK(splitHasEnemy(SplitRole::Rival, 1, {}) && splitHasEnemy(SplitRole::Shared, 0, zero) && !splitHasEnemy(SplitRole::Shared, 0, {}));
+    CHECK(!splitHasEnemy(SplitRole::Ally, 1, ones) && splitHasEnemy(SplitRole::Ally, 1, mixed));
+    CHECK(splitMemoryFits(SplitGraphics::Enhanced, 8192) && !splitMemoryFits(SplitGraphics::Enhanced, 4096) && splitMemoryFits(SplitGraphics::ThreeD, 0));
+    for (int ram : {7885, 7900, 7980, 8090}) CHECK(splitMemoryFits(SplitGraphics::Enhanced, ram));  // real 8 GB computers
+    CHECK(!splitMemoryFits(SplitGraphics::Enhanced, 7000) && !splitMemoryFits(SplitGraphics::Enhanced, 6144));
+    CHECK(!splitMemoryFits(SplitGraphics::EnhancedLite, 4096) && splitMemoryFits(SplitGraphics::EnhancedLite, 6000));
+    CHECK(splitMemoryFits(SplitGraphics::ThreeD, 16384) && !splitMemoryFits(SplitGraphics::ThreeD, 8192) && splitMemoryFits(SplitGraphics::Original, 2000));
+    CHECK(splitBlockedReason(both, false, SplitGraphics::Original, 8192, false) == nullptr);
+    CHECK(std::string(splitBlockedReason(both, false, SplitGraphics::ThreeD, 65536, false)) == "Split screen works with Original and Enhanced graphics.");
+    CHECK(std::string(splitBlockedReason(assignSeats({}, true, false), false, SplitGraphics::Original, 8192, false)) == "Connect a gamepad to play on a split screen.");
+    CHECK(std::string(splitBlockedReason(assignSeats({a}, false, false), false, SplitGraphics::Original, 8192, false)) == "Connect a second gamepad to play on a split screen.");
+    for (SplitLayout l : {SplitLayout::Side, SplitLayout::Stacked}) CHECK(splitLayoutFrom(splitLayoutName(l)) == l);
+    for (SplitRole l : {SplitRole::Ally, SplitRole::Rival, SplitRole::Shared}) CHECK(splitRoleFrom(splitRoleName(l)) == l);
+    CHECK(splitLayoutFrom("?") == SplitLayout::Side && splitRoleFrom("?") == SplitRole::Ally);
+}
+
+// Split screen: the lobby's choices become one MpStart (platform/mp_start.hpp).
+void testSplitStart() {
+    using namespace d2k::platform;
+    GameStart g;
+    g.map = "4PLAY1.MAP";
+    g.skirmish = true;
+    g.sk.playerHouse = 2; g.sk.playerColor = 3; g.sk.playerSpawn = 1; g.sk.aiPlayers = 2; g.modernAiRule = 1;
+    g.sk.computers = {{-1, -1, 0, 2, -1, 9000}, {1, 5, 2, -1, 3, -1}};
+    g.split = SplitSecond{SplitRole::Ally, 1, 3, 2};
+    Settings s;
+    const MpStart a = splitStartOf(g, s, 77, 42, {"One", "Two"});
+    CHECK(a.players.size() == 4 && a.humanCount() == 2 && a.humanSideCount() == 2 && a.sideOf(1) == 1);
+    CHECK(a.players[0].house == 2 && a.players[0].color == 3 && a.players[0].spawn == 1 && a.players[1].house == 1 && a.players[1].spawn == 2);
+    CHECK(a.players[1].color == 0);                             // 3 is player 1's: the first free one
+    CHECK(a.players[0].team == 1 && a.players[1].team == 1 && a.players[3].team == 2);
+    CHECK(!a.players[2].human && a.players[2].aiHouse == -1 && a.players[2].difficulty == 2 && a.players[2].aiCredits == 9000 && a.players[3].aiColor == 5 && a.players[3].spawn == 3);
+    CHECK(a.inputDelay == 0 && !a.adaptiveDelay && a.pausesPerPlayer == -1 && !a.leaverAi && a.seed == 77 && a.dataHash == 42 && a.gameSpeed == s.gameSpeed);
+    CHECK(mp_rules::transfersOf(a.rules) == mp_rules::kTransfersAll && (a.rules & mp_rules::kModernAi));
+    CHECK(decodeStart(encodeStart(a)).inputDelay == 0);          // the replay keeps it
+    g.split->role = SplitRole::Rival; g.sk.aiPlayers = 0;
+    const MpStart r = splitStartOf(g, s, 1, 0, {"One", "Two"});
+    CHECK(r.players.size() == 2 && r.players[0].team == 0 && r.players[1].team == 0 && mp_rules::transfersOf(r.rules) == mp_rules::kTransfersOff);
+    g.split->role = SplitRole::Shared; g.sk.aiPlayers = 2;
+    const MpStart c = splitStartOf(g, s, 1, 0, {"One", "Two"});
+    CHECK(c.humanCount() == 2 && c.humanSideCount() == 1 && c.sideOf(1) == 0 && c.players.size() == 4);
+    CHECK(Settings{}.coopEnemyStrength != mp_rules::kEnemyNormal);  // (the network lobby's default)
+    for (const auto* m : {&a, &r, &c}) CHECK(mp_rules::enemyStrengthOf(m->rules) == mp_rules::kEnemyNormal);
+    {   // Every 0.0.8 rule of Options -> Game rules reaches both halves.
+        Settings all;
+        all.onSite = all.smarterHarvesters = all.imperialGuard = all.repairAirlift = all.pushInfantry = true;
+        CHECK(splitStartOf(g, all, 1, 0, {"One", "Two"}).rules2 == mp_rules2::kKnownRules2Mask);
+        CHECK(c.rules2 == 0);
+    }
+    s.timeOfDay = Settings::TimeOfDay::Cycle;
+    CHECK((splitStartOf(g, s, 1, 0, {"One", "Two"}).rules & game::mp_rules::kFogOfWar) == 0);
+    s.fogOfWar = true;  // Options -> Game rules, as in a normal skirmish
+    CHECK((splitStartOf(g, s, 1, 0, {"One", "Two"}).rules & game::mp_rules::kFogOfWar) != 0);
+    CHECK(splitStartOf(g, s, 1, 0, {"One", "Two"}).dayNight == kDayNightDay && c.dayNight == kDayNightOff);
+    {   // A co-op mission (section 18): the lobby's start, on the split screen's clock.
+        d2k::net::LobbySettings set;
+        set.mission = "E6V1.MAP";
+        set.campaignId = "emperor";
+        set.missionSide = 0, set.missionHouse = 3, set.allySide = 4, set.allyHouse = 1;
+        set.coopAvail = 7;
+        set.partnerSide = 5, set.spawnX = 20, set.spawnY = 30;
+        Settings me;
+        me.splitColour = 5;
+        me.skirmishDifficulty = 2;
+        me.coopEnemyStrength = 2;
+        set.coopMode = CoopMode::Shared;
+        const MpStart a = splitMissionStart(set, me);
+        CHECK(a.campaign() && a.mission == "E6V1.MAP" && a.campaignId == "emperor" && a.humanCount() == 2 && a.humanSideCount() == 1 && a.difficulty == 2);
+        CHECK(a.inputDelay == 0 && !a.adaptiveDelay && a.unlimitedPauses() && a.cutscenes == CoopCutscenes::Off && a.dataHash == 0);
+        CHECK(mp_rules::enemyStrengthOf(a.rules) == mp_rules::kEnemyHardCoop && (a.rules & mp_rules::kFogOfWar) == 0);
+        set.coopMode = CoopMode::Ally;
+        const MpStart b = splitMissionStart(set, me);
+        CHECK(b.sideOf(0) == 0 && b.sideOf(1) == 4 && b.players[1].house == 1 && b.coopPartnerSide() < 0);
+        set.coopMode = CoopMode::OwnBase;
+        const MpStart o = splitMissionStart(set, me);
+        CHECK(o.sideOf(1) == 5 && o.coopPartnerSide() == 5 && o.coopSpawnX == 20 && o.coopSpawnY == 30 && o.players[1].color == 5);
+        CHECK(o.players[1].house == coopDefaultHouse(3));
+        me.splitPartnerHouse = 6;
+        CHECK(splitMissionStart(set, me).players[1].house == 6);
+    }
+    // The defaults of docs/split-screen.md section 10.
+    Settings w;
+    CHECK(!w.splitMission && w.splitMissionMap.empty() && w.splitCoopMode == -1 && w.splitPartnerHouse == -1);
+    CHECK(!w.splitScreen && w.splitLayout == SplitLayout::Side && w.splitRole == SplitRole::Ally && w.splitHouse == 1 && w.splitColour == 1 &&
+          w.splitOpponents == 1);
+}
+
+// Split screen: the edge scroll of player 1's half (platform/pointer.hpp).
+void testPauseGrid() {
+    using d2k::platform::PauseGrid;
+    using d2k::platform::pauseGrid;
+    const PauseGrid a = pauseGrid(1280, 800, 1, 7);  // the single player menu
+    CHECK(!a.twoCols && a.box.w == 360 && a.bh == 44 && a.box.x == 460 && a.box.h == 110 + 7 * 44 + 6 * 10 + 24);
+    CHECK(a.row(0).y == a.box.y + 110 && a.row(6).y == a.box.y + 110 + 6 * 54 && a.row(3).w == 312);
+    const PauseGrid b = pauseGrid(1920, 540, 1.25f, 8);  // split screen, top and bottom
+    CHECK(b.twoCols && b.box.y >= 0 && b.box.y + b.box.h <= 540 && b.row(1).y == b.row(2).y && b.row(2).x > b.row(1).x + b.row(1).w);
+    CHECK(b.row(7).y + b.row(7).h <= b.box.y + b.box.h);
+    const PauseGrid c = pauseGrid(960, 1080, 1.25f, 8);  // side by side
+    CHECK(!c.twoCols && c.box.x >= 0 && c.box.x + c.box.w <= 960 && c.box.y >= 0 && c.box.y + c.box.h <= 1080);
+}
+
+void testSplitPointer() {
+    using namespace d2k::platform;
+    const SDL_FRect half{0, 0, 960, 1080};
+    ScreenEdges e;
+    CHECK(halfEdges(half, 959, 500, e) && e.right && !e.left && !e.up && !e.down);
+    CHECK(halfEdges(half, 957.5f, 500, e) && e.right);
+    CHECK(halfEdges(half, 950, 500, e) && !e.right && !e.left && !e.up && !e.down);
+    CHECK(!halfEdges(half, 1000, 500, e) && !e.right && !e.left && !e.up && !e.down);  // beyond the seam
+    CHECK(halfEdges(half, 1, 1079, e) && e.left && e.down && !e.right && !e.up);
+    CHECK(halfPointerRect().w == 0);
+}
+
 // A prettier map cannot reveal information that the normal radar withholds.
 void testDetailedRadar() {
     namespace rd = d2k::render::radar;
@@ -18017,8 +21021,138 @@ void testDetailedRadar() {
     CHECK((damage.regions().front() == rd::Region{0, 0, 80, 48}));
 }
 
+// Production icons are the player's local R16 colours, including the house ramp and disabled state.
+void testSharpBuildIcons() {
+    namespace fs = std::filesystem;
+    using namespace d2k::render;
+    using Pixel = std::uint32_t;
+    using Pixels = std::vector<Pixel>;
+    using Settings = d2k::platform::Settings;
+    Settings s;
+    CHECK(s.iconStyle == Settings::IconStyle::Redesign);
+    s.setIconStyle("sharp");
+    CHECK(s.iconStyle == Settings::IconStyle::Sharp && std::string(s.iconStyleName()) == "sharp");
+    s.setIconStyle("unknown");
+    CHECK(s.iconStyle == Settings::IconStyle::Sharp);
+    s.setIconStyle("pixel");
+    CHECK(s.iconStyle == Settings::IconStyle::Pixel && std::string(s.iconStyleName()) == "pixel");
+    s.setIconStyle("redesign");
+    CHECK(s.iconStyle == Settings::IconStyle::Redesign);
+    constexpr Pixel dark = 0xff101010u, brass = 0xff45b8f5u;
+    CHECK(sharpIcon4x({}, 0, 0).empty());
+    CHECK(sharpIcon4x({brass}, 2, 1).empty());
+    CHECK(sharpIcon4x(Pixels(257, dark), 257, 1).empty());
+    CHECK(sharpIcon4x({brass}, 1, 1) == Pixels(16, brass));
+    // Keep an axis-aligned colour break exactly where it was, even at the edges of a 1px-high icon.
+    const auto both = sharpIcon4x({dark, brass}, 2, 1);
+    CHECK(both.size() == 32);
+    for (std::size_t i = 0; i < both.size(); ++i) CHECK(both[i] == ((i % 8) < 4 ? dark : brass));
+    // A diagonal through a palette ramp. The similar neighbouring shades should form a continuous slope,
+    // a case where an exact-colour Scale2x pass simply repeats square pixels.
+    Pixels ramp(25, dark);
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 5; ++x)
+            if (x + y > 4) ramp[5 * y + x] = brass - Pixel(x) * 0x080808;
+    auto edge = sharpIcon4x(ramp, 5, 5);
+    CHECK(edge.size() == 400);
+    if (edge.size() != 400) return;
+    CHECK(edge[8 * 20 + 8] == dark && (edge[11 * 20 + 11] & 255) > 160);
+    for (Pixel c : edge) CHECK(c >> 24 == 255);
+    Pixels mirrored = ramp;
+    for (int y = 0; y < 5; ++y) std::reverse(mirrored.begin() + y * 5, mirrored.begin() + (y + 1) * 5);
+    const auto flip = sharpIcon4x(mirrored, 5, 5);
+    for (int y = 0; y < 20; ++y)
+        for (int x = 0; x < 20; ++x) CHECK(flip[20 * y + 19 - x] == edge[20 * y + x]);
+    // Hidden RGB must never darken a sloped transparent edge. Keep tiny isolated dots, too.
+    Pixels alpha(25, 0x0000ffff);
+    for (std::size_t i = 0; i < alpha.size(); ++i)
+        if (ramp[i] != dark) alpha[i] = brass;
+    const auto cut = sharpIcon4x(alpha, 5, 5);
+    int partial = 0;
+    for (Pixel c : cut) {
+        if (c >> 24) CHECK((c & 0x00ffffff) == (brass & 0x00ffffff));
+        if ((c >> 24) && (c >> 24) < 255) ++partial;
+    }
+    CHECK(partial > 0);
+    Pixels point(25, dark);
+    point[12] = brass;
+    const auto dot = sharpIcon4x(point, 5, 5);
+    CHECK(std::count(dot.begin(), dot.end(), brass) == 16);
+    const fs::path cache = fs::temp_directory_path() /
+        ("d2k-sharp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    bool hit = true;
+    CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) == edge && !hit);
+    CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) == edge && hit);
+    if (!fs::is_directory(cache)) { CHECK(false); return; }
+    fs::path icon;
+    for (const auto& entry : fs::directory_iterator(cache))
+        if (entry.path().extension() == ".rgba" && !entry.path().filename().string().starts_with(".")) icon = entry.path();
+    CHECK(!icon.empty());
+    if (!icon.empty()) {
+        { std::ofstream out(icon, std::ios::binary); out << "short"; }
+        CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) == edge && !hit);
+        CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) == edge && hit);
+        { std::fstream f(icon, std::ios::binary | std::ios::in | std::ios::out); f.seekp(-1, std::ios::end); f.put(0); }
+        CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) == edge && !hit);
+        CHECK(sharpIcon4x(ramp, 5, 5, icon, &hit) == edge && !hit);  // unwritable directory
+    }
+    CHECK(sharpIcon4x(ramp, 25, 1, cache, &hit).size() == 400 && !hit);
+    ramp[12] = brass;
+    CHECK(sharpIcon4x(ramp, 5, 5, cache, &hit) != edge && !hit);
+    std::error_code ec;
+    fs::remove_all(cache, ec);
+}
+
+// Input packets from a combined wireless receiver and older split-report devices.
+// These run without a driver or window, also on non-Windows builders.
+void testSpaceMouse() {
+    using namespace d2k::platform;
+    spacemouse::Motion motion;
+    const std::uint8_t combined[]{1, 94, 1, 162, 254, 94, 1, 162, 254, 50, 0, 94, 1};
+    motion.report(combined, 10);
+    auto a = motion.sample(20);
+    CHECK(a.panRight == 1 && a.panDown == -1 && a.zoomIn == 1 && a.tiltUp == 1 && a.yawRight == 1);
+    const std::uint8_t deadZone[]{1, 20, 0, 236, 255, 0, 0};
+    motion.report(deadZone, 40);
+    a = motion.sample(50);
+    CHECK(a.panRight == 0 && a.panDown == 0 && a.zoomIn == 0 && a.yawRight == 1);
+    CHECK(motion.sample(110).yawRight == 0);
+    const std::uint8_t rotation[]{2, 94, 1, 0, 0, 162, 254};
+    motion.report(rotation, 115);
+    motion.report(std::span(rotation).first(4), 116);
+    CHECK(motion.sample(117).tiltUp == -1 && motion.sample(117).yawRight == -1);
+    CHECK(motion.sample(216).tiltUp == 0);
+    for (int fps : {30, 60, 120, 144, 240}) {
+        for (bool smooth : {false, true}) {
+            SpaceMouseCamera camera;
+            SpaceMouseStep sum;
+            for (int i = 0; i < fps * 2; ++i) {
+                camera.input(true, i < fps ? SpaceMouseAxes{.25f, -.5f, .5f, .5f, 1} : SpaceMouseAxes{});
+                const auto d = camera.step(1.0 / fps, 100, false, smooth);
+                sum.right += d.right;
+                sum.down += d.down;
+                sum.zoomFactor *= d.zoomFactor;
+                sum.yaw += d.yaw;
+                sum.tilt += d.tilt;
+            }
+            CHECK(std::abs(sum.right - .25f) < .0002f && std::abs(sum.down + .5f) < .0002f);
+            CHECK(std::abs(sum.zoomFactor - std::exp(.8f)) < .0002f);
+            CHECK(std::abs(sum.yaw - .8f) < .0002f && std::abs(sum.tilt + .8f) < .0002f);
+            CHECK(!camera.step(1.0 / fps, 100, false, smooth).moving());
+        }
+    }
+    SpaceMouseCamera camera;
+    camera.input(true, {1, 1, 1, 1, 1});
+    const auto d = camera.step(1.0, 200, true, false);
+    CHECK(std::abs(std::hypot(d.right, d.down) - .1f) < .0002f && d.zoomFactor < 1);
+    CHECK(camera.step(.01, 100, false, true).moving());
+    camera.input(false, {});
+    CHECK(!camera.step(.01, 100, false, true).moving());
+}
+
 // Desktop HUD layout at several UI scales and window sizes.
 void testCompactHud() {
+    testSharpBuildIcons();
     testDetailedRadar();
     using namespace d2k::render;
     const auto normal = CompactHud::layout(1600, 900, 1.75f);
@@ -18153,6 +21287,38 @@ void testCompactHud() {
 //  "Box select harvesters: No" (l0cal, Deimos_Fresh): a box with other units leaves harvesters / MCVs out, a box of
 //  only harvesters / MCVs keeps them; "Double-click selects: within N cells" (TAK02): the radius pick; "Health bars:
 //  Selected + hover" (TAK02): the visibility rule; "Drag scrolling: Push": the speed curve.
+// The joint palettes of the 3D models: kept while drawn, gone some seconds later, bounded however many poses there are.
+void testPoseCache() {
+    using render3d::PoseCache;
+    const std::vector<float> pal(16 * 20, 1.0f);
+    PoseCache c;
+    c.beginFrame();
+    CHECK(!c.find(1) && c.put(1, pal).size() == pal.size() && c.find(1) && c.size() == 1 && c.bytes() > pal.size() * 4);
+    // Pose 1 is drawn in every frame, two new ones per frame only once.
+    std::size_t most = 0;
+    for (std::uint64_t f = 0; f < 20000; ++f) {
+        c.beginFrame();
+        CHECK(c.find(1));
+        for (std::uint64_t k = 0; k < 2; ++k)
+            if (!c.find(2 + 2 * f + k)) c.put(2 + 2 * f + k, pal);
+        most = std::max(most, c.size());
+    }
+    CHECK(most < 2 * (PoseCache::kKeepFrames + 2 * PoseCache::kSweepParts) && c.made() == 40001);
+    CHECK(c.find(2 * 20000 + 1) && !c.find(2));  // the last one is still there, the first ones are not
+    // Far more than the soft limit: poses go sooner.
+    for (std::uint64_t f = 0; f < 3000; ++f) {
+        c.beginFrame();
+        for (std::uint64_t k = 0; k < 200; ++k) c.put(1000000 + 200 * f + k, pal);
+    }
+    CHECK(c.bytes() < 4 * PoseCache::kSoftBytes);
+    // Nothing drawn for a while: empty. The old behaviour (measurements) keeps all.
+    for (int f = 0; f < 2000; ++f) c.beginFrame();
+    CHECK(c.size() == 0 && c.bytes() == 0);
+    c.put(5, pal);
+    for (int f = 0; f < 5000; ++f) c.beginFrame(true);
+    CHECK(c.find(5));
+}
+
 void testUiQolOptions() {
     EcoFixture fx;
     auto w = fx.world(64, 64);
@@ -18178,6 +21344,77 @@ void testUiQolOptions() {
     CHECK(panel.covers(12 * 32, 11 * 32 - 1));
     CHECK(!panel.covers(12 * 32, 11 * 32));
     CHECK(!panel.covers(12 * 32 - 1, 11 * 32 - 1));
+    // Both sides of an inset desktop panel are playable, even above
+    // the bottom row. The same geometry drives the 2D and 3D panels.
+    for (int aspect : {0, 32, 21, 16}) {
+        const auto bounds = render::HudBounds::centered(5120, 1440, aspect);
+        const int expected = aspect == 0 ? 5120 : aspect * 160;
+        CHECK(bounds.width() == expected);
+        CHECK(bounds.left == (5120 - expected) / 2);
+        CHECK(bounds.right == 5120 - bounds.left);
+        const int x = bounds.panelStart(348);
+        const render::PanelCorner inset{float(x), 483.f, float(bounds.right)};
+        CHECK(!inset.covers(x - 1.f, 1));
+        CHECK(inset.covers(float(x), 482));
+        CHECK(inset.covers(bounds.right - 1.f, 1));
+        CHECK(!inset.covers(float(bounds.right), 1));
+        CHECK(!inset.covers(float(x), 483));
+    }
+    // Availability follows the frame, including the nearest whole-pixel boundaries.
+    using Bounds = render::HudBounds;
+    CHECK(Bounds::fits(0, 0, 0) && !Bounds::fits(0, 0, 16));
+    CHECK(!Bounds::fits(1280, 800, 16));
+    CHECK(Bounds::fits(1920, 1080, 16));
+    CHECK(!Bounds::fits(1920, 1080, 21) && !Bounds::fits(1920, 1080, 32));
+    CHECK(Bounds::fits(3440, 1440, 21) && !Bounds::fits(3440, 1440, 32));
+    CHECK(Bounds::fits(5120, 1440, 32) && !Bounds::fits(5119, 1440, 32));
+    CHECK(Bounds::fits(1366, 768, 16) && !Bounds::fits(1280, 720, 15));
+    CHECK(Bounds::centered(1920, 1080, 32).width() == 1920);
+    {
+        int snap = 0, ratio = 0;
+        const render::HudWidthStops wide{5120, 1440, 5120, 1440};
+        const render::HudWidthStops narrow{1920, 1080, 1920, 1080};
+        wide.choose(3002, 20, snap, ratio);
+        CHECK(!snap && ratio > 0);
+        const auto freeWidth = Bounds::centered(5120, 1440, snap, ratio);
+        CHECK(freeWidth.left == 1059 && freeWidth.right == 4061);
+        CHECK(Bounds::centered(2560, 720, snap, ratio).width() == 1501);
+        CHECK(Bounds::centered(1920, 1080, snap, ratio).width() == 1920);
+        for (int a : wide.aspects) {
+            const int target = int(Bounds::spanFor(1440, a));
+            wide.choose(target - 19, 20, snap, ratio);
+            CHECK(snap == a && !ratio);
+            wide.choose(target - 27, 20, snap, ratio);
+            CHECK(snap == a && !ratio);
+            wide.choose(target - 31, 20, snap, ratio);
+            CHECK(!snap && ratio > 0);
+            wide.choose(target + 8, 20, snap, ratio);
+            CHECK(snap == a && !ratio);
+            wide.choose(target - 2, 0, snap, ratio);
+            CHECK(!snap && Bounds::centered(5120, 1440, snap, ratio).width() == target - 2);
+        }
+        const render::HudWidthStops letterboxed{5120, 1440, 1920, 1080};
+        CHECK(!letterboxed.available(21) && !letterboxed.available(32));
+        letterboxed.choose(3360, 20, snap, ratio);
+        CHECK(!snap && ratio > 0);
+        const render::HudWidthStops classic{1920, 1080, 5120, 1440};
+        CHECK(classic.available(16) && !classic.available(21));
+        const render::HudWidthStops ultra{3440, 1440, 3440, 1440};
+        ultra.choose(3360, 64, snap, ratio);
+        CHECK(snap == 21 && !ratio);
+        ultra.choose(3440, 64, snap, ratio);
+        CHECK(!snap && !ratio);
+        narrow.choose(3840, 20, snap, ratio);
+        CHECK(snap == 16 && !ratio);
+        narrow.choose(-400, 20, snap, ratio);
+        CHECK(Bounds::centered(1920, 1080, snap, ratio).width() == 1080);
+    }
+    CHECK(render::HudBounds::centered(1920, 1080, 21).width() == 1920);
+    CHECK(render::HudBounds::centered(7680, 1440, 32).left == 1280);
+    const auto ultrawide = render::HudBounds::centered(5120, 1440, 16);
+    CHECK(ultrawide.panelStart(160) == 3680);
+    CHECK(std::max(0, 128 * 32 - ultrawide.panelStart(160)) == 416);
+    CHECK(render::HudBounds::centered(1921, 1080, 16).right == 1920);
     CHECK(render::selectUnitsInWorldBox(*w, 0, bx0, by0, bx1, by1, false, false, panel));
     CHECK(s.units[t1].selected && !s.units[t2].selected && s.units[h1].selected && s.units[m1].selected);
     clearSel();
@@ -18214,6 +21451,61 @@ void testUiQolOptions() {
     clearSel();
     CHECK(render::selectUnitsOfTypeNear(*w, 0, kTank, tx, ty, 1) == 1 && s.units[t1].selected);
     clearSel();
+    // CTLN7: at unit scale the 2D bars sit where the PC game's background starts.
+    // The box height varies with the template, including vehicles of different sizes.
+    using render::unitOverlay;
+    const auto foot = unitOverlay(100, 100, 0, true, 1, 1, 1);
+    CHECK(foot.cx == 100 && foot.barY == 81 && foot.bottom == 104);
+    CHECK(unitOverlay(100, 100, 1, false, 1, 1, 1).barY == 85);
+    CHECK(unitOverlay(100, 100, 2, false, 1, 1, 1).barY == 80);
+    CHECK(unitOverlay(100, 100, 5, false, 1, 1, 1).barY == 80);
+    CHECK(unitOverlay(100, 100, 0, true, 1.5f, 2, 1.5f).barY == 39);
+    for (float scale : {0.5f, 0.8f, 1.f, 1.25f, 1.5f})
+        for (float zoom : {0.5f, 1.f, 2.f, 5.f}) {
+            const float z = zoom <= 1 ? 1 : zoom <= 2 ? 1.5f : 2;
+            const auto o = unitOverlay(100, 100, 0, true, scale, zoom, z);
+            CHECK(o.bottom == 100 + 4 * zoom);  // the box follows the feet
+            const auto hit = render::infantryBox(0, 0, scale);
+            CHECK(std::abs(hit.cy + hit.half - render::kSoldierFoot) < .001f);
+            if (scale > 1 && zoom >= 1) {
+                CHECK(100 + (hit.cy - hit.half) * zoom <= o.top);
+                CHECK(100 + (hit.cy + hit.half) * zoom >= o.bottom);
+                CHECK(hit.half * zoom >= o.half - .5f);
+            }
+            CHECK(o.barY + 4 * z <= o.top && o.top < o.bottom && o.half > 0);
+        }
+    // An enlarged soldier in the upper part of his cell: a vehicle in the cell north of him keeps every click, a
+    // building gives way only to the figure itself (his helmet in the barracks door), open ground to the whole box.
+    for (float scale : {1.25f, 1.5f}) {
+        using render::UnderPointer;
+        const auto box = render::infantryBox(100, 104, scale);
+        CHECK(box.cy - box.half < 96);  // reaches into the cell above
+        CHECK(render::infantryHit(box, scale, 100, 93, UnderPointer::Ground) &&
+              render::infantryHit(box, scale, 100, 93, UnderPointer::Building) &&
+              !render::infantryHit(box, scale, 100, 93, UnderPointer::Vehicle));
+        CHECK(render::infantryHit(box, scale, 110, 93, UnderPointer::Ground) &&
+              !render::infantryHit(box, scale, 110, 93, UnderPointer::Building));
+        CHECK(!render::infantryHit(box, scale, 100, box.cy - box.half - 1, UnderPointer::Ground));
+    }
+    // The Medium Gun Turret's main header reaches four pixels above its
+    // cell. The health bar sits even higher. Neither hides the tank behind it.
+    const auto turret = render::buildingTops(512, 508, false, true);
+    CHECK(turret.bar == 496 && turret.solid == 512);
+    const auto silo = render::buildingTops(512, 505, true, false);
+    CHECK(silo.bar == 499 && silo.solid == 505);
+    CHECK(render::buildingTops(512, 475, false, false).solid == 475);
+    CHECK(render::buildingTops(512, 520, false, false).bar == 512);
+    // Even a flat roof starting exactly at the footprint has room for
+    // both top brackets and the primary producer pin below the bar.
+    for (float zoom : {.5f, 1.f, 1.5f, 2.f, 3.f, 5.f}) {
+        const float z = std::round(std::clamp(std::sqrt(zoom), 1.f, 2.f) * 2) / 2;
+        for (int roof : {448, 432}) {
+            const auto o = render::buildingOverlay(roof, zoom, 120, z);
+            CHECK(o.barY == std::round(roof * zoom - 120));
+            CHECK(o.bracketY >= o.barY + o.barH + 1);
+            CHECK(o.bracketY + std::round(8 * z) - std::round(12 * z) / 2 > o.barY + o.barH);
+        }
+    }
     // Health bars: 0 Selected, 1 damaged buildings, 2 damaged all, 3 always, 4 Selected + hover.
     using render::healthBarShown;
     for (bool unit : {true, false}) {
@@ -18608,10 +21900,121 @@ void testTransfers() {
         return n;
     };
     using namespace mp_rules;
+    // A skirmish ally may receive and deploy an MCV. The same J order
+    // must not give a deliberately baseless campaign partner a yard.
+    auto mcvGame = [&](bool team) {
+        auto w = fx.world(32, 32, kBuildRock);
+        w->skirmish = team;
+        w->setHumanSides(0b011);
+        w->setDiplomacy(0, 1, 0);
+        w->setDiplomacy(1, 0, 0);
+        w->setMpRules(withTransfers(0, kTransfersUnits));
+        id[0] = w->addUnit(0, kMcv, 8, 8, 8, 8);
+        id[1] = w->addUnit(0, kMcv, 14, 8, 14, 8);
+        w->addUnit(1, kTank, 20, 20, 20, 20);
+        w->addUnit(2, kTank, 27, 27, 27, 27);
+        w->setDiplomacy(0, 2, 1);
+        w->setDiplomacy(2, 0, 1);
+        WorldTestAccess::evaluateAllExists(*w);  // as at the end of map loading
+        return w;
+    };
+    auto injectGift = [&](World& w, const std::vector<int>& group) {
+        World::Order gift{World::Order::GiveUnits, 0, kNoIndex, 0, 0};
+        gift.targetSide = 1;
+        for (int i : group) {
+            gift.payload.push_back(static_cast<std::uint8_t>(i & 0xff));
+            gift.payload.push_back(static_cast<std::uint8_t>(i >> 8));
+        }
+        w.injectOrders({gift});
+    };
+    {
+        auto w = mcvGame(false);
+        CHECK(!w->unitTransferable(0, id[0]));
+        CHECK(w->orderGiveUnits(0, 1, {id[0]}) == 0);
+        injectGift(*w, {id[0]});
+        w->tick();
+        CHECK(countUnits(w->sides()[1], kMcv) == 0);
+    }
+    {
+        auto w = mcvGame(true);
+        CHECK(w->unitTransferable(0, id[0]));
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[1]}) == 0);
+        injectGift(*w, {id[0], id[1]});
+        w->tick();
+        CHECK(countUnits(w->sides()[0], kMcv) == 2);
+        CHECK(countUnits(w->sides()[1], kMcv) == 0);
+        CHECK(w->orderGiveUnits(0, 1, {id[0]}) == 1);
+        // Both orders are valid in isolation. Execution must recheck the second one.
+        CHECK(w->orderGiveUnits(0, 1, {id[1]}) == 1);
+        w->tick();
+        CHECK(countUnits(w->sides()[1], kMcv) == 1 && w->transferEvents().size() == 1);
+        CHECK((w->cell(8, 8).flags & cell_flags::kOwnerMask) == 1);
+        CHECK(w->orderGiveUnits(0, 1, {id[1]}) == 0);
+        const Side& got = w->sides()[1];
+        int mcv = -1;
+        for (int i = got.firstUnit; i >= 0; i = got.nextObject(i))
+            if (got.units[std::size_t(i)].type == kMcv) mcv = i;
+        for (int t = 0; t < 12; ++t) w->tick();
+        CHECK(mcv >= 0 && w->canDeployMcv(1, mcv) && w->orderDeploy(1, mcv));
+        for (int t = 0; t < 100; ++t) w->tick();
+        int owner = -1, slot = -1;
+        const Building* yard = w->buildingAt(7, 7, owner, slot);
+        CHECK(yard && owner == 1 && yard->type == kYard);
+    }
+    {
+        auto w = mcvGame(true);
+        CHECK(w->addBuilding(0, kWind, 16, 13, false) >= 0);
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[1]}) == 2);
+        w->tick();
+        CHECK(countUnits(w->sides()[1], kMcv) == 2);
+    }
+    {
+        auto w = mcvGame(true);
+        CHECK(w->addUnit(0, kCarry, 21, 14, 21, 14) >= 0);
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[1]}) == 0);  // aircraft do not keep a side alive
+    }
+    {
+        auto w = mcvGame(true);
+        const int slot = w->addBuilding(0, kWind, 16, 13, false);
+        CHECK(slot >= 0);
+        auto& b = w->sides()[0].buildings[std::size_t(slot)];
+        auto& beh = fx.templates->bin.buildings[kWind].specialBehavior;
+        const auto wind = beh;
+        beh = building_behaviour::kWall;
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[1]}) == 0);
+        beh = wind;
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[0], id[1]}) == 2);
+        b.flags |= building_flags::kSelling;
+        CHECK(w->orderGiveUnits(0, 1, {id[0], id[1]}) == 0);
+        w->tick();
+        CHECK(countUnits(w->sides()[0], kMcv) == 2);
+    }
+    {
+        auto w = mcvGame(true);
+        w->setMpRules(withTransfers(0, kTransfersOff));
+        CHECK(w->orderGiveUnits(0, 1, {id[0]}) == 0);
+        injectGift(*w, {id[0]});
+        w->tick();
+        CHECK(countUnits(w->sides()[1], kMcv) == 0);
+    }
+    {
+        auto team = [&]() { return mcvGame(true); };
+        const PeerScript giveDeploy = [&](World& w, int side, int, std::uint32_t step) {
+            if (side == 0 && step == 6) CHECK(w.orderGiveUnits(0, 1, {id[0]}) == 1);
+            if (side == 1 && step == 40) {
+                const auto& s = w.sides()[1];
+                for (int i = s.firstUnit; i >= 0; i = s.nextObject(i))
+                    if (s.units[std::size_t(i)].type == kMcv) CHECK(w.orderDeploy(1, i));
+            }
+        };
+        auto pair = runLockstepPair(team, {0, 1}, 160, 3, 10, giveDeploy);
+        CHECK(pair.ok && pair.orders >= 2);
+        CHECK(pair.finalHash == runLockstepPair(team, {0, 1}, 160, 3, 10, giveDeploy).finalHash);
+    }
     {
         auto w = make(withTransfers(0, kTransfersAll));
         CHECK(w->canGiveUnits(0, 1) && w->canSendCredits(0, 1) && !w->canGiveUnits(0, 2) && !w->canGiveUnits(0, 0));
-        // The MCV is never given (the order leaves it out); the tank, trike and harvester are.
+        // In missions the MCV stays (the order leaves it out); the tank, trike and harvester are.
         CHECK(w->orderGiveUnits(0, 1, {id[0], id[1], id[2], id[3]}) == 3);
         w->tick();
         CHECK(unitsOf(*w, 0) == 4 && unitsOf(*w, 1) == 4);
@@ -18993,6 +22396,93 @@ void testNetLoopback() {
                 clean.ok ? "ok" : clean.error.c_str(), static_cast<unsigned long long>(clean.hash[0]), clean.checks[0],
                 r.ok ? "ok" : r.error.c_str(), static_cast<unsigned long long>(r.hash[0]), r.checks[0],
                 static_cast<unsigned long long>(r.sent), static_cast<unsigned long long>(r.dropped), (r.simMs - 1000) / 1000.0);
+    // Split screen, step 1: both peers in one process, a fixed delay of 2, with a long frame every 200 (runs without
+    // game data).
+    {
+        MpStart split = start;
+        split.inputDelay = 2;
+        const SplitPairResult n = runSplitPair(make, split, 6500, duel, 60, 60, 200);
+        CHECK(n.ok && n.checks[0] >= 120 && n.checks[1] >= 120 && n.delay == 2);
+        std::printf("split screen (synthetic): %s, hash %016llx, %d checks, %d short frames of %d\n", n.ok ? "ok" : "FAILED",
+                    static_cast<unsigned long long>(n.hash[0]), n.checks[0], n.shortFrames, n.frames);
+    }
+    // Split screen: one clock for both, no input delay, a stall of 100 s and 3000 orders in one tick.
+    {
+        MpStart local = start;
+        local.inputDelay = 0;
+        const LocalPairResult n = runLocalPair(make, local, 6500, duel, 3000);
+        const LockstepPairReport ref = runLockstepPair(make, {0, 1}, 6500, 0, 50, duel);
+        CHECK(ref.ok && n.ticks == 6500 && !n.left && !n.desync && n.orders > 0);
+        CHECK(n.hash[0] == ref.finalHash && n.hash[1] == ref.finalHash);
+        CHECK(n.maxOrderTicks == 1);  // an order runs in the next tick, as in single player
+        CHECK(n.checks[0] >= 120 && n.checks[1] >= 120);
+        const LocalPairResult flood = runLocalPair(make, local, 600, duel, 0, 100);
+        CHECK(flood.ticks == 600 && flood.hash[0] == flood.hash[1] && !flood.desync && flood.orders >= 3000);
+        std::printf("local pair (synthetic): %u ticks, hash %016llx, %d checks; flood %zu orders\n", n.ticks,
+                    static_cast<unsigned long long>(n.hash[0]), n.checks[0], flood.orders);
+        // Network games keep a delay of at least 1.
+        net::LoopbackNetwork netw;
+        net::LoopbackTransport wire(netw);
+        net::NetConfig cfg;
+        cfg.start = local;
+        CHECK(net::NetSession(wire, cfg, 0).inputDelay() == 1);
+    }
+    // Packed orders: every field survives, and a group order stays small.
+    {
+        std::vector<StampedOrder> v;
+        for (int i = 0; i < 250; ++i) {
+            StampedOrder o;
+            o.seq = static_cast<std::uint32_t>(40 + i);
+            o.side = 1;
+            o.order = World::Order{World::Order::Move, 1, 999 - i, 60, 41};
+            v.push_back(o);
+        }
+        SaveWriter group;
+        net::encodeBatchOrders(group, v);
+        CHECK(group.data().size() < 850 && net::batchOrdersThatFit(v, 850) == 250 && net::batchOrdersThatFit(v, 1) == 1);
+        StampedOrder odd;
+        odd.seq = 3;
+        odd.side = 7;
+        odd.order = World::Order{World::Order::PlaceWalls, 7, INT_MIN, INT_MAX, -1};
+        odd.order.targetSide = -5;
+        odd.order.targetIndex = 70000;
+        odd.order.payload.assign(300, 9);
+        v.push_back(odd);
+        v.push_back(v[0]);
+        SaveWriter w;
+        net::encodeBatchOrders(w, v);
+        SaveReader r(w.data());
+        const auto back = net::decodeBatchOrders(r, v.size());
+        CHECK(r.atEnd() && encodeOrders(back) == encodeOrders(v));
+        bool refused = false;
+        try {
+            SaveReader cut(std::span(w.data()).first(w.data().size() - 1));
+            (void)net::decodeBatchOrders(cut, v.size());
+        } catch (const SaveError&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+    // Issue #134: a large selection ordered at once, by both players in the same tick, over a route that drops every
+    // datagram above 1300 bytes (most internet paths carry no more; the relay refuses 16 KB).
+    {
+        net::LinkConditions narrow;
+        narrow.minLatencyMs = 40;
+        narrow.maxLatencyMs = 60;
+        narrow.loss = 0.02;
+        narrow.maxBytes = 1300;
+        const PeerScript crowd = [](World& w, int side, int, std::uint32_t step) {
+            duelOrders(w, side, step);
+            if (step == 200)
+                for (int i = 0; i < 300; ++i) w.orderMove(side, 999 - i, 10 + i % 17, 12 + i / 17);
+            if (step == 400)
+                for (int i = 0; i < 2500; ++i) w.orderStop(side, i % 1000);
+        };
+        const NetPairResult n = runNetPair(make, start, 1200, narrow, crowd);
+        std::printf("net loopback: 300 and 2500 orders at once, 1300-byte route: %s, ticks %u / %u, %llu datagrams, %.1f s simulated\n",
+                    n.ok ? "ok" : "FAILED", n.ticks[0], n.ticks[1], static_cast<unsigned long long>(n.sent), (n.simMs - 1000) / 1000.0);
+        CHECK(n.ok && n.receivedOrders[0] == n.receivedOrders[1] && n.receivedOrders[0] >= 5600);
+    }
     // A deliberate desync over the network: both peers stop with Desync.
     const NetPairResult d = runNetPair(make, start, 4000, bad, duel, 1234);
     CHECK(!d.ok && d.desync[0] && d.desync[1] && d.ticks[0] < 1234 + 200 && d.ticks[1] < 1234 + 200);
@@ -19110,6 +22600,70 @@ void testMultiplayerSkirmish() {
         std::printf("net loopback 4PLAY1: %s, hash %016llx (pair %016llx), %d checks, %llu datagrams (%llu lost)\n",
                     n.ok ? "ok" : n.error.c_str(), static_cast<unsigned long long>(n.hash[0]), static_cast<unsigned long long>(r.finalHash),
                     n.checks[0], static_cast<unsigned long long>(n.sent), static_cast<unsigned long long>(n.dropped));
+    }
+    // Split screen, step 1: both peers in one process, 2 humans + 1 AI, 6500 ticks at the fastest game speed (60 ticks/s)
+    // and 60 frames/s with a fixed delay of 2 ticks. Versus, allies (one team against the computer) and one shared side.
+    for (int mode = 0; mode < 3; ++mode) {
+        MpStart split = start;
+        split.inputDelay = 2;
+        split.pausesPerPlayer = -1;
+        if (mode == 1) split.players[0].team = split.players[1].team = 1;
+        if (mode == 2) split.players[1].side = 0;
+        const PeerScript play = [mode](World& w, int side, int player, std::uint32_t step) {
+            if (mode == 2 && player == 1) coopPartnerOrders(w, side, step);
+            else mpScriptedOrders(w, side, step);
+        };
+        const SplitPairResult n = runSplitPair(makeFor(split), split, 6500, play, 60, 60);
+        const LockstepPairReport ref = runLockstepPair(makeFor(split), {0, mode == 2 ? 0 : 1}, 6500, 2, 100, play);
+        CHECK(n.ok && ref.ok && n.hash[0] == ref.finalHash);
+        CHECK(n.checks[0] >= 60 && n.checks[1] >= 60);
+        CHECK(n.delay == 2 && n.maxOrderTicks == 3);  // (an order runs in the tick after the delay)
+        std::printf("split screen 4PLAY1 %s: %s, ticks %u / %u, hash %016llx / %016llx (reference %016llx), %d / %d checks, %zu orders, "
+                    "an order runs after %u ticks, %d short frames of %d\n",
+                    mode == 0 ? "versus" : mode == 1 ? "allies" : "shared side", n.ok ? "ok" : "FAILED", n.ticks[0], n.ticks[1],
+                    static_cast<unsigned long long>(n.hash[0]), static_cast<unsigned long long>(n.hash[1]),
+                    static_cast<unsigned long long>(ref.finalHash), n.checks[0], n.checks[1], n.orders, n.maxOrderTicks, n.shortFrames,
+                    n.frames);
+        MpStart local = split;
+        local.inputDelay = 0;
+        const LocalPairResult l = runLocalPair(makeFor(local), local, 4000, play);
+        const LockstepPairReport lref = runLockstepPair(makeFor(local), {0, mode == 2 ? 0 : 1}, 4000, 0, 100, play);
+        CHECK(lref.ok && l.ticks == 4000 && !l.left && !l.desync && l.hash[0] == lref.finalHash && l.hash[1] == lref.finalHash);
+        CHECK(l.maxOrderTicks == 1);
+    }
+    // The game start the lobby makes for each role (platform/mp_start.hpp).
+    for (const auto role : {platform::SplitRole::Ally, platform::SplitRole::Rival, platform::SplitRole::Shared}) {
+        platform::GameStart g;
+        g.map = "4PLAY1.MAP";
+        g.skirmish = true;
+        g.split = platform::SplitSecond{role, 1, 1, -1};
+        const MpStart split = platform::splitStartOf(g, platform::Settings{}, 4242, 0, {"Player 1", "Player 2"});
+        const bool one = role == platform::SplitRole::Shared;
+        const LocalPairResult n = runLocalPair(makeFor(split), split, 2000, [one](World& w, int side, int player, std::uint32_t step) {
+            if (one && player == 1) coopPartnerOrders(w, side, step);
+            else mpScriptedOrders(w, side, step);
+        });
+        CHECK(n.ticks == 2000 && n.hash[0] == n.hash[1] && !n.left && !n.desync && n.orders > 0 && n.maxOrderTicks == 1);
+        // Every rule of 0.0.8 on, player 1 the Emperor, a Modern computer ally that player 1 calls.
+        platform::Settings all;
+        all.onSite = all.smarterHarvesters = all.imperialGuard = all.repairAirlift = all.pushInfantry = all.idleHarvesters = true;
+        all.modernMovement = true;
+        g.modernAiRule = 1;
+        g.sk.playerHouse = 3;
+        g.sk.playerTeam = 1;
+        g.sk.aiPlayers = 2;
+        g.sk.computers = {{-1, -1, 1, 1, -1, -1}, {-1, -1, 2, 1, -1, -1}};
+        const MpStart rich = platform::splitStartOf(g, all, 4243, 0, {"Player 1", "Player 2"});
+        int asked = 0;
+        const LocalPairResult m = runLocalPair(makeFor(rich), rich, 3000, [&, one](World& w, int side, int player, std::uint32_t step) {
+            if (step == 1) CHECK(w.onSite() && w.smarterHarvesters() && w.repairAirlift() && w.pushInfantry() && w.imperialGuardType() >= 0);
+            if (player == 0 && step % 400 == 200)
+                for (int s = 0; s < kMaxSides; ++s)
+                    if (w.canAskAlly(side, s)) asked += w.orderAlly(side, s, step % 800 == 200 ? AllyCommand::Tanks : AllyCommand::Follow, 30, 30);
+            if (one && player == 1) coopPartnerOrders(w, side, step);
+            else mpScriptedOrders(w, side, step);
+        });
+        CHECK(m.ticks == 3000 && m.hash[0] == m.hash[1] && !m.left && !m.desync && m.orders > 0 && asked > 0);
     }
     // Co-op shared command: players 0 and 1 both command side 0.
     MpStart coop = start;
@@ -22107,6 +25661,33 @@ void testWormCourse() {
     using namespace render::wormsign;
     using d2k::game::Unit;
     auto angle = [](float a, float b) { return std::abs(std::remainder(a - b, 6.283185307f)); };
+    {
+        Unit u{};
+        Course path;
+        u.blockFromX = 4;
+        u.blockToX = 5;
+        u.blockFromY = u.blockToY = 4;
+        u.posX = 144 << 16;
+        u.posY = 144 << 16;
+        u.state = UnitState::Eating;
+        CHECK(!path.betweenTargets(u));  // still waking up
+        u.state = UnitState::Wandering;
+        path.advance(u, true, .05f);
+        u.blockFromX = u.blockToX;
+        u.state = UnitState::Eating;
+        u.animDelay = 0;
+        CHECK(path.betweenTargets(u));  // the vehicle moved away
+        path.advance(u, path.betweenTargets(u), .05f);
+        CHECK(path.betweenTargets(u));
+        ++u.bornTick;
+        CHECK(!path.betweenTargets(u));  // another worm got the slot
+        --u.bornTick;
+        u.animDelay = 50;
+        CHECK(!path.betweenTargets(u));  // actual catch
+        path.advance(u, false, .05f);
+        u.animDelay = 0;
+        CHECK(!path.betweenTargets(u));  // last feeding tick
+    }
     auto bend = [&](int divisions, int dx, int dy) {
         Unit u{};
         Course path{};
@@ -22259,7 +25840,7 @@ void testWormSand() {
     const auto hash = worldStateHash(*w);
     Track trail;
     Sand surface;
-    auto shape = [&](float k, int spacing = 2) { surface.build(*w, true, trail, k, 1.0f, 27, spacing); };
+    auto shape = [&](float k, int spacing = 2) { surface.build(*w, true, trail, k, 27, spacing); };
     for (int i = 0; i <= 80; ++i) trail.advance(96 + i, 144, 0, 0.02f);
     shape(1);
     const float top = surface.height(176, 144);
@@ -22267,8 +25848,39 @@ void testWormSand() {
     CHECK(surface.height(185, 143) > 3);  // the bow wave leads the charge
     CHECK(surface.height(211, 144) == 0 && surface.height(110, 233) == 0);
     const auto lane = surface.height(144, 144);
-    CHECK(surface.height(144, 130) > lane + 0.8f);
-    CHECK(surface.height(144, 158) > lane + 0.8f);
+    // A long, continuous ridge above the worm. The two ridges pushed out to
+    // either side must not leave the centre of its track flat.
+    CHECK(lane > 5);
+    CHECK(lane > surface.height(144, 130) + 1.5f);
+    CHECK(lane > surface.height(144, 158) + 1.5f);
+    for (int d = 0; d < 56; ++d) CHECK(surface.height(176 - d, 144) > 2.5f);
+    // A few segments part the sand, then submerge. Keep them on the actual
+    // path even if the head has already gone round a corner.
+    CHECK(!surface.back.empty() && surface.across > 1);
+    float exposed = 0;
+    for (const auto& v : surface.back) {
+        if (v.depth <= 0) continue;
+        CHECK(std::abs(v.y - 144) < 14 && v.x < trail.x && v.x > 96);
+        CHECK(std::abs(v.z - v.depth - surface.height(v.x, v.y)) < 0.001f);
+        CHECK(std::abs(v.nx * v.nx + v.ny * v.ny + v.nz * v.nz - 1) < 0.002f);
+        exposed = std::max(exposed, v.depth);
+    }
+    CHECK(exposed > 1 && exposed < 7);
+    auto longRun = trail;
+    Sand test;
+    bool buried = false, returned = false;
+    for (int i = 1; i < 160; ++i) {
+        longRun.advance(176 + i, 144, 0, 0.08f);
+        test.build(*w, true, longRun, 1, 27, 2);
+        if (test.back.empty()) buried = true;
+        else if (buried) returned = true;
+    }
+    CHECK(buried && returned);
+    w->cell(4, 4).shroud = 1;
+    test.build(*w, true, trail, 1, 27, 2);
+    for (const auto& v : test.back)
+        CHECK(v.depth <= 0 || (int(v.x) >> 5) != 4 || (int(v.y) >> 5) != 4);
+    w->cell(4, 4).shroud = 0;
     // Pause and a second eye leave every grain in place.
     const auto frozen = surface.heights;
     trail.advance(176, 144, 1, 0);
@@ -22283,7 +25895,7 @@ void testWormSand() {
         CHECK(index >= 0);
         if (index < 0) continue;
         auto& unit = occupied->sides()[1].units[index];
-        auto draw = [&]() { surface.build(*occupied, false, trail, 1, 1, 27, 2); };
+        auto draw = [&]() { surface.build(*occupied, false, trail, 1, 27, 2); };
         draw();
         CHECK(surface.height(176, 144) < top * 0.1f);
         unit.flags |= unit_flags::kCloaked;
@@ -22321,14 +25933,14 @@ void testWormSand() {
     shape(1);
     CHECK(surface.height(144, 158) > 0.4f);
     Sand other;
-    other.build(*w, true, coarse, 1, 1, 27, 2);
+    other.build(*w, true, coarse, 1, 27, 2);
     CHECK(surface.heights.size() == other.heights.size());
     if (surface.heights.size() == other.heights.size())
         for (std::size_t i = 0; i < surface.heights.size(); ++i)
             CHECK(std::abs(surface.heights[i] - other.heights[i]) < 0.02f);
     for (int i = 0; i < 360; ++i) trail.advance(176, 164, 1.57079633f, 1.f / 60);
     shape(1);
-    CHECK(surface.height(144, 158) == 0);  // old sand settles
+    CHECK(surface.height(144, 158) == 0 && surface.back.empty());  // old sand settles
     trail.advance(255, 255, 0, 0.04f);
     shape(1);
     CHECK(surface.height(176, 164) == 0 && surface.height(230, 219) == 0);
@@ -22351,7 +25963,7 @@ void testWormSand() {
         path.advance(135, dy, 0, 0.05f);
         path.advance(137, 1, 0, 0.05f);
         Sand s;
-        s.build(*w, true, path, 1, 1, 27, 1);
+        s.build(*w, true, path, 1, 27, 1);
         return s.x0;
     };
     CHECK(crossing(std::nextafter(1.0f, 0.f)) == crossing(1));
@@ -22380,7 +25992,7 @@ void testWormSand() {
         y += 0.67f * std::sin(heading);
         trail.advance(x, y, heading, 0.025f);
         if (t % 4) continue;
-        surface.build(*w, true, trail, 1, t * 0.05f, 23, 1);
+        surface.build(*w, true, trail, 1, 23, 1);
         for (int j = 1; j < surface.rows; ++j)
             for (int i = 1; i < surface.width; ++i) {
                 const float h = surface.at(i, j);
@@ -22658,7 +26270,95 @@ void testStormMotion() {
 // Decoration props (render/decor_props.hpp, docs/decoration-props.md): the table, detection per tileset (a whole
 // block, a partly painted one, one cut by the map edge), the clean ground remap, the prop mask and the editor's
 // tile writes. Render only: nothing here touches a World.
+// The same tile numbers stand for different things in the two desert tilesets.
+void testTerrainCrossings() {
+    namespace cr = render::crossings;
+    auto scan = [](const char* set, int w, int h, std::vector<int> tiles) {
+        auto layer = cr::detect(set, w, h, tiles);
+        return layer.empty() ? std::vector<std::uint8_t>(tiles.size()) : layer;
+    };
+    const std::vector<int> stairs = {340,341,342,360,361,362,380,381,382};
+    const auto a = scan("bloxbgbs.R16",3,3,stairs);
+    CHECK(a[0] == 1 && a[4] == 5 && a[8] == 9);
+    CHECK(scan("BLOXBAT",3,3,stairs)[4] == 0);
+    CHECK(scan("BLOXBGBS",1,1,{361})[0] == 0);
+    auto partial = stairs;
+    partial[7] = 550;
+    CHECK(scan("BLOXBGBS",3,3,partial)[4] == 0);
+    const auto b = scan("BLOXBGBS",6,3,{349,350,351,352,353,354,369,370,371,372,373,374,389,390,391,392,393,394});
+    CHECK(b[0] == 10 && b[7] == 17 && b[17] == 27);
+    // Wide road, two rows, the top row only touches the north rail.
+    const auto c = scan("BLOXXMAS.R8",4,4,{340,341,342,343,360,362,361,363,360,361,362,363,380,381,382,383});
+    CHECK(c[5] == cr::kMetal && c[9] == cr::kMetal);
+    CHECK(c[1] == cr::kMetal+1 && c[13] == cr::kMetal+2);
+    // Damaged piers face one another on 4PLAY9. No material across the gap.
+    const auto d = scan("BLOXXMAS",3,7,{350,351,352,370,371,372,390,391,392,48,50,70,347,348,349,367,368,369,387,388,389});
+    CHECK(d[7] == cr::kVertical+16 && d[13] == cr::kVertical+12);
+    CHECK(!d[9] && !d[10] && !d[11]);
+    // Three 6PLAY4 crossings have a shifted bottom cap. The extra 388 is
+    // on the landing. Both traffic lanes and both kerbs must end together.
+    const std::vector<int> staggered = {
+        350,351,351,352, 370,371,371,372, 344,385,345,346, 364,365,365,366,
+        384,345,385,386, 367,368,368,369, 556,387,388,389};
+    const auto full = scan("BLOXXMAS", 4, 7, staggered);
+    for (int j = 0; j < 4; ++j) {
+        const int road = cr::kVertical + (j == 0 ? 1 : j == 3 ? 2 : 0);
+        CHECK(full[j] == road + 4);
+        CHECK(full[16 + j] == road);
+        CHECK(full[20 + j] == road + 8);
+        CHECK(full[24 + j] == 0);
+    }
+    const auto straight = scan("BLOXXMAS", 4, 3, {350,351,351,352, 370,371,371,372, 387,388,388,389});
+    CHECK(straight[9] == cr::kVertical + 8 && straight[10] == cr::kVertical + 8);
+    CHECK(straight[8] == cr::kVertical + 9 && straight[11] == cr::kVertical + 10);
+    CHECK(!scan("BLOXXMAS",1,1,{362})[0]);
+    CHECK(cr::detect("BLOXXMAS",0,3,{}).empty());
+    // An unusually narrow crossing can be placed even at the edge of a map.
+    CHECK(scan("BLOXXMAS",2,1,{360,363})[1] != 0);
+    CHECK(scan("BLOXXMAS",2,1,{361,345})[0] == 0);
+    // A tank crosses the entire first row, including its shared edge with
+    // the first tread. Only the two infantry rows should descend the cliff.
+    std::vector<float> z(25 * 25, 100.0f), base;
+    for (int y = 0; y <= 8; ++y)
+        for (int x = 0; x <= 24; ++x) z[y * 25 + x] = 48.f + 0.25f * (x - 12) + (8 - y);
+    z[24 * 25 + 12] = 0.f;
+    base = z;
+    const auto landing = z;
+    cr::fit(a, 3, 3, 8, z, base);
+    CHECK(std::equal(landing.begin(), landing.begin() + 9 * 25, z.begin()));
+    CHECK(z[16 * 25 + 7] == z[16 * 25 + 17] && z[16 * 25 + 17] == 24);
+    CHECK(z[24 * 25 + 12] == 0 && z[16 * 25] == 100 && base == z);
+    // Keep the road level between the two banks on an eroded terrain. The
+    // base used by a later spice refresh must keep the same corrections.
+    z.assign(33 * 33, 2.0f);
+    z[16 * 33] = z[16 * 33 + 32] = 54.0f;
+    base = z;
+    cr::fit(c, 4, 4, 8, z, base);
+    CHECK(z[16 * 33 + 12] == 54 && z[11 * 33 + 21] == 54 && base == z);
+    CHECK(z[0] == 2 && z[32 * 33 + 32] == 2);
+
+    // On 6PLAY4 the east lane finishes a cell deeper into the same bank.
+    const auto offset = scan("BLOXXMAS", 4, 4, {350,351,351,352, 370,371,371,372,
+                                               367,368,368,369, 556,387,388,389});
+    z.assign(33 * 33, 2.0f);
+    std::fill_n(z.begin(), 33, 54.0f);
+    std::fill(z.begin() + 24 * 33, z.end(), 54.0f);
+    base.clear();
+    cr::fit(offset, 4, 4, 8, z, base);
+    CHECK(z[12 * 33 + 12] == 54 && z[12 * 33 + 20] == 54);
+    // Keep these paint groups for the editor and generator, without flattening the slope in play.
+    render::decor::Layer props;
+    const int tiles[] = {709,710,711,712,716,717,729,730,731,732,736,737};
+    props.build("BLOXBAT", 6, 2, [&](int x, int y) { return tiles[y * 6 + x]; },
+                [](const std::string&) { return true; });
+    CHECK(props.all().size() == 2);
+    CHECK(props.empty());
+    const auto remap = props.tileRemap(800);
+    CHECK(remap[709] < 0 && remap[716] < 0);
+}
+
 void testDecorProps() {
+    testTerrainCrossings();
     namespace dc = render::decor;
     const auto& ms = dc::members();
     CHECK(ms.size() >= 30);
@@ -22724,6 +26424,69 @@ void testDecorProps() {
         CHECK(again[i].member == found[i].member && again[i].x == found[i].x && again[i].y == found[i].y && again[i].cells == found[i].cells);
     // Another tileset reads the same numbers as nothing (or as its own props), never as BLOXBASE's.
     for (const auto& in : dc::detect("BLOXBGBS", mw, mh, at)) CHECK(std::string(in.def().tileset) == "BLOXBGBS");
+    // BLOXBGBS 349-354 / 369-374 / 389-394 are a painted bridge (units cross a canyon on it: A9V2, O9V2), not a
+    // ruin: no prop there, and the layer keeps its tiles (it once drew ruin frames over it; TheVekToR, Discord).
+    {
+        const int bw = 8, bh = 5;
+        std::vector<int> bridge(std::size_t(bw * bh), 552);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 6; ++c) bridge[std::size_t((r + 1) * bw + c + 1)] = 349 + 20 * r + c;
+        const dc::TileFn bat = [&](int x, int y) { return bridge[std::size_t(y * bw + x)]; };
+        CHECK(dc::detect("BLOXBGBS", bw, bh, bat).empty());
+        dc::Layer B;
+        B.build("BLOXBGBS", bw, bh, bat, [](const std::string&) { return true; });
+        const auto br = B.tileRemap(800);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 6; ++c) CHECK(br[std::size_t(349 + 20 * r + c)] == -1);
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) CHECK(!B.propCell(x, y));
+    }
+    // BLOXBGBS 340-342 / 360-362 / 380-382 are a wooden ramp cut into a cliff edge (infantry climbs it: A9V2, O9V2):
+    // no prop there either (it once drew a gate on a sand square over it; TheVekToR, Discord #bug-reports).
+    {
+        const int bw = 5, bh = 5;
+        std::vector<int> ramp(std::size_t(bw * bh), 552);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) ramp[std::size_t((r + 1) * bw + c + 1)] = 340 + 20 * r + c;
+        const dc::TileFn rat = [&](int x, int y) { return ramp[std::size_t(y * bw + x)]; };
+        CHECK(dc::detect("BLOXBGBS", bw, bh, rat).empty());
+    }
+    // The rule behind both: a prop is a lump on the ground, so no member may hide a passage. With the player's
+    // TILEATR tables: no member holds a full row (or column) of passable cells (drive or walk) at least two cells
+    // long with blocked cells on both sides of it inside the footprint - a bridge, a ramp, a pass through a cliff.
+    {
+        const std::string data = D2K_GAME_DATA_DIR;
+        const std::pair<const char*, const char*> atrOf[] = {{"BLOXBGBS", "TILEATR3"}, {"BLOXBASE", "TILEATR2"},
+            {"BLOXBAT", "TILEATR6"}, {"BLOXICE", "TILEATR5"}, {"BLOXTREE", "TILEATR1"}, {"BLOXWAST", "TILEATR4"}};
+        int checked = 0;
+        for (const auto& [ts, atrName] : atrOf) {
+            const auto path = formats::findFileNoCase(data + "/bin", std::string(atrName) + ".BIN");
+            if (path.empty()) continue;
+            const auto atr = formats::loadTileAtr(path);
+            constexpr std::uint32_t kPass = game::cell_flags::kDriveOn | game::cell_flags::kWalkOn;
+            for (const int mi : dc::membersOf(ts)) {
+                const auto& m = ms[std::size_t(mi)];
+                const auto tile = [&](int x, int y) { return int(m.tiles[y * m.w + x]); };
+                const auto pass = [&](int x, int y) { return tile(x, y) >= 0 && (atr.flagsFor(std::uint16_t(tile(x, y))) & kPass); };
+                const auto blocked = [&](int x, int y) { return tile(x, y) >= 0 && !(atr.flagsFor(std::uint16_t(tile(x, y))) & kPass); };
+                bool passage = false;
+                for (int y = 1; y + 1 < m.h && m.w >= 2; ++y) {
+                    bool all = true, above = false, below = false;
+                    for (int x = 0; x < m.w; ++x) all = all && pass(x, y), above = above || blocked(x, y - 1), below = below || blocked(x, y + 1);
+                    passage = passage || (all && above && below);
+                }
+                for (int x = 1; x + 1 < m.w && m.h >= 2; ++x) {
+                    bool all = true, left = false, right = false;
+                    for (int y = 0; y < m.h; ++y) all = all && pass(x, y), left = left || blocked(x - 1, y), right = right || blocked(x + 1, y);
+                    passage = passage || (all && left && right);
+                }
+                if (passage) std::printf("decor member %d (%s, %s) hides a passage\n", mi, m.prop, m.tileset);
+                CHECK(!passage);
+                ++checked;
+            }
+        }
+        if (checked == 0) std::printf("(game data not found: skipping the decoration passage rule)\n");
+    }
 
     // The layer: only props with a model are drawn, remapped and masked; the others keep their tiles.
     dc::Layer L;
@@ -23658,11 +27421,157 @@ void testPackUpdate() {
     fs::remove_all(tmp, ec);
 }
 
+// The launcher's folder (launcher/launcher_place.*; bouldozer and nithanoz, Discord): what a chosen folder is, and
+// the in-place update of a portable game, which must never lose a file of the player.
+void testLauncherPlace() {
+    namespace fs = std::filesystem;
+    namespace l = d2k::launcher;
+    const fs::path tmp = fs::temp_directory_path() / ("d2k_launcher_place_" + std::to_string(std::rand()));
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    auto put = [](const fs::path& p, const std::string& text) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << text;
+    };
+    auto get = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto str = [](const fs::path& p) { return p.string(); };
+    // A new, an empty and a used folder.
+    l::Place p = l::placeOf(str(tmp / "new"), "windows");
+    CHECK(!p.inPlace && p.root == str(tmp / "new") && p.prefDir.empty() && !fs::exists(tmp / "new"));
+    put(tmp / "used" / "holiday.jpg", "x");
+    CHECK(l::placeOf(str(tmp / "used"), "windows").root == str(tmp / "used" / "OpenD2K"));
+    put(tmp / "used" / "OpenD2K" / "notes.txt", "x");  // that name is taken
+    CHECK(l::placeOf(str(tmp / "used"), "windows").root == str(tmp / "used" / "OpenD2K Launcher"));
+    // A launcher folder, also when a build inside it is picked.
+    put(tmp / "own" / "state.ini", "current=0.0.7\n");
+    put(tmp / "own" / "versions" / "0.0.7" / "OpenD2K.exe", "exe");
+    for (const fs::path& f : {tmp / "own", tmp / "own" / "versions", tmp / "own" / "versions" / "0.0.7"}) {
+        p = l::placeOf(str(f), "windows");
+        CHECK(!p.inPlace && p.root == str(tmp / "own"));
+    }
+    // A game folder: each kind of marker gives UserData, no marker the per-user folder.
+    const fs::path g = tmp / "game";
+    put(g / "OpenD2K.exe", "exe 7");
+    p = l::placeOf(str(g) + "/", "windows");
+    CHECK(p.inPlace && p.root == str(g) && p.prefDir.empty());
+    CHECK(!l::placeOf(str(g), "linux").inPlace);  // (another system's build)
+    CHECK(l::buildVersion(str(g), "windows") == "?" && l::buildVersion(str(g), "linux").empty());
+    CHECK(l::decide("?", "0.0.8") == l::Action::Update);
+    fs::create_directories(g / "portable");
+    CHECK(l::placeOf(str(g), "windows").prefDir == str(g / "UserData"));
+    put(g / "portable" / "settings-default.ini", "x");  // not empty: a build with its own content
+    CHECK(l::placeOf(str(g), "windows").prefDir == str(g / "OpenD2K Data"));
+    fs::remove_all(g / "portable");
+    put(g / "portable.txt", "");
+    CHECK(l::placeOf(str(g), "windows").prefDir == str(g / "UserData"));
+    put(tmp / "marker" / "portable.txt", "");  // no game yet: a new portable install goes there
+    CHECK(l::placeOf(str(tmp / "marker"), "windows").inPlace);
+    // The version from CHANGELOG.md; "Unreleased" builds and the list of an earlier launcher update.
+    put(g / "CHANGELOG.md", "# Changelog\n\nSince 1.2.3 ...\n\n## 0.0.7 - 2026-12-19\n## 0.0.6\n");
+    CHECK(l::buildVersion(str(g), "windows") == "0.0.7");
+    put(g / "CHANGELOG.md", "## Unreleased (0.0.8)\n");
+    CHECK(l::buildVersion(str(g), "windows") == "0.0.8");
+    fs::remove(g / "CHANGELOG.md");
+    put(g / "installed-files.txt", "OpenD2K-files 1\nversion=0.0.6\n");
+    CHECK(l::buildVersion(str(g), "windows") == "0.0.6");
+    fs::remove(g / "installed-files.txt");
+    // launcher.ini: a folder below it is relative (a stick under another letter), others stay absolute.
+    std::string err;
+    CHECK(l::readChosenFolder(str(tmp)).empty());
+    CHECK(l::writeChosenFolder(str(tmp), str(g), err) && get(tmp / "launcher.ini").find("folder=game\n") != std::string::npos);
+    CHECK(l::readChosenFolder(str(tmp)) == str(g));
+    CHECK(l::writeChosenFolder(str(g), str(tmp / "own"), err) && l::readChosenFolder(str(g)) == str(tmp / "own"));
+
+    // The update in place.
+    put(g / "CHANGELOG.md", "## 0.0.7\n");
+    put(g / "assets" / "same.bin", "same");
+    put(g / "assets" / "old.bin", "old");
+    put(g / "UserData" / "saves" / "SAVE1.SAV", "save");
+    put(g / "my notes.txt", "mine");
+    const fs::path work = g / l::kUpdateDir, next = work / "new", prev = work / "previous";
+    auto stage = [&] {
+        fs::remove_all(next);
+        put(next / "OpenD2K.exe", "exe 8");
+        put(next / "CHANGELOG.md", "## 0.0.8\n");
+        put(next / "assets" / "same.bin", "same");
+        put(next / "assets" / "new" / "a.bin", "a");
+    };
+    auto untouched = [&] {
+        return get(g / "UserData" / "saves" / "SAVE1.SAV") == "save" && get(g / "my notes.txt") == "mine" && get(g / "assets" / "old.bin") == "old" &&
+               fs::exists(g / "portable.txt");
+    };
+    // A folder of the player in the way of a new file: everything goes back.
+    stage();
+    put(next / "my things", "x");
+    put(g / "my things" / "diary.txt", "dear");
+    CHECK(!l::installOver(str(next), str(g), str(prev), err) && !err.empty());
+    CHECK(get(g / "OpenD2K.exe") == "exe 7" && get(g / "my things" / "diary.txt") == "dear" && !fs::exists(g / "assets" / "new" / "a.bin") && untouched());
+    CHECK(l::buildVersion(str(g), "windows") == "0.0.7");
+    // Cancelled half-way: the same.
+    stage();
+    int calls = 0;
+    CHECK(!l::installOver(str(next), str(g), str(prev), err, [&](std::uint64_t, std::uint64_t) { return ++calls < 4; }));
+    CHECK(get(g / "OpenD2K.exe") == "exe 7" && l::buildVersion(str(g), "windows") == "0.0.7" && untouched());
+    stage();
+    CHECK(l::installOver(str(next), str(g), str(prev), err));
+    CHECK(get(g / "OpenD2K.exe") == "exe 8" && get(g / "assets" / "new" / "a.bin") == "a" && untouched());
+    CHECK(l::buildVersion(str(g), "windows") == "0.0.8");
+    CHECK(get(prev / "OpenD2K.exe") == "exe 7" && !fs::exists(prev / "assets" / "same.bin"));  // the replaced files stay
+    // macOS: files the new app no longer has leave the app (its signature covers the whole bundle).
+    const fs::path m = tmp / "mac";
+    put(m / "OpenD2K.app" / "Contents" / "MacOS" / "OpenD2K", "7");
+    put(m / "OpenD2K.app" / "Contents" / "gone.txt", "gone");
+    put(m / "gone.txt", "mine");
+    put(m / "next" / "OpenD2K.app" / "Contents" / "MacOS" / "OpenD2K", "8");
+    CHECK(l::placeOf(str(m), "macos").inPlace);
+    CHECK(l::installOver(str(m / "next"), str(m), str(m / "prev"), err));
+    CHECK(get(m / "OpenD2K.app" / "Contents" / "MacOS" / "OpenD2K") == "8" && !fs::exists(m / "OpenD2K.app" / "Contents" / "gone.txt"));
+    CHECK(get(m / "prev" / "OpenD2K.app" / "Contents" / "gone.txt") == "gone" && get(m / "gone.txt") == "mine");
+    fs::remove_all(tmp, ec);
+}
+
 // The OpenD2K Launcher's pure logic (launcher/launcher_core.*; docs/launcher.md): the switch file, which assets a
 // release offers this platform, install / update decisions, pruning, how a build starts, the release notes text.
 void testLauncherCore() {
     namespace l = d2k::launcher;
     using namespace d2k::formats;
+    // At 150% Windows uses physical client coordinates. A 2x Mac still delivers mouse
+    // events in points. The centre of the primary button must hit the same location.
+    {
+        const auto initial = l::windowSize(2560, 1600, 1.5f);
+        CHECK(initial.w == 1140 && initial.h == 810 && initial.minW == 840 && initial.minH == 630);
+        const auto win = l::layout(1140, 810, 1140, 810, 1.5f);
+        const auto mac = l::layout(1520, 1080, 760, 540, 2.f);
+        CHECK(win.width == mac.width && win.height == mac.height && win.scale == 1.5f && mac.scale == 2);
+        CHECK(990 * win.mouseScaleX == 660 && 741 * win.mouseScaleY == 494);
+        CHECK(mac.mouseScaleX == 1 && mac.mouseScaleY == 1 && !mac.twoRows());
+        const auto small = l::windowSize(1024, 688, 2.f);
+        CHECK(small.w < 1024 && small.h < 688 && small.minW <= small.w && small.minH <= small.h);
+        const auto fit = l::layout(small.w, small.h, small.w, small.h, 2.f);
+        CHECK(fit.width >= 559.99f && fit.height >= 419.99f && fit.scale < 2);
+        CHECK(l::layout(560, 420, 560, 420, 1).twoRows());
+        CHECK(!l::layout(678, 420, 678, 420, 1).twoRows());
+        l::NormalWindow normal;
+        normal.remember(l::layout(760, 540, 760, 540, 1), false);
+        normal.remember(l::layout(1920, 1040, 1920, 1040, 1), true);
+        normal.refit = true;
+        CHECK(normal.takeRefit(false));  // drag a maximised window onto another screen
+        auto restored = l::windowSize(1920, 1040, 1, normal.width, normal.height);
+        CHECK(restored.w == 760 && restored.h == 540);
+        normal.remember(l::layout(900, 600, 900, 600, 1), false);
+        normal.refit = true;
+        for (auto snapped : {l::layout(960, 1040, 960, 1040, 1.5f), l::layout(720, 1040, 720, 1040, 2.f)}) {
+            CHECK(!normal.takeRefit(true));
+            normal.remember(snapped, true);
+        }
+        CHECK(normal.takeRefit(false) && !normal.takeRefit(false));
+        const auto moved = l::windowSize(3840, 2100, 2.f, normal.width, normal.height);
+        CHECK(moved.w == 1800 && moved.h == 1200);
+        CHECK(l::windowSize(0, 0, 0).w == 760 && l::layout(1520, 1080, 760, 540, 0).scale == 2);
+    }
     // state.ini: unsafe versions dropped, previous == current cleared, round trip.
     l::InstallState s = l::parseState("; x\ncurrent=0.0.7\nprevious=0.0.6\nother=1\n");
     CHECK(s.current == "0.0.7" && s.previous == "0.0.6");
@@ -23849,6 +27758,197 @@ void testNoMpOnlyUnitsRule() {
         m.noMpOnlyUnits = true;
         CHECK(readSaveMeta(writeSaveFile(m, *w0)).noMpOnlyUnits == kRules007Saved);
     }
+}
+
+// The optional search starts at the refinery exit. These checks cover
+// the actual state transition, including two departures in the same tick.
+void testSmarterHarvesters() {
+    EcoFixture fx;
+    constexpr int first = 8, row = 10, closeTile = 12, farTile = 28;
+    auto docked = [&](World& w, int side, int x, int y) -> Unit& {
+        int i = w.addUnit(side, kHarv, x, y, x, y);
+        Unit& h = w.sides()[side].units[static_cast<std::size_t>(i)];
+        h.state = UnitState::LeavingRefinery;
+        h.rememberX = farTile;
+        h.rememberY = row;
+        h.animFrame = h.animDelay = 0;
+        h.byte29 = 0;
+        return h;
+    };
+    for (bool on : {false, true}) for (int side : {0, 2}) {
+        auto w = fx.world(40, 28);
+        CHECK(!w->smarterHarvesters());
+        const auto plain = saveWorldState(*w);
+        const auto before = worldSyncHash(*w);
+        w->setSmarterHarvesters(on);
+        CHECK((worldSyncHash(*w) != before) == on);
+        if (!on) CHECK(saveWorldState(*w) == plain);
+        auto& h = docked(*w, side, first, row);
+        w->cell(closeTile, row).flags |= 0x200000;
+        w->cell(farTile, row).flags |= 0x400000;
+        WorldTestAccess::depart(*w, h);
+        CHECK(h.state == UnitState::MovingToHarvest);
+        CHECK(h.targetX == (on ? closeTile : farTile) && h.targetY == row);
+        auto copy = fx.world(40, 28);
+        copy->setSmarterHarvesters(!on);
+        loadWorldState(*copy, saveWorldState(*w));
+        CHECK(copy->smarterHarvesters() == on);
+        CHECK(worldSyncHash(*copy) == worldSyncHash(*w));
+    }
+    {
+        auto w = fx.world(40, 28);
+        w->setSmarterHarvesters(true);
+        auto& a = docked(*w, 0, first, row);
+        auto& b = docked(*w, 0, first, row + 2);
+        w->cell(closeTile, row).flags |= 0x400000;
+        w->cell(farTile, row).flags |= 0x400000;
+        WorldTestAccess::depart(*w, a);
+        WorldTestAccess::depart(*w, b);
+        CHECK(a.targetX == closeTile && b.targetX == farTile);
+    }
+    {
+        auto w = fx.world(40, 28);
+        w->setSmarterHarvesters(true);
+        auto& a = docked(*w, 0, first, row);
+        auto& b = docked(*w, 0, first, row + 2);
+        w->cell(closeTile, row).flags |= 0x400000;
+        w->cell(closeTile, row + 1).flags |= 0x200000;
+        w->cell(farTile, row).flags |= 0x400000;
+        // A pickup in flight still owns the assigned tile. A harvester
+        // on a neighbouring tile must not steal it when looking for richer spice.
+        b.state = UnitState::Airlifted;
+        b.targetX = closeTile;
+        b.targetY = row;
+        b.flags |= unit_flags::kCarried;
+        Side& s = w->sides()[0];
+        auto& booking = s.pickup[0];
+        s.pickupCount = 1;
+        booking.unitIndex = b.index;
+        booking.state = 4;
+        booking.origState = UnitState::MovingToHarvest;
+        booking.destX = closeTile;
+        booking.destY = row;
+        WorldTestAccess::depart(*w, a);
+        CHECK(a.targetX == closeTile && a.targetY == row + 1);
+        auto& c = docked(*w, 0, closeTile, row + 1);
+        c.state = UnitState::Harvesting;
+        WorldTestAccess::harvest(*w, c);
+        CHECK(c.byte29 == 1 && c.state == UnitState::Harvesting);
+    }
+    {
+        auto w = fx.world(40, 28);
+        w->setSmarterHarvesters(true);
+        auto& a = docked(*w, 0, first, row);
+        w->cell(closeTile, row).flags |= 0x400000;
+        w->cell(first, row + 7).flags |= 0x200000;
+        w->cell(first, row + 6).flags |= 0x400000;
+        w->addUnit(0, kHarv, first, row + 6, first, row + 6);
+        for (int y = 0; y < w->height(); ++y) w->cell(closeTile - 1, y).flags |= cell_flags::kWall;
+        WorldTestAccess::depart(*w, a);
+        CHECK(a.targetX == first && a.targetY == row + 7);
+    }
+    for (bool host : {false, true}) {
+        auto w = fx.world(40, 28);
+        w->setHumanSides(0b011);
+        w->setMpRules(0, host ? mp_rules2::kSmarterHarvesters : 0);
+        w->setSmarterHarvesters(!host);
+        CHECK(w->smarterHarvesters() == host);
+    }
+    {
+        auto w = fx.world(48, 34);
+        w->setSmarterHarvesters(true);
+        // Only one patch, right outside the second dock. The spare truck
+        // still has to clear the dock without stealing the first order.
+        auto& a = docked(*w, 0, first - 4, row - 4);
+        auto& b = docked(*w, 0, first, row);
+        b.targetX = first;
+        b.targetY = row;
+        w->cell(first + 1, row + 1).flags |= 0x300000;
+        WorldTestAccess::depart(*w, a);
+        WorldTestAccess::depart(*w, b);
+        CHECK(a.targetX == first + 1 && a.targetY == row + 1);
+        CHECK(b.targetX != a.targetX || b.targetY != a.targetY);
+        CHECK(b.targetX != first || b.targetY != row);
+        a.state = UnitState::Idle;
+        a.targetX = first - 4;
+        a.targetY = row - 4;
+        b.state = UnitState::LeavingRefinery;
+        b.animDelay = b.animFrame = 0;
+        WorldTestAccess::depart(*w, b);
+        CHECK(b.targetX == first + 1 && b.targetY == row + 1);
+    }
+    {
+        auto w = fx.world(48, 34);
+        w->setSmarterHarvesters(true);
+        w->setIdleHarvesters(true);
+        for (int side : {0, 2}) for (int n = 0; n < 8; ++n) {
+            auto& h = docked(*w, side, n + 4, row + side);
+            h.state = UnitState::Idle;
+            h.targetX = n + 4;
+            h.targetY = row + side;
+        }
+        WorldTestAccess::idleCheck(*w, 0);
+        WorldTestAccess::idleCheck(*w, World::kIdleHarvesterTicks);
+        for (int side : {0, 2}) for (int i = w->sides()[side].firstUnit; i >= 0; i = w->sides()[side].nextObject(i))
+            CHECK(w->sides()[side].units[static_cast<std::size_t>(i)].state == UnitState::Idle);
+        w->cell(20, 11).flags |= 0x300000;
+        WorldTestAccess::idleCheck(*w, 2 * World::kIdleHarvesterTicks);
+        for (int side : {0, 2}) {
+            int trips = 0;
+            const auto& s = w->sides()[side];
+            for (int i = s.firstUnit; i >= 0; i = s.nextObject(i)) {
+                const auto& u = s.units[static_cast<std::size_t>(i)];
+                if (u.state == UnitState::MovingToHarvest && u.targetX == 20 && u.targetY == 11) ++trips;
+            }
+            CHECK(trips == 1);  // each side books its own destinations
+        }
+    }
+    // Run a complete first load, unload and return. The second field is
+    // left untouched until the truck has already filled up at the far one.
+    for (bool modern : {false, true}) for (bool on : {false, true}) {
+        auto w = fx.world(40, 32);
+        w->setModernMovement(modern);
+        w->setSmarterHarvesters(on);
+        CHECK(w->addBuilding(0, kRefin, 6, 6, true, true) >= 0);
+        for (int y = 18; y <= 24; ++y)
+            for (int x = 25; x <= 31; ++x) w->cell(x, y).flags |= 0x300000;
+        int i = w->addUnit(0, kHarv, farTile, 21, farTile, 21);
+        const auto& s = w->sides()[0];
+        const Unit& h = s.units[static_cast<std::size_t>(i)];
+        bool left = false, landed = false;
+        int unload = -1;
+        for (int tick = 0; tick < 12000; ++tick) {
+            w->tick();
+            if (h.state == UnitState::UnloadingSpice && unload == -1) {
+                unload = tick;
+                w->cell(closeTile, row).flags |= 0x400000;
+            }
+            if (unload < 0) continue;
+            if (h.state == UnitState::MovingToHarvest && !left) {
+                CHECK(on ? (h.targetX == closeTile && h.targetY == row) : h.targetX >= 25);
+                left = true;
+            }
+            if (left && h.state == UnitState::Harvesting) {
+                CHECK(on ? (h.blockFromX == closeTile && h.blockFromY == row) : h.blockFromX >= 25);
+                CHECK(s.spiceHarvested == 700);
+                std::printf("spice round trip modern %d smart %d: second field (%d,%d) after %d ticks from unloading\n",
+                            int(modern), int(on), int(h.blockFromX), int(h.blockFromY), tick - unload);
+                landed = true;
+                break;
+            }
+        }
+        CHECK(landed);
+    }
+    {
+        auto w = fx.world(336, 31);
+        w->setSmarterHarvesters(true);
+        auto& h = docked(*w, 0, 254, row);
+        w->cell(261, row).flags |= 0x300000;
+        w->cell(247, row).flags |= 0x100000;
+        WorldTestAccess::depart(*w, h);
+        CHECK(h.targetX == 261 && h.targetY == row);  // richest equal route, no byte wrap
+    }
+    std::printf("smarter harvesters: dock, occupied and reserved cells, barriers, save and host rule tested\n");
 }
 
 // "Idle harvesters: Back to work" (MrChaser and strategyfun, YouTube co-op stream 2026-12-14): a harvester moved off
@@ -24295,6 +28395,30 @@ void testFogOfWar() {
     fog.update(*w, 0);
     CHECK(fog.ready() && fog.visible(5, 5) && fog.visible(8, 5) && !fog.visible(20, 20) && fog.visible(30, 30));
     CHECK(fog.fogged(20, 20) && !fog.fogged(5, 5) && !fog.fogged(31, 30));
+    {
+        // MrChaser and strategyfun (2026-12-24): what the player cannot see gives nothing away. A click there is a plain
+        // move (Ctrl: at the ground), never an attack on what stands there; seen, it is the attack.
+        w->sides()[0].units[std::size_t(me)].selected = true;
+        const int hx = 20 * 32 + 16, hy = 20 * 32 + 16;
+        w->sides()[1].units[std::size_t(far)].flicker = 0;
+        CHECK(w->smartOrder(0, hx, hy, false, false, true) == SmartOrder::Move && w->sides()[1].units[std::size_t(far)].flicker == 0);
+        CHECK(w->smartOrder(0, hx, hy, true, false, true) == SmartOrder::AttackTile);
+        CHECK(w->smartOrder(0, 8 * 32 + 16, 5 * 32 + 16, false, false, true) == SmartOrder::Move);
+        CHECK(w->smartOrder(0, 8 * 32 + 16, 5 * 32 + 16) == SmartOrder::AttackBuilding);
+        w->takeOrders();
+        w->sides()[1].units[std::size_t(far)].flicker = w->sides()[1].buildings[std::size_t(wt)].flicker = 0;
+        w->sides()[0].units[std::size_t(me)].selected = false;
+        // Sounds: silent out of sight, but not the worm, speech or anything without a place.
+        SoundEvent shot{5, nullptr, 0, 20, 20};
+        CHECK(game::soundOutOfSight(*w, shot, 0, &fog) && !game::soundOutOfSight(*w, shot, 0, nullptr));  // (no fog rule: explored)
+        SoundEvent close{5, nullptr, 0, 6, 5}, worm = shot, own = shot, speech{5};
+        worm.everywhere = true;
+        own.side = 0;
+        for (const SoundEvent& e : {close, worm, own, speech}) CHECK(!game::soundOutOfSight(*w, e, 0, &fog));
+        auto dark = fx.world(40, 40, kBuildRock);  // never uncovered
+        dark->revealCircle(5, 5, 3);
+        CHECK(game::soundOutOfSight(*dark, shot, 0, nullptr) && !game::soundOutOfSight(*dark, close, 0, nullptr));
+    }
     // Match the shroud pieces around the same sight circle, including the
     // four checkerboard variants. The explored map itself must stay clear.
     auto edge = fx.world(40, 40, kBuildRock);
@@ -24464,7 +28588,148 @@ void testFogFade() {
     std::printf("fog of war fades: ramps, frozen ghosts, no fade on the first frame, dissolving ghosts ok\n");
 }
 
+// "Construction: On site" with real data: the computer players against each other with the rule off and on (they must still
+// build whole bases and attack), and two peers in lockstep that place, drag walls and cancel. D2K_TEST_ONSITE_AI=n: the long
+// comparison, n games of 20,000 ticks on each of several maps with both computer players.
+void testOnSiteGames() {
+#ifdef D2K_GAME_DATA_DIR
+    const std::string data = D2K_GAME_DATA_DIR, bin = data + "/bin", dir = data + "/maps";
+    formats::Templates templates;
+    formats::Vars vars;
+    formats::TechPos techPos;
+    std::string tables;
+    if (formats::findFileNoCase(dir, "4PLAY1.MAP").empty()) return;
+    try {
+        templates = formats::loadTemplates(formats::findFileNoCase(bin, "Templates.bin"));
+        vars = formats::loadVars(formats::findFileNoCase(bin, "VARS.BIN"));
+        techPos = formats::loadTechPos(formats::findFileNoCase(bin, "TECHPOS.BIN"));
+    } catch (const std::exception& e) {
+        std::printf("on-site games: no game data (%s)\n", e.what());
+        return;
+    }
+    tables = formats::findFileNoCase(bin, formats::loadMis(formats::findFileNoCase(dir, "_SPAWN.MIS")).tileAttributes + ".BIN");
+    const formats::TileAtr tileAtr = formats::loadTileAtr(tables);
+    const formats::TileData tileData = formats::loadTileData(formats::findFileNoCase(bin, "TILEDATA.BIN"));
+    const auto speed = formats::loadSpeed(formats::findFileNoCase(bin, "SPEED.BIN"));
+    const auto armour = formats::loadArmour(formats::findFileNoCase(bin, "ARMOUR.BIN"));
+    const auto builexp = formats::readFile(formats::findFileNoCase(bin, "BUILEXP.BIN"));
+    const auto circles = formats::readFile(formats::findFileNoCase(bin, "CIRCLES.BIN"));
+    const Rules rules{&templates, &speed, &armour, nullptr, &builexp, &vars, &circles};
+    struct Sum {
+        int built = 0, standing = 0, units = 0, kills = 0, attacks = 0, firstAttack = -1, sidesWithFactory = 0;
+    };
+    // rule: 0 Original, 1 On site, 2 Original without concrete (the fair comparison: slabs cost time and money).
+    auto play = [&](const char* name, int rule, bool modern, int ticks, std::uint32_t seed) {
+        const formats::MapFile map = formats::loadMap(formats::findFileNoCase(dir, name));
+        const formats::MisFile mis = formats::loadMis(formats::findFileNoCase(dir, "_SPAWN.MIS"));
+        SkirmishSetup k;
+        k.techPos = &techPos;
+        k.aiPlayers = std::string_view(name)[0] == '2' ? 1 : 3;
+        k.seed = seed;
+        Rules r = rules;
+        r.onSite = rule == 1;
+        r.concreteNotNeeded = rule == 2;
+        World w(map, mis, tileAtr, tileData, r, k);
+        w.setModernAi(modern);
+        Sum sum;
+        std::array<int, kMaxSides> quiet{};
+        quiet.fill(100000);
+        for (int t = 0; t < ticks; ++t) {
+            w.tick();
+            for (int s = 0; s <= k.aiPlayers; ++s) {
+                const Side& S = w.sides()[static_cast<std::size_t>(s)];
+                bool hit = false;
+                for (int i = S.firstBuilding; i != -1; i = S.nextObject(i)) hit = hit || S.buildings[std::size_t(i)].lastAttacked == 0;
+                int& q = quiet[static_cast<std::size_t>(s)];
+                if (hit) {
+                    if (q > 600) {  // a base left alone for half a minute is shot at
+                        ++sum.attacks;
+                        if (sum.firstAttack < 0) sum.firstAttack = t;
+                    }
+                    q = 0;
+                } else ++q;
+            }
+        }
+        for (int s = 1; s <= k.aiPlayers; ++s) {
+            const Side& S = w.sides()[static_cast<std::size_t>(s)];
+            sum.built += S.buildingsBuilt;
+            sum.units += S.unitsBuilt;
+            sum.kills += S.unitsKilled + S.buildingsKilled;
+            for (int i = S.firstBuilding; i != -1; i = S.nextObject(i)) sum.standing += !isSite(S.buildings[std::size_t(i)]);
+            sum.sidesWithFactory += S.buildingsBuiltPerType[41] + S.buildingsBuiltPerType[42] + S.buildingsBuiltPerType[43] > 0;
+            CHECK(w.sites(s).size() <= 1);  // (one at a time, never a heap of outlines)
+        }
+        return sum;
+    };
+    auto row = [](const char* name, bool modern, int rule, const Sum& s) {
+        std::printf("on-site AI: %-11s %-8s %-11s built %3d standing %3d units %3d kills %3d attacks %2d first %5d heavy factories at %d sides\n", name,
+                    modern ? "Modern" : "Original", rule == 1 ? "on site" : rule ? "no concrete" : "original", s.built, s.standing, s.units, s.kills, s.attacks, s.firstAttack, s.sidesWithFactory);
+    };
+    if (const char* e = std::getenv("D2K_TEST_ONSITE_AI")) {
+        const int games = std::max(1, std::atoi(e));
+        for (const char* name : {"2PLAY1.MAP", "4PLAY1.MAP", "4PLAY3.MAP", "4PLAY6.MAP"})
+            for (bool modern : {false, true}) {
+                Sum total[3];
+                for (std::uint32_t seed = 1; seed <= std::uint32_t(games); ++seed)
+                    for (int on : {0, 1, 2}) {
+                        const Sum s = play(name, on, modern, 20000, seed);
+                        Sum& t = total[on];
+                        t.built += s.built, t.standing += s.standing, t.units += s.units, t.kills += s.kills, t.attacks += s.attacks;
+                        t.firstAttack += s.firstAttack, t.sidesWithFactory += s.sidesWithFactory;
+                    }
+                for (int on : {0, 1, 2}) {
+                    total[on].firstAttack /= games;
+                    row(name, modern, on, total[on]);
+                }
+                CHECK(total[1].built * 10 >= total[0].built * 8 && total[1].units * 10 >= total[2].units * 7 && (total[1].attacks > 0 || total[0].attacks == 0));
+            }
+    } else {
+        for (bool modern : {false, true}) {
+            const Sum off = play("4PLAY1.MAP", 0, modern, 6000, 1), on = play("4PLAY1.MAP", 1, modern, 6000, 1);
+            row("4PLAY1.MAP", modern, 0, off);
+            row("4PLAY1.MAP", modern, 1, on);
+            CHECK(on.built * 10 >= off.built * 8 && on.units * 10 >= off.units * 7);
+        }
+    }
+    // Two people and a computer player: late orders, crossing places, walls, cancelling, by input delay 6.
+    const formats::MapFile map = formats::loadMap(formats::findFileNoCase(dir, "4PLAY1.MAP"));
+    const formats::MisFile mis = formats::loadMis(formats::findFileNoCase(dir, "_SPAWN.MIS"));
+    MpStart start;
+    start.map = "4PLAY1.MAP";
+    start.seed = 99;
+    start.rules = mp_rules::kRallyPoints | mp_rules::kExtendedQueue | mp_rules::kModernAi;
+    start.rules2 = mp_rules2::kOnSite | mp_rules2::kPushInfantry;
+    start.players = {{"P1", true, -1, 0, 0, 0, -1, 0}, {"P2", true, -1, 1, 1, 0, -1, 1}, {"AI", false, -1, 0, 0, 0, -1, -1}};
+    const WorldFactory make = [&]() { return std::make_unique<World>(map, mis, tileAtr, tileData, rules, skirmishSetupOf(start, &techPos)); };
+    int placed = 0, walls = 0, cancelled = 0;
+    const PeerScript script = [&](World& w, int side, int, std::uint32_t step) {
+        mpScriptedOrders(w, side, step);
+        const Side& S = w.sides()[static_cast<std::size_t>(side)];
+        if (step % 20 != std::uint32_t(side) || S.primaryBuilding[0] == kNoIndex || S.buildingIcons.empty()) return;
+        const Building& yard = S.buildings[static_cast<std::size_t>(S.primaryBuilding[0])];
+        const std::uint32_t r = step * 2654435761u + std::uint32_t(side) * 97u;
+        const int type = S.buildingIcons[(r >> 8) % S.buildingIcons.size()];
+        const int x = yard.tileX - 8 + int((r >> 13) % 17), y = yard.tileY - 8 + int((r >> 19) % 17);
+        if (step % 300 < 20 && !w.sites(side).empty()) cancelled += w.orderCancelSite(side, w.sites(side).back().x, w.sites(side).back().y);
+        else if (w.isWallType(type)) walls += w.orderPlaceWalls(side, type, x, y, x + int(r % 7) - 3, y + int((r >> 4) % 7) - 3);
+        else if (w.sites(side).size() < 6) placed += w.orderPlaceBuilding(side, type, x, y);
+    };
+    const LockstepPairReport rep = runLockstepPair(make, {0, 1}, 8000, 6, 100, script);
+    CHECK(rep.ok && rep.checks == 80 && placed > 10 && walls > 3 && cancelled > 0);
+    std::printf("on-site lockstep: %s, %d ticks, %d buildings, %d wall lines, %d cancelled, hash %016llx\n", rep.ok ? "ok" : rep.error.c_str(),
+                rep.ticks, placed, walls, cancelled, static_cast<unsigned long long>(rep.finalHash));
+#endif
+}
+
 int main() {
+    if (std::getenv("D2K_TEST_AWARDS_ONLY")) {
+        testStarportPurchase();
+        testBattleEvents();
+        testDeviator();
+        testSandworm();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_MODS_ONLY")) return runModTests() ? 1 : 0;
     if (const char* gate = std::getenv("D2K_TEST_SIZEGATE")) return runSizeGate(gate);
     if (std::getenv("D2K_TEST_MAPGEN_ONLY")) return runMapgenTests() ? 1 : 0;
     if (const char* lm = std::getenv("D2K_TEST_LARGEMAPS_ONLY")) { const int f = runLargeMapTests(lm); std::printf("%s\n", f ? "LARGE MAP TESTS FAILED" : "large map tests passed"); return f ? 1 : 0; }
@@ -24474,6 +28739,19 @@ int main() {
         std::printf("%s\n", failures ? "FAILED" : "start kit tests passed");
         return failures ? 1 : 0;
     }
+    if (std::getenv("D2K_TEST_EXT_HOUSE_ONLY")) {
+        testExtendedHouseFilters();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_PLAY_AS_ONLY")) {
+        testPlayAs();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_SPICE_ONLY")) {
+        testSmarterHarvesters();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_WALLS_ONLY")) { testWallRepair(); testOnSite(); testOnSiteReview(); testOnSiteGames(); std::printf("%s\n", failures ? "FAILED" : "walls ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_RULES007_ONLY")) {
         testBuildSpeedRule();
         testNoMpOnlyUnitsRule();
@@ -24484,25 +28762,31 @@ int main() {
         return failures ? 1 : 0;
     }
     testDescribeZone();
-    if (std::getenv("D2K_TEST_PACKUPDATE_ONLY")) { testPackUpdate(); testLauncherCore(); std::printf("%s\n", failures ? "FAILED" : "packupdate ok"); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_SLON_ONLY")) { testNoBuildingDecayRule(); testConcreteNotNeededRule(); testFireOnTheMoveRule(); std::printf("%s\n", failures ? "FAILED" : "slon rules ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_PACKUPDATE_ONLY")) { testPackUpdate(); testLauncherCore(); testLauncherPlace(); std::printf("%s\n", failures ? "FAILED" : "packupdate ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_SLON_ONLY")) { testNoBuildingDecayRule(); testConcreteNotNeededRule(); testTankFireAndMovement(); testFireOnTheMoveRule(); std::printf("%s\n", failures ? "FAILED" : "slon rules ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_SHIFTQUEUE_ONLY")) { testShiftQueueOrder(); testShiftQueueSaveRoundTrip(); testShiftQueueLockstep(); std::printf("%s\n", failures ? "FAILED" : "shiftqueue ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_ATTACKMOVE_ONLY")) { testAttackMove(); testAttackMoveAnswersLongerRangedAttacker(); std::printf("%s\n", failures ? "FAILED" : "attackmove ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_HARVSOLD_ONLY")) { testHarvesterAfterRefinerySold(); std::printf("%s\n", failures ? "FAILED" : "harvsold ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_EMPEROR_ONLY")) { testEmperorCampaign(); std::printf("%s\n", failures ? "FAILED" : "emperor ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_BASE_ORDERS_ONLY")) { testBaseOrders(); testKeyBindings(); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_FACTORY_ONLY")) { testFactoryQueues(); std::printf("%s\n", failures ? "FAILED" : "factory queues ok"); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_SELECT_ONLY")) { testCarryallNotSelectable(); testUiQolOptions(); testCompactHud(); std::printf("%s\n", failures ? "FAILED" : "select ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_FACTORY_ONLY")) { testProductionCycles(); testAutoQueueCounts(); testAutoQueueOrder(); testSingleOrdersFirst(); testAutoQueueClickOrder(); testAutoQueueCancel(); testAutoQueueSaveRoundTrip(); testFactoryQueues(); std::printf("%s\n", failures ? "FAILED" : "factory queues ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_SELECT_ONLY")) { testCarryallNotSelectable(); testUiQolOptions(); testCompactHud(); testSpaceMouse(); std::printf("%s\n", failures ? "FAILED" : "select ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_HOUSE_ONLY")) { testYourHouse(); std::printf("%s\n", failures ? "FAILED" : "house ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_CD106_ONLY")) { testDataFrameLayout(); testRules106(); std::printf("%s\n", failures ? "FAILED" : "cd106 ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_WIFI_ONLY")) { testWifiReceive(); testWifiSend(); std::printf("%s\n", failures ? "FAILED" : "wifi ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_ALLY_ORDERS_ONLY")) {
+        testAllyPanel();
+        testAllyRequests();
+        if (!failures) std::puts("ally orders ok");
+        return failures ? 1 : 0;
+    }
     if (std::getenv("D2K_TEST_AI_ONLY")) { testModernAiDeterminismAndSave(); testModernAiAvoidsArmy(); testModernAiRetreatRepairs(); testModernAiAssaultFightsOn(); testModernAiAssaultAllFight(); testModernAiFlankAttack(); testModernAiHomeDefence(); testModernAiAllies(); testModernAiScaling(); testModernAiSoak(); std::printf("%s\n", failures ? "FAILED" : "ai ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_TEAM_ONLY")) { testTeamSkirmish(); std::printf("%s\n", failures ? "FAILED" : "team ok"); return failures ? 1 : 0; }
     if (const char* e = std::getenv("D2K_TEST_MODERNAI_SWEEP")) { testModernAiCampaignSweep(std::max(1, std::atoi(e))); std::printf("%s\n", failures ? "FAILED" : "sweep done"); return failures ? 1 : 0; }
     if (const char* e = std::getenv("D2K_TEST_MODERNAI_SKIRMISH")) { testModernAiSkirmishSweep(std::max(1, std::atoi(e))); std::printf("%s\n", failures ? "FAILED" : "skirmish sweep done"); return failures ? 1 : 0; }
     if (const char* e = std::getenv("D2K_TEST_LASTENEMIES_SWEEP")) { testLastEnemiesCampaignSweep(std::max(1, std::atoi(e))); std::printf("%s\n", failures ? "FAILED" : "sweep done"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_WORM_ONLY")) { testSandworm(); testWormSand(); testWormCourse(); testWormsign(); testWormsEatThumpers(); testInfantryMotion(); std::printf("%s\n", failures ? "FAILED" : "worms ok"); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_RULES_ONLY")) { testVeterancy(); testVeteranHostility(); testVeteranBonuses(); testVeteranLifetime(); testVeteranPeers(); testVeteranIndicators(); testImperialTraining(); testInfantryTurns(); testInfantryCorners(); testStarportBlockedDelivery(); testStarportBlockedDeliveryOriginal(); testBuildTopRowAndRuleSave(); testWallRepair(); testStarportOrderLimit(); testLastEnemyUnits(); testWormsEatThumpers(); testFreeHarvester(); std::printf("%s\n", failures ? "FAILED" : "rules ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_RULES_ONLY")) { testVeterancy(); testVeteranHostility(); testVeteranBonuses(); testVeteranLifetime(); testVeteranPeers(); testVeteranIndicators(); testImperialTraining(); testInfantryTurns(); testInfantryCorners(); testStarportBlockedDelivery(); testStarportBlockedDeliveryOriginal(); testBuildTopRowAndRuleSave(); testWallRepair(); testOnSite(); testStarportOrderLimit(); testLastEnemyUnits(); testWormsEatThumpers(); testFreeHarvester(); std::printf("%s\n", failures ? "FAILED" : "rules ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_SMALLOPTS_ONLY")) { testUnitReadyOrderComplete(); std::printf("%s\n", failures ? "FAILED" : "small options ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_PANSLIDE_ONLY")) { testPanSlide(); std::printf("%s\n", failures ? "FAILED" : "panslide ok"); return failures ? 1 : 0; }
     if (const char* e = std::getenv("D2K_TEST_EMPEROR_SKIRMISH")) { testEmperorSkirmishSweep(std::max(1, std::atoi(e))); std::printf("%s\n", failures ? "FAILED" : "emperor sweep done"); return failures ? 1 : 0; }
@@ -24512,7 +28796,7 @@ int main() {
     if (std::getenv("D2K_TEST_BUGS_ONLY")) { testMcvClickWhileDriving(); testCarryallDeliveryOverExitTile(); std::printf("%s\n", failures ? "FAILED" : "bugs ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_MCV2_ONLY")) { testMcvFromFactoryH4(); testMcvDeployAfterDriving(); testDevastatorSelfdestructWhileDriving(); testDevastatorBlast(); testThumperDeployWhileWalking(); std::printf("%s\n", failures ? "FAILED" : "mcv2 ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_MCV_ONLY")) { testMcvReinforcementDeploys(); std::printf("%s\n", failures ? "FAILED" : "mcv ok"); return failures ? 1 : 0; }
-    if (std::getenv("D2K_TEST_ENTER_ONLY")) { testEnterOrders(); testRepairPad(); testGroupRepairs(); testPendingRepairs(); testRepairRally(); std::printf("%s\n", failures ? "FAILED" : "enter ok"); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_ENTER_ONLY")) { testEnterOrders(); testRepairPad(); testGroupRepairs(); testPendingRepairs(); testRepairRally(); testRepairAirlift(); std::printf("%s\n", failures ? "FAILED" : "enter ok"); return failures ? 1 : 0; }
     if (std::getenv("D2K_TEST_SCROLL_ONLY")) {
         testScrollClassifier();
         std::printf("%s\n", failures == 0 ? "scroll tests passed" : "SCROLL TESTS FAILED");
@@ -24584,6 +28868,39 @@ int main() {
         std::printf("%s\n", failures ? "FAILED" : "co-op tests passed");
         return failures ? 1 : 0;
     }
+    if (std::getenv("D2K_TEST_SPLIT_ONLY")) {  // split screen (docs/split-screen.md)
+        testSplitLogic();
+        testSplitStart();
+        testSplitPointer();
+        testSplitSound();
+    testPauseGrid();
+        testNetLoopback();
+        testMultiplayerSkirmish();
+        std::printf("%s\n", failures ? "FAILED" : "split screen ok");
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_PAN_ONLY")) {
+        testPanSlide();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_CRUSH_ONLY")) {
+        testCrushInfantry();
+        testModernCrushGroup();
+        testModernHarvestersTwoRefineries();
+        testForceMoveCrush();
+        std::printf("crush: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_PAD_ONLY")) {
+        testRepairPad();
+        testRepairPadCrowd();
+        testRepairAirlift();
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("D2K_TEST_PLAYAS_ONLY")) {
+        testPlayAs();
+        return failures ? 1 : 0;
+    }
     if (std::getenv("D2K_TEST_MP_ONLY")) {  // quick run of the multiplayer tests (docs/multiplayer.md)
         testMultiplayerSynthetic();
         testControlGroupsSync();
@@ -24624,6 +28941,7 @@ int main() {
     if (std::getenv("D2K_TEST_EXT_ONLY")) {  // quick run of the extended-event tests
         if (std::getenv("D2K_EXT_SCAN")) { scanExtendedMissions(); return 0; }
         testCrushInfantry();
+        testModernCrushGroup();
         testExtendedEvents();
         testExtendedCheckTilesUnit();
         testExtendedRealMissions();
@@ -24664,9 +28982,15 @@ int main() {
     testZoomLimit();
     testPanSlide();
     testScrollClassifier();
+    testTouchButtonsOption();
+    testInvertTrackpadScrollSetting();
     testUserDataAndPackLayout();
     testDataFrameLayout();
     testRules106();
+    testSpriteTopScale();
+    testPictureBlocks();
+    testTextureDetail();
+    testHalfFloat();
     testModelTextures();
     testInfantryCorners();
     testSmoothDrive();
@@ -24683,6 +29007,7 @@ int main() {
     testModernAttackWhileMoving();
     testModernGuardChase();
     testModernHarvesterThroughInfantry();
+    testModernHarvestersTwoRefineries();
     testModernGroupMove();
     testModernSaveRoundTrip();
     testModernSoak();
@@ -24710,6 +29035,7 @@ int main() {
     testInfantryDeath();
     testBuildingDeathSequence();
     testCrushInfantry();
+    testModernCrushGroup();
     testLeavingBuildingInfantryDamage();
     testSmartOrder();
     testForceAttackGround();
@@ -24748,13 +29074,19 @@ int main() {
     testVeteranIndicators();
     testImperialTraining();
     testWallRepair();
+    testOnSite();
+    testOnSiteReview();
+    testOnSiteGames();
     testStarportOrderLimit();
     testLastEnemyUnits();
+    testAllyPanel();
+    testAllyRequests();
     testModernAiDeterminismAndSave();
     testTeamSkirmish();
     testModernAiAvoidsArmy();
     testModernAiRetreatRepairs();
     testModernAiAssaultFightsOn();
+    testModernAiGoesOnToNextBase();
     testModernAiAssaultAllFight();
     testModernAiFlankAttack();
     testModernAiHomeDefence();
@@ -24785,8 +29117,15 @@ int main() {
     testMultiplayerSynthetic();
     testControlGroupsSync();
     testCarryallNotSelectable();
+    testPoseCache();
     testUiQolOptions();
     testCompactHud();
+    testSplitLogic();
+    testSplitStart();
+    testSplitPointer();
+    testSplitSound();
+    testPauseGrid();
+    testSpaceMouse();
     testNetLoopback();
     testTransfers();
     testCoopAwareness();
@@ -24824,10 +29163,13 @@ int main() {
     testSpiceBloom();
     testStealthCloak();
     testRepairPad();
+    testRepairPadCrowd();
     testGroupRepairs();
     testPendingRepairs();
     testRepairRally();
+    testRepairAirlift();
     testEnterOrders();
+    testBattleEvents();
     testDeviator();
     testAuditSoak();
     testSaveRoundTrip();
@@ -24843,6 +29185,7 @@ int main() {
     testCheatReinforcements();
     testRallyPoint();
     testTouchCommandButtons();
+    testTouchLongPress();
     testMcvDeployAfterDriving();
     testDevastatorSelfdestructWhileDriving();
     testDevastatorBlast();
@@ -24855,9 +29198,11 @@ int main() {
     testHarvesterSelfRepair();
     testNoBuildingDecayRule();
     testConcreteNotNeededRule();
+    testTankFireAndMovement();
     testFireOnTheMoveRule();
     testBuildSpeedRule();  // the 0.0.7 rules (D2K_TEST_RULES007_ONLY)
     testNoMpOnlyUnitsRule();
+    testSmarterHarvesters();
     testIdleHarvestersRule();
     testStarportPerStarport();
     testStartKitSetup();
@@ -24868,6 +29213,7 @@ int main() {
     testShiftQueueLockstep();
     testAutoQueueCounts();
     testAutoQueueOrder();
+    testSingleOrdersFirst();
     testUnitReadyOrderComplete();
     testAutoQueueClickOrder();
     testAutoQueueCancel();
@@ -24889,6 +29235,8 @@ int main() {
     testHouseUnitModel();
     testVehicleFlash();
     testUpscaleMode();
+    testMobileQuality();
+    testDeviceClass();
     testFramePace();
     testKeyRouting();
     testKeyBindings();
@@ -24897,6 +29245,7 @@ int main() {
     testLogShare();
     testPackUpdate();
     testLauncherCore();
+    testLauncherPlace();
     testGamepadLogic();
     testLobbyBriefing();
     testCoopCutscenes();
@@ -24905,6 +29254,7 @@ int main() {
     testStereoCamera();
     testStereoDepthControls();
     testStereoLayouts();
+    testPhoneMenuScale();
     testWorkLampHold();
     testShroudField();
     testHazeNoise();
@@ -24922,6 +29272,7 @@ int main() {
     testFlyerMotion();
     failures += runLargeMapTests("");
     failures += runMapgenTests();
+    failures += runModTests();
     std::printf("%s\n", failures ? "FAILED" : "all game tests passed");
     return failures ? 1 : 0;
 }

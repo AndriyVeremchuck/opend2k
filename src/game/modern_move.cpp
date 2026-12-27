@@ -163,7 +163,7 @@ bool World::modernLineClear(const Unit& u, std::int32_t ax, std::int32_t ay, std
     auto pass = [&](int cx, int cy) {
         if (!modernStaticPass(cx, cy, u)) return false;
         if ((cx == u.blockFromX && cy == u.blockFromY) || !(cell(cx, cy).flags & kAnyUnit)) return true;
-        if (avoid && chebyshev(cx, cy, u.blockFromX, u.blockFromY) <= 4) return false;
+        if (avoid && chebyshev(cx, cy, u.blockFromX, u.blockFromY) <= 4 && !modernCrushable(cx, cy, u)) return false;
         // A unit standing there blocks the sight too (not on the goal): else string pulling straightened
         // a path planned round standing units back through them (owner report 2026-11-25).
         return (cx == u.targetX && cy == u.targetY) || modernUnitCellCost(cx, cy, u) < 60;
@@ -245,13 +245,18 @@ bool World::modernWantsStop(const Unit& u) const {
 // order of the side's unit list - so they arrive side by side, as the original's units do (their FindPath
 // routes round the units ahead). A single attacker, or one close to the target, heads for the target
 // itself. Pure function of the current state (no saved slot). False: keep the target cell.
-bool World::modernAttackApproach(const Unit& u, int ex, int ey, int& ax, int& ay) const {
+// direct: the vehicle already headed for the target itself last tick. It then keeps doing so for the rest of
+// this attack (the fan is only for the approach from afar): a vehicle whose real route first leads away (round
+// a cliff) crossed R + 2 every few ticks and flipped between the target and its fan slot, circling on the spot
+// and never firing (owner report 2026-12-19, save 0, A9V1b: a Harkonnen trike circling over 4 tiles, a combat
+// tank turning back and forth; a wider margin only made the circle bigger, the detour went 10 tiles out).
+bool World::modernAttackApproach(const Unit& u, int ex, int ey, int& ax, int& ay, bool direct) const {
     const auto& t = unitTemplate(u);
     if (t.primaryWeapon < 0) return false;
     const auto baseRange = rules_.templates->bin.weapons[t.primaryWeapon].range;
     const int range = static_cast<int>(veterancy::reach(baseRange, veteranBonuses(u).range));  // px
     const int R = std::max(2, range / 32);
-    if (chebyshev(u.blockFromX, u.blockFromY, ex, ey) <= R + 2) return false;
+    if (direct || chebyshev(u.blockFromX, u.blockFromY, ex, ey) <= R + 2) return false;
     const Side& side = sides_[u.side];
     auto attacker = [&](const Unit& o) {
         return o.state == u.state && o.enemySide == u.enemySide && o.enemyIndex == u.enemyIndex && isModernVehicle(o);
@@ -357,8 +362,16 @@ bool World::modernGuardCanReach(const Unit& u, int epx, int epy) const {
 // costs about ten tiles of detour, the window in which the original's GetNextSquare 0x4936a0 takes
 // a FindPath route round the units (mode 0: every unit blocks; adopted while len < total + 10).
 // Owner report 2026-11-25: vehicles drove up to standing units and waited instead of going round.
-// Enemy infantry the vehicle may crush costs little.
+// Enemy infantry the vehicle may crush costs nothing and is never planned round, as on the original's
+// straight FindPath route: with a cost, or closed by kAvoidUnits, a tank turned on the spot and drove round
+// the troopers firing at it (bjorntrollgesicht1144, YouTube 2026-12-23).
+bool World::modernCrushable(int x, int y, const Unit& u) const {
+    const std::uint32_t f = cell(x, y).flags;
+    return (f & kInfantryMask) && !(f & kVehicle) && canUnitUseSquare(x, y, u, u.side, 0);
+}
+
 int World::modernUnitCellCost(int x, int y, const Unit& u) const {
+    if (modernCrushable(x, y, u)) return 0;
     const std::uint32_t f = cell(x, y).flags;
     if (f & kVehicle) {
         const Unit* v = modernVehicleAt(x, y);
@@ -471,7 +484,7 @@ bool World::modernPlan(Unit& u) {
                 cell.terrainStamp = astarStamp_;
                 const bool occupied = (cells_[std::size_t(n)].flags & kAnyUnit) != 0;
                 if (!modernStaticPass(nx, ny, u) ||
-                    (avoid && occupied && n != start && n != goal && chebyshev(nx, ny, sx, sy) <= 4))
+                    (avoid && occupied && n != start && n != goal && chebyshev(nx, ny, sx, sy) <= 4 && !modernCrushable(nx, ny, u)))
                     cell.cost = -1;
                 else
                     cell.cost = occupied && n != goal ? modernUnitCellCost(nx, ny, u) : 0;
@@ -872,16 +885,20 @@ bool World::moveUnitModern(Unit& u) {
     }
     // The attack states chase: the target follows the enemy every tick (AttackUnit / AttackBuilding
     // set it only from rest - posSteps 0 - which a modern vehicle on the move is not).
+    // (direct: last tick it already headed for the enemy itself, not a fan slot; see modernAttackApproach)
     if (u.state == UnitState::AttackingUnit && u.enemySide >= 0 && u.enemySide < kMaxSides) {
         if (const Unit* e = unit(u.enemySide, u.enemyIndex); e && e->state != UnitState::Dead && inBounds(e->blockToX, e->blockToY)) {
+            const bool direct = chebyshev(u.targetX, u.targetY, e->blockToX, e->blockToY) <= 1;
             u.targetX = e->blockToX;
             u.targetY = e->blockToY;
-            modernAttackApproach(u, e->blockToX, e->blockToY, u.targetX, u.targetY);  // a group fans out
+            modernAttackApproach(u, e->blockToX, e->blockToY, u.targetX, u.targetY, direct);  // a group fans out
         }
     } else if (u.state == UnitState::AttackingBuilding && u.enemySide >= 0 && u.enemySide < kMaxSides) {
         if (const Building* b = building(u.enemySide, u.enemyIndex); b && b->state != 17) {
+            const int px = u.targetX, py = u.targetY;
             closestBuildingTile(u.blockFromX, u.blockFromY, *b, u.targetX, u.targetY);
-            modernAttackApproach(u, u.targetX, u.targetY, u.targetX, u.targetY);
+            const bool direct = chebyshev(px, py, u.targetX, u.targetY) <= 1;
+            modernAttackApproach(u, u.targetX, u.targetY, u.targetX, u.targetY, direct);
         }
     }
     u.flags &= ~kTurningInPlace;
@@ -1257,6 +1274,12 @@ bool World::moveUnitModern(Unit& u) {
                     }
                 }
             }
+            // Two vehicles under way that already plan round each other may stop in turns: one waits while the
+            // other turns, both re-plan, and they meet again for good (two harvesters by two refineries,
+            // bjorntrollgesicht1144, YouTube 2026-12-23, and luca_hime, Discord). The same one gives way.
+            if (!pulledOver && !holdForYield && m.stall % 24 == 0 && v->posSteps != 0 && (m.flags & v->mm.flags & ModernMotion::kAvoidUnits) &&
+                modernCanYield(u) && (!modernCanYield(*v) || ((u.side << 16) | u.index) > ((v->side << 16) | v->index)))
+                pulledOver = modernPullOver(u, *v);
         }
         if (pulledOver) {
             // (drives to the pull-over cell from the next tick)

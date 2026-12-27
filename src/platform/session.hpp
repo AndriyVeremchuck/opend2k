@@ -9,14 +9,20 @@
 #include "game/world.hpp"
 #include "game/savegame.hpp"
 #include "game/sound_system.hpp"
+#include "platform/achievements.hpp"
 #include "platform/game_data.hpp"
+#include "platform/hud_width_editor.hpp"
 #include "platform/production_input.hpp"
 #include "platform/ping_gesture.hpp"
+#include "platform/ally_panel.hpp"
 #include "platform/resolution3d.hpp"
+#include "render3d/model_texture.hpp"
 #include "platform/saves.hpp"
 #include "platform/key_bindings_page.hpp"
+#include "platform/mod_options.hpp"
 #include "platform/keybindings.hpp"
 #include "platform/settings.hpp"
+#include "platform/spacemouse_camera.hpp"
 #include "platform/touch_logic.hpp"
 #include "render/control_groups.hpp"
 #include "render/cursor.hpp"
@@ -29,6 +35,7 @@
 #include "render/scroll_input.hpp"
 #include "render/flyer_fade.hpp"
 #include "render/fog_fade.hpp"
+#include "render/hud_bounds.hpp"
 #include "render/motion.hpp"
 #include "render/order_feedback.hpp"
 #include "render/production_menu.hpp"
@@ -77,6 +84,7 @@ enum class BuildRingPage;
 
 namespace d2k::render3d {
 class Renderer3D;
+class Terrain;
 class ModelRenderer;
 class TerrainBaker;
 class InfantryAtlas;
@@ -91,6 +99,7 @@ class ChannelOutput;
 class InGamePages;
 class CheatMenu;
 class Ui;
+struct PauseGrid;
 class Movies;
 }
 namespace d2k::net {
@@ -100,6 +109,7 @@ namespace d2k::platform {
 
 // Debug/demo switches from the command line.
 struct NetGame;  // platform/net_game.hpp: a networked game (socket + lockstep)
+struct SplitState;  // platform/split_screen.hpp: what the two halves of a split screen share
 
 struct SessionConfig {
     std::optional<std::pair<int, int>> at;  // tile to centre the view on
@@ -109,6 +119,7 @@ struct SessionConfig {
     bool vfxDemo = false;   // --vfx-demo: weapons fire and explode in a gallery around --at (effects demo)
     bool autoSaves = false;  // Settings::autoSave may write autosaves (a normal run; never one-frame / record runs)
     bool selectAll = false; // select all own units
+    bool waitForModels = false;  // one-frame runs and previews: a model that appears is read before the frame is drawn
     bool asyncModels = false;  // Graphics previews: 3D models load on a worker thread (Session::setAsyncModels)
     bool reveal = false;    // no shroud (debug / screenshots)
     int gameEnd = 0;        // --game-end won|lost (one-frame runs): myEndState() reports it (banner screenshots)
@@ -130,6 +141,8 @@ struct SessionConfig {
     // A real (windowed) game: "3D resolution: Auto" may follow the frame times; one-frame runs and
     // previews keep its cap (reproducible pictures).
     bool liveTiming = false;
+    bool recordAchievements = false;  // live local play only
+    int emperorMission = 0;
     int outputW = 0, outputH = 0;
     int mpView = -1;  // multiplayer: the human side this session shows (-1: the first local one)
     // A networked game (docs/multiplayer.md Phase B): the World ticks only through its lockstep;
@@ -138,6 +151,10 @@ struct SessionConfig {
     // A replay to watch (docs/multiplayer.md "Replays"): the World is built from its start and fed its orders;
     // the session's own orders are dropped. Null: a game.
     std::shared_ptr<game::Replay> replay;
+    // One half of a split screen (docs/split-screen.md): the World ticks only through splitTick(), the pause belongs to
+    // both. Null: a normal game.
+    SplitState* split = nullptr;
+    int splitPlayer = 0;  // 0 = player 1 (left / top), 1 = player 2
 };
 
 // LoadGame: the pause menu picked a save slot (loadSlot()); the App replaces the session.
@@ -163,6 +180,25 @@ public:
     void handleEvent(const SDL_Event& e);
     // Scrolling and fixed-step simulation for the time since the last call.
     void update();
+    // One half of a split screen (session_split.cpp): SplitScreen owns the clock. splitTick() is one tick (its orders are
+    // exchanged already); splitAfterTicks() once per frame after them, `phase` = the share of the next tick that has passed.
+    void splitTick();
+    void splitAfterTicks(double phase);
+    void writeNetReplay();  // (also before a split screen restart, which drops the old connection)
+    void setSplitSeed(std::uint32_t seed) { data_->start.mp->seed = seed; }  // before splitRestart
+    void splitRestart();  // restart() on a new lockstep session: nothing of the old one stays on the screen
+    const game::World& world() const { return *world_; }
+    game::World& world() { return *world_; }
+    net::NetSession& lockstep();
+    bool hasBriefing();              // campaign / custom mission with briefing text
+    // SDL's keyboard state, or all keys up for player 2's half (the keyboard is player 1's).
+    const bool* keyboard(int* count) const;
+    const render3d::Terrain* terrain3d() const;  // null: no 3D view
+    SDL_FPoint viewCentre() const;  // world pixels
+    void centreView(float wx, float wy);  // lays out for the current frame size first
+    void dropPointer();  // ends a selection box, drags and a held click, without an order
+    bool boxSelecting() const { return leftDown_; }  // the left button is held on the battlefield (a selection box or a click)
+    void coopNotice(const std::string& text, Uint64 ms);  // a line for this player, bottom left
     // Recording (--record): every update advances exactly `dt` s and the render clock follows
     // it (0 = real time).
     void setFixedStep(double dt) { fixedStep_ = dt; }
@@ -187,6 +223,7 @@ public:
     // the menu opens over it and closing the menu returns to it. Space / the Pause key / the touch
     // Pause button toggle it; it ends by itself when the setting is turned off or the game ends.
     bool tacticallyPaused() const { return tacticalPaused_; }
+    bool pauseSubPage() const { return paused_ && (pauseOptions_ || cheatsOpen_); }  // Options or a page below it
     bool tacticalPauseAvailable() const;
     float upgradePulse() const;
     void toggleTacticalPause();
@@ -246,11 +283,23 @@ public:
     void cancelRadarDrag();
     // The battlefield's rectangle in window coordinates (the touch buttons sit inside it).
     SDL_FRect touchBattlefield() const;
+    bool sitePlacing() const { return world_ && world_->onSite() && placingType_ >= 0; }
+    bool placingWalls() const;            // a wall on the pointer, laid by dragging ("Construction: On site")
     bool touchPlacing() const;            // a building / cheat spawn follows the pointer
+    bool touchInput() const { return touchInput_; }
+    // The building being placed stands on the map, not on the finger (touch_controls.cpp "Placing"): the ground under a window
+    // point; where a ground point is in the window, with the footprint's box there; whether it may be built there.
+    void touchPlaceGround(float x, float y, float& wx, float& wy) const;
+    bool touchPlaceScreen(float wx, float wy, float& x, float& y, SDL_FRect& foot) const;
+    bool touchPlaceOk(float x, float y) const;
+    void touchCancelPlacing();
     bool touchZoomable() const { return !classicUi(); }  // Original graphics: fixed scale
     // While on, clicks follow the Original mouse scheme whatever Settings::controls says
     // (the touch scheme is built on it: tap = select / move / attack).
     void setTouchInput(bool on) { touchInput_ = on; }
+    // A connected mouse / trackpad is the input in use on a touch device (App::realMouse_): it scrolls at the screen's
+    // edges (platform/pointer.hpp screenEdges; GitHub #131).
+    void setDevicePointer(bool on) { devicePointer_ = on; }
     void touchPan(float dx, float dy);    // the finger moved by (dx, dy): the map follows it
     void touchPanEnd(bool fling);         // the pan's finger lifted (Smooth camera: fling momentum)
     void touchZoom(float factor, float x, float y);  // pinch, around (x, y)
@@ -258,6 +307,8 @@ public:
     // A tap that would do nothing (no own unit selected, nothing under it, no click mode):
     // deselects (also another side's object being viewed) and returns true.
     bool touchTapNothing(float x, float y);
+    // "Long press: Attack-move" (platform/touch_logic.hpp): the game's part of the decision at window point (x, y).
+    void touchLongPressFacts(float x, float y, LongPress& p) const;
     // Double tap / double-click on an own unit: every own unit of that type on screen (wholeMap: every one on the
     // map, added to the selection); false if no own unit.
     bool selectVisibleUnitsOfTypeAt(float x, float y, bool wholeMap = false);
@@ -280,6 +331,13 @@ public:
     void snapToDrawnInfantry(float& wx, float& wy) const;
     int groupNumbersMode() const;        // Settings::groupNumbers as drawn (0 off in Graphics: Original)
 
+    // Independent analogue camera input, without changing pointer / gamepad ownership.
+    bool acceptsSpaceMouse() const {
+        return settings_.spaceMouse && !paused_ && !chatOpen_ && !cheatsOpen_ &&
+               !phoneDrawer_ && !minimapDrag_ && ping_.source == PingSource::None && endState() == game::GameEnd::None;
+    }
+    void spaceMouseInput(bool active, SpaceMouseAxes axes) { spaceMouse_.input(active, axes); }
+
     // Gamepad (platform/gamepad.hpp, docs/gamepad.md). The layer sends synthetic mouse events (output pixels) through
     // handleEvent plus these calls. While gamepad input is on, the left click follows the Original scheme (select /
     // smart order, as the touch scheme) whatever Settings::controls says - only for the clicks (the keys keep the mouse
@@ -291,6 +349,13 @@ public:
     void setGamepadSidebar(int mode, bool panel = false) { padSidebar_ = mode; padPanel_ = panel; }
     // The ally call wheel. Touch supplies output pixels, a pad supplies a stick direction.
     bool mapPingsAvailable() const;
+    bool humanPingsAvailable() const;
+    bool allyOrdersAvailable() const;
+    bool allyOrdersOpen() const { return allyMenu_.side >= 0; }
+    bool openAllyOrders(float x, float y);
+    void allyPanelDirection(int d);
+    void allyPanelConfirm(bool confirm);
+    void allyPanelTouch(const SDL_Event& ev, float x, float y);
     bool openPingWheel(float x, float y, bool pad);
     bool padPingOpen() const { return ping_.source == PingSource::Pad; }
     void movePingWheel(float x, float y);
@@ -391,6 +456,7 @@ private:
     bool toBattlefield(float& x, float& y) const;
     void zoomAround(float factor, float mx, float my);  // wheel / pinch zoom around a view point
     bool touchInput_ = false;
+    bool devicePointer_ = false;
     bool gamepadInput_ = false;
     int padSidebar_ = 0;  // setGamepadSidebar
     bool padPanel_ = false;  // Y opens the full list even in Field orders
@@ -431,6 +497,7 @@ private:
     // without SDL_gpu the session stays Enhanced (logged once).
     void sync3d();
     void syncModels();
+    float textureZoom() const;
     // The 3D renderer while it draws the battlefield (nullptr in 2D and during the classic view,
     // which shows the 2D original view; input then maps through the 2D camera too).
     render3d::Renderer3D* view3d() const { return classicPeek() ? nullptr : r3d_.get(); }
@@ -448,7 +515,6 @@ private:
     void markOutside(float sx, float sy, bool click);
     // Scrolls the view by (dx, dy) world pixels along the screen axes (3D: turned by the yaw).
     void panView(float dx, float dy, bool keepSpeed = false);  // keepSpeed: keys / edges / trackpad scroll slide along a 3D map edge at full speed
-    bool mapScreenBox3d(float& minx, float& maxx, float& miny, float& maxy) const;
     void camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) const;
     // Trackpad scrolling (issue #9; render/scroll_input.hpp). trackpadWheel: is this wheel event a trackpad's
     // (per Settings::scrollDevice; Auto classifies and logs changes at debug level). Two-finger scroll then pans
@@ -464,6 +530,7 @@ private:
     bool classicUi() const { return appliedGraphics_ == Settings::Graphics::Original && classic_ != nullptr; }
     bool handleClassicEvent(SDL_Event& e);  // Original UI input; translates map events to map coords
     void classicAction(const render::ClassicAction& a, BuildInput input);
+    void beginPlacement(int type);
     bool buildingIconClick(int type, bool cancel, BuildInput input = {});
     // A unit icon click from either sidebar: the original pick / cancel orders, or with
     // Settings::productionQueue Extended the counted queue (re/notes/economy.md §10).
@@ -474,6 +541,24 @@ private:
     bool repairBoxEnabled() const { return cursorMode_ == 2 && (!originalControls() || touchInput_ || gamepadInput_); }
     void classicMapClick(float mx, float my);  // repair / sell / weapon-target cursor modes
     void drawPlacement(const game::World& world);
+    // "Construction: On site" (session_sites.cpp). The rule brings its own building animation: the crane, by the work done.
+    Settings::BuildingPlacement buildingAnimation() const {
+        return world_ && world_->onSite() ? Settings::BuildingPlacement::Site : settings_.buildingPlacement;
+    }
+    void pressSite(float x, float y);
+    void releaseSite(float x, float y);
+    void sitePlaced();
+    bool cancelSiteAt(float mx, float my);
+    bool nothingSelected() const;
+    void groundMark(float x0, float y0, float x1, float y1, SDL_FColor fill, SDL_FColor line);
+    void groundLabel(Ui& ui, float x, float y, float above, const std::string& text, SDL_Color colour);
+    void drawSites(Ui& ui, const game::World& world);
+    void drawWallDrag(Ui& ui, const game::World& world);
+    void onSiteDemo(game::World& world, bool beforeTicks);  // screenshots
+    void onSiteInputCheck();                                 // D2K_INPUT_CHECK=onsite
+    bool wallDrag_ = false;  // the button is held: a wall line from this cell to the pointer
+    int wallX_ = 0, wallY_ = 0;
+    bool rightPressIdle_ = false;  // nothing was selected when the right button went down
     void unitResponse(bool order);
     void unitVoice(int type, bool order);  // one unit type's select / order voice (speech queue)
     // Sounds (re/notes/audio.md): the original's channel rules through game::SoundSystem.
@@ -481,6 +566,7 @@ private:
     int sampleOf(const game::SoundEvent& ev) const;
     void playSoundEvents(const game::World& world);
     void queueSpeech(int sample, bool queue, int throttle = 0, int priority = 0);
+    game::SoundSystem& speech();  // the speech queue: the shared one in a half of a split screen, else snd_
     game::SoundView soundView() const;
     void playDropInSounds(const game::World& world, const render::Effects& fx);  // drop-in landings (3D)
     void selectInRect(float x0, float y0, float x1, float y1, bool additive);
@@ -500,6 +586,7 @@ private:
     void selectNextUnit();     // N: SelectNextUnit 0x4a5de0, then centre on it
 
     std::pair<int, int> placementTile(float sx, float sy) const;
+    render3d::TexCaps modelCaps() const;
     bool centreFromMinimap(float sx, float sy);
     SDL_FRect radarToolRect(int button) const;
     int radarToolAt(float x, float y) const;
@@ -521,19 +608,58 @@ private:
     // Places the 3D view so the ground point under the visible battlefield's centre is (wx, wy),
     // keeping zoom / yaw / tilt (2D: cam_ centred on it, as before).
     void centreViewOn(float wx, float wy);
-    // The compact column always reserves camera clearance at the map edge.
-    // Below short build lists, pointer input can also use the extra rendered strip.
+    // At the screen edge a panel reserves camera clearance. An inset panel
+    // overlays a full-width world. Bounds use game pixels in the original UI.
     bool compactSidebar_ = false;
+    HudWidthEditor hudEditor_;
+    render::HudBounds hudBounds_{};
+    int panelX_ = 0;
+    bool insetHud() const { return hudBounds_.right < (classicUi() ? gameW_ : outW_); }
+    // Let the player scroll the last column out from behind the floating
+    // sidebar even on a map narrower than the physical window.
+    int panWidth2D() const { return insetHud() ? panelX_ : viewW_; }
+    // Notifications and chat are drawn after the original frame has been
+    // scaled to the output, in the same coordinates as the pause menu.
+    render::HudBounds overlayBounds(int width, int height) const {
+        // A fixed Original resolution can have a wider aspect than the window.
+        if (!settings_.desktopSidebar() || cfg_.split) return {0, width};  // (split screen: the halves are narrow already)
+        const int aspect = hudEditor_.active ? hudEditor_.aspect : settings_.hudAspect;
+        const int ratio = hudEditor_.active ? hudEditor_.ratio : settings_.hudWidthRatio;
+        if (!render::HudBounds::fits(outW_, outH_, aspect)) return {0, width};
+        return render::HudBounds::centered(width, height, aspect, ratio);
+    }
     bool fieldOrders() const { return compactSidebar_ && settings_.fieldOrders() && !padPanel_; }
     int mapInputWidth() const { return compactSidebar_ ? outW_ : viewW_; }
-    bool inMapColumn(float x, float y) const { return x < mapInputWidth() && !productionMenu_.contains(x, y) && (!compactSidebar_ || !overUi(x, y)); }
+    bool inMapColumn(float x, float y) const {
+        return x < mapInputWidth() && !productionMenu_.contains(x, y) &&
+               (!(compactSidebar_ || insetHud()) || !overUi(x, y));
+    }
     render::PanelCorner panelWorldCorner() const;  // 2D box selection
     bool overUi(float x, float y) const;  // Enhanced panels and top plates
     // Control group 1..10: select its units, or (assign) make the selection the group.
     void controlGroup(int grp, bool assign, bool add = false);  // add: Shift (Modern) - keep the selection
     void syncUiArt();
     void layout();
+    // The Esc menu's pages on a phone (GitHub #109): the whole safe area at touch sizes, instead of the desktop box whose
+    // sizes follow the window's pixels. d = output pixels per dp times the UI scale; sets the label size (16 dp).
+    struct PhoneMenu {
+        float d = 1;
+        SDL_FRect box{};
+    };
+    PhoneMenu phoneMenu(Ui& ui) const;
+    // Its panel with the title and a grid of n buttons (the first across, the others in two columns); returns their rects.
+    std::vector<SDL_FRect> phoneMenuButtons(Ui& ui, const std::string& title, const std::string& sub, int n) const;
     void drawPauseMenu(Ui& ui);
+    void drawPauseBox(Ui& ui, const PauseGrid& g);
+    // Split screen (session_split.cpp): the menu of the player who opened it; the other half meanwhile.
+    void drawSplitPauseMenu(Ui& ui);
+    void drawSplitHeld(Ui& ui);
+    void drawPadLost(Ui& ui);
+    void drawSplitEnd(Ui& ui);
+    double endClock_ = 0;   // split screen: seconds since this half's game ended, again from 0 when both have ended
+    bool endBoth_ = false;
+    // The battle stands still (menu, tactical pause; split screen: also the other half's).
+    bool battleHeld() const;
     void drawPauseOptions(Ui& ui);
     // Live adjust mode ("Adjust on the battlefield", 0.0.4; not original): the in-game options hide, the paused
     // battlefield shows undimmed with a compact bar at the bottom (display adjustments, 3D colour grade, effects
@@ -543,7 +669,6 @@ private:
     void drawPauseBriefing(Ui& ui);  // the mission briefing (the original's RECAP page)
     void openBriefing();
     void buildBriefing();
-    bool hasBriefing();              // campaign / custom mission with briefing text
     std::string recapFile() const;   // IG<h><n>MIS, "" = none (skirmish)
     void openSlots(bool saving);
     void drawPauseSlots(Ui& ui);
@@ -578,6 +703,7 @@ private:
     // Enhanced production icons (syncUiArt): the chosen art pack, or the first installed one.
     std::unique_ptr<render::ArtPack> uiArtPack_;
     std::string appliedUiPack_ = "-";
+    Settings::IconStyle appliedIcons_ = Settings::IconStyle::Redesign;
     std::unique_ptr<render::TileAtlas> atlas_;
     // Decoration props (docs/decoration-props.md): the map's props with art (syncTerrain), their 2D sprites.
     render::decor::Layer decor_;
@@ -673,6 +799,7 @@ private:
     float shownTiltAt(float zoom) const;
     float zoomLimitMin() const;
     float minZoom() const;
+    void setCentredZoom(float zoom);
     void enforceZoomLimit();
     // Classic view: the original-graphics battlefield, built on first use and kept while the
     // session lives (instant afterwards): the original tile atlas, a 1x sprite cache (no art pack)
@@ -739,6 +866,7 @@ public:
     bool isReplay() const { return replay_ != nullptr; }
 private:
     void stepSimulation(double dt);
+    void simulateTick(game::World& world);  // one tick of it
     void netEvents();
     void updateEndMovie(net::NetSession& ns);  // Cutscenes: Together: the victory / defeat movie, then every human's "done" (session_net.cpp)
     void drawEndWaiting(Ui& ui);
@@ -780,6 +908,20 @@ private:
         net::PingKind choice = net::PingKind::Point;
         ping::Stroke stroke;
     } ping_;
+    struct AllyMenu {
+        int side = -1, tileX = 0, tileY = 0;
+        float screenX = 0, screenY = 0;
+        int choice = 0, pressed = -1;
+        std::optional<SDL_FingerID> finger;
+    } allyMenu_;
+    int lastAlly_ = -1;
+    std::vector<int> computerAllies() const;
+    AllyPanelLayout allyLayout() const;
+    bool handleAllyEvent(const SDL_Event& ev);
+    void drawAllyPanel(Ui& ui);
+    void switchAlly(int step);
+    void allyPointer(float x, float y, int action);
+    bool pingMapPosition(float x, float y, float& wx, float& wy, bool& radar) const;
     Uint64 lastPingSound_ = 0;
     bool handlePingEvent(const SDL_Event& ev);
     bool pingTarget(float x, float y, net::PingPoint& point, bool& radar) const;
@@ -794,6 +936,7 @@ private:
         int player = -1;
     };
     std::vector<NetButton> netButtons_;
+    Uint64 restartArmed_ = 0, leaveArmed_ = 0;  // split screen: Restart and Quit to main menu ask again too
     Uint64 surrenderArmed_ = 0;  // the menu's Surrender asks again within 3 s
     void renderFrame(Ui& ui);
     // D2K_INPUT_CHECK=1 (debug, input_check.cpp): scripted end-to-end check of the enter orders (repair pad / refinery)
@@ -814,7 +957,6 @@ private:
     std::vector<int> transferTargets(bool credits) const;
     int transferTarget(bool credits) const;
     std::vector<int> selectedTransferable() const;
-    void coopNotice(const std::string& text, Uint64 ms);
     bool giveSelectedTo(int side);
     bool sendCreditsTo(int side, int amount);
     void giveKey();
@@ -846,7 +988,6 @@ private:
     bool netBoard_ = false;
     void drawNetBoard(Ui& ui);
     void writeNetSave(int asker);
-    void writeNetReplay();
     std::vector<std::uint8_t> netStartWorld_;  // a resumed save: its world section (the replay's start)
     std::uint32_t netStartWorldVersion_ = 0;
     // The replay viewer (session_replay.cpp): speed (index into kReplaySpeeds; 0 = paused), reveal, the end.
@@ -885,7 +1026,7 @@ private:
     double tickAccumulator_ = 0;  // model ticks owed (fraction = interpolation alpha)
     Uint64 last_ = 0;             // SDL_GetTicksNS of the previous update
     double fixedStep_ = 0;        // --record: fixed frame step (s), 0 = real time
-    bool lightPrefetch_ = false;  // touch profiles: art prefetch only for the view (SpriteCache budget)
+    std::size_t artFillBytes_ = 0;  // the sprite cache's size up to which the art of the whole map is prepared (platform/sprite_budget.hpp)
     double cameraMoveT_ = 0;      // D2K_CAMERA_MOVE: seconds into the move
     std::uint64_t artPrefetchFrame_ = 0;  // render(): every few frames the world's art groups are queued
     float artPrefetchCamX_ = 0, artPrefetchCamY_ = 0;  // the camera at the last queueing (scroll-ahead prefetch)
@@ -900,12 +1041,25 @@ private:
     render::SmoothDrive drive_;  // Smooth driving (Settings::smoothDriving): drawn vehicle paths / facings
     // Smooth camera (Settings::smoothCamera; render/camera_smooth.hpp): inertia, eased zoom, glides.
     render::CameraSmoother camSmooth_;
+    SpaceMouseCamera spaceMouse_;
     bool smoothCam() const { return settings_.smoothCamera; }
     bool touchPanning_ = false;
     render::ControlGroups groups_;  // Ctrl+N / N (multiplayer: this player's own, outside the World)
     int lastGroupKey_ = -1;      // Smooth camera: a control group key pressed twice centres on the group
     // Auto save (not original; GitHub #16): the game tick of the last autosave (UINT32_MAX = not yet counted), whether
     // the won-mission save was written.
+    struct Awards {
+        bool started = false, done = false;
+        int localSide = -1;
+        std::optional<awards::Battle> battle;
+        std::filesystem::path file;
+        awards::Mask announced, earned, kept;  // kept: written to the profile during the battle
+        std::uint64_t until = 0;
+        int notice = -1;
+    } awards_;
+    void beginAwards();
+    void observeAwards();
+    void drawAwards(Ui& ui);
     std::uint32_t lastAutoSaveTick_ = UINT32_MAX;
     bool autoSavedWon_ = false;
     void autoSaveTick();
@@ -965,6 +1119,11 @@ private:
     bool repairDrag_ = false;  // the wrench owned this left press, even if its mode is cancelled mid-drag
     float rightPressX_ = 0, rightPressY_ = 0;  // where the right button went down (click vs drag tolerance)
     float leftX_ = 0, leftY_ = 0, mouseX_ = -10000, mouseY_ = -10000;  // map coordinates (below mapTop_)
+    struct McvPress {
+        int side = -1, index = -1;
+        std::uint32_t born = 0;
+        float x = 0, y = 0;
+    } mcvPress_;
     float leftWX_ = 0, leftWY_ = 0;  // the selection box start on the ground (world px; refreshBoxAnchor)
     bool paused_ = false;
     bool testRestart_ = false;     // D2K_TEST_RESTART (renderFrame)
@@ -994,7 +1153,8 @@ private:
     bool pauseOptions_ = false; // pause menu shows the in-game options page
     bool pauseKeysOpen_ = false;  // ... its Controls -> Key bindings page (platform/key_bindings_page.hpp)
     KeyEditorState pauseKeyEditor_;
-    int pauseOptionsTab_ = 0;       // the in-game options tab: 0 General, 1 Controls, 2 Game rules, 3 Graphics
+    int pauseOptionsTab_ = 0;  // OptionsTab
+    ModOptions modOptions_;
     float pauseOptionsScroll_ = 0;  // its rows scroll when the window is too small
     int pauseGraphicsRows_ = -1;  // the Graphics tab's rows as last drawn (its scroll range; -1: not drawn yet)
     bool liveAdjust_ = false;   // the options page is in its live adjust mode (drawLiveAdjust)

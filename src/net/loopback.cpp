@@ -18,7 +18,7 @@ std::uint32_t LoopbackNetwork::rand() {
 void LoopbackNetwork::post(int from, int to, std::span<const std::uint8_t> data) {
     if (to < 0 || to >= static_cast<int>(inbox_.size()) || data.size() > kMaxDatagram) return;
     ++sent_;
-    if (rand01() < cond_.loss) {
+    if (rand01() < cond_.loss || (cond_.maxBytes && data.size() > cond_.maxBytes)) {
         ++dropped_;
         return;
     }

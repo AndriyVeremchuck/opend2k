@@ -195,7 +195,7 @@ CLIPS = [
     # --- 3D ----------------------------------------------------------------------------------------------------
     clip("models-3d", "models", [("Art pack", ["--models3d", "new"]), ("PS1" + ORIG, ["--models3d", "ps1", "--ps1", "@PS1"])], D3,
          **LOOK, **MODELS),
-    clip("epic-sandworm", "worm", [(None, ["--epic-sandworm", "on"])],
+    clip("epic-sandworm", "worm", [("Round", ["--epic-sandworm", "on"]), ("Three jaws", ["--epic-sandworm", "jaws"])],
          D3 + ["--game-speed", "100", "--effects", "modern", "--time-of-day", "day", "--tilt-with-zoom", "off"],
          start=67, every=2, per_value=40, fps=10, zoom=2.48, tilt=58, crop=(42, 100, 976, 610)),
     clip("infantry-3d", "infantry", [("Models", ["--infantry3d", "models"]), ("Sprites" + ORIG, ["--infantry3d", "sprites"])], D3,

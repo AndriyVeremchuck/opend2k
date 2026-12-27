@@ -114,9 +114,13 @@ write_file_list "$ZIP"
 LNAME="OpenD2KLauncher-$VERSION-windows-x64"
 LSTAGE="$OUT/stage/$LNAME"
 rm -rf "$LSTAGE"
-mkdir -p "$LSTAGE"
-[ -f "$BUILD/OpenD2K-Launcher.exe" ] || die "OpenD2K-Launcher.exe not built"
-cp "$BUILD/OpenD2K-Launcher.exe" "$STAGE/SDL3.dll" "$LSTAGE/"
+# Install the launcher component so the language assets stay in sync with cmake/Launcher.cmake.
+LTMP="$(mktemp -d "$OUT/stage/launcher.XXXXXX")"
+cmake --install "$BUILD" --prefix "$LTMP" --component launcher >/dev/null
+mv "$LTMP/launcher" "$LSTAGE"
+rmdir "$LTMP"
+[ -f "$LSTAGE/OpenD2K-Launcher.exe" ] || die "OpenD2K-Launcher.exe not installed"
+cp "$STAGE/SDL3.dll" "$LSTAGE/"
 cp -R "$STAGE/licenses" "$LSTAGE/licenses"
 cp "$STAGE/README.md" "$STAGE/LICENSE.txt" "$LSTAGE/" 2>/dev/null || true
 deps="$(x86_64-w64-mingw32-objdump -p "$LSTAGE/OpenD2K-Launcher.exe" | sed -n 's/.*DLL Name: //p' | tr '\n' ' ')"

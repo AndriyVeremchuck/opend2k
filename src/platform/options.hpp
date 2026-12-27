@@ -11,6 +11,8 @@
 namespace d2k::platform {
 
 struct Options {
+    // A command line selection is temporary, including the empty list (--no-mods).
+    std::optional<std::vector<std::string>> modOverride;
     std::string dataDir;  // --data DIR (empty = discover, see data_dir.hpp)
     // --install-from INSTALLER.exe: build the data folder from the Gruntmods installer first
     // (platform/installer_import.hpp; reuses a finished copy), then continue as usual with it;
@@ -78,6 +80,7 @@ struct Options {
     int infantryTurns = -1;  // --infantry-turns original|moving (Enhanced / 3D)
     int extendedQueue = -1;  // --production-queue original|extended
     int factoryQueues = -1;  // --factory-queues shared|independent
+    int imperialGuard = -1;  // --imperial-guard on|off (solo skirmish)
     int veterancy = -1;  // --veterancy on|off (new games in Enhanced / 3D)
     int movement = -1;     // --movement original|modern ("Unit movement" of the games started; -1 = Settings)
     bool battle = false;   // --battle: every armed ground unit attacks the nearest enemy (demo)
@@ -97,7 +100,7 @@ struct Options {
     std::string dustHaze;      // --dust-haze on|off (Reimagined; docs/3d-mode.md "Dust haze")
     std::string groundDust;    // --ground-dust on|off (Reimagined; vehicle dust trails, placement dust ring)
     std::string naturalGrade;  // --natural-grade on|off (Reimagined; docs/3d-mode.md "Realistic grade")
-    std::string epicSandworm;  // --epic-sandworm on|off (both 3D looks with Modern effects)
+    std::string epicSandworm;  // --epic-sandworm off|on|round|jaws (Modern effects)
     std::string vehicleWrecks;  // --vehicle-wrecks on|off (Reimagined; docs/3d-mode.md "Vehicle wrecks")
     std::string headlights;     // --headlights warm|natural (docs/3d-mode.md "Headlight beams")
     std::string photoTerrain;      // --photo-terrain on|off (Reimagined; docs/3d-mode.md "Photo terrain")
@@ -136,7 +139,8 @@ struct Options {
     std::string smoothDriving;     // --smooth-driving on|off (empty = the saved setting / the default)
     std::string upgradeReminder;   // --upgrade-reminder on|off
     std::string smoothCamera;      // --smooth-camera on|off (empty = the saved setting / the default)
-    std::string buildingPlacement; // --building-placement rise|dropin|assemble (3D models; empty = the saved setting)
+    std::string buildingPlacement; // --building-placement rise|dropin|assemble|site (3D models and Enhanced sites; empty = the saved setting)
+    std::string construction;  // --construction original|on-site: the rule for this run (docs/on-site-construction.md)
     std::string attackMove;        // --attack-move on|off (empty = the saved setting / the default)
     std::string attackMoveConfirm; // --attack-move-confirm right|left (Modern controls; empty = the saved setting)
     std::string minimapNav;        // --minimap-without-radar auto|original|navigate (empty = the saved setting / the default)
@@ -146,7 +150,9 @@ struct Options {
     std::string minimapLook;  // --minimap-look original|detailed
     std::string productionMenu;  // --production-menu auto|on|off
     std::string compactSidebar;  // --compact-sidebar on|off
+    std::string iconStyle;  // --icons redesign|sharp|pixel
     std::string sidebarLayout;  // --sidebar-layout full|compact|field|columns
+    std::string hudAspect;  // --hud-aspect full|32:9|21:9|16:9
     std::string producerShortcuts;  // --producer-shortcuts off|services|credits
     std::string panelTransparency;  // --panel-transparency off|light|medium (Enhanced panel; empty = saved)
     std::string shroud;    // --shroud classic|soft (Enhanced shroud edge; empty = the saved setting)
@@ -168,7 +174,9 @@ struct Options {
     std::optional<std::pair<int, int>> killBuilding;  // --kill-building TX TY: destroy it before --ticks (debug)
     bool noMusic = false;  // --no-music
     bool skirmish = false; // --skirmish: start --map as a skirmish (lobby values from the settings)
-    int skirmishAi = 0;    // --skirmish-ai N: computer players of that skirmish (this run; 0 = the setting)
+    int skirmishAi = -1;   // --skirmish-ai N: computer players of that skirmish (this run; -1 = the setting; 0 = none in a split screen game, else the setting)
+    std::string splitCoop;  // --split-coop best|shared|ally|own: with --split-screen and a campaign --map, that co-op mode
+    std::string splitScreen, splitRole;  // --split-screen side|stacked, --split-role ally|rival|shared: two players (docs/split-screen.md)
     int skirmishHouse = -1;  // --skirmish-house N: the player's house of that skirmish, 0..3 (3 the Emperor; -1 = the setting)
     // Multiplayer without a network (docs/multiplayer.md; hot-seat / debug): --mp-local-sides 0,1
     // = player k commands side list[k] (equal entries: co-op shared command), all on this
@@ -239,6 +247,7 @@ struct Options {
     // once the room exists and path=direct|relay in MP-RESULT. --mp-no-punch: no NAT punching (as the
     // setting "Always use server relay"; the tests use it to simulate NATs that let nothing through).
     std::string mpServer;
+    std::string workshopServer;  // --workshop-server URL: Settings::workshopServer for this run (tests)
     std::string mpRegion;
     std::string mpRoom;          // "", "public" or "private"
     std::string mpRoomPassword, mpRoomName;
@@ -260,7 +269,7 @@ struct Options {
                                  //   / select an upgradable building (screenshots)
     std::string menuPage;        // --menu-page NAME (main, campaign, missions[-a|-h|-o], briefing,
                                  //   custom, skirmish, options, datadir, datadir-progress, load, pause, pause-options, pause-adjust,
-                                 //   pause-save, pause-load)
+                                 //   pause-save, pause-load, loading)
     // Save games: --load N starts straight into save slot N (then --ticks M more ticks);
     // --save N writes the game started with --map (after --ticks) to slot N; --saves-dir DIR
     // uses DIR instead of <pref path>/saves (tests and screenshots).
@@ -287,8 +296,9 @@ struct Options {
     // --safe-insets L,T,R,B: pretend the window has these safe-area insets (points; e.g. an iPhone
     // 12 Pro Max in landscape: 47,0,47,21) for phone-layout screenshots.
     std::string touchLayout, phoneUiSize;
-    // --gamepad-script FILE (one-frame runs, tests): a virtual gamepad driven by the script (platform/gamepad.hpp).
-    std::string gamepadScript;
+    // --gamepad-script FILE (one-frame runs, tests): a virtual gamepad driven by the script (platform/pad_script.hpp). May be
+    // given again: the next gamepad.
+    std::vector<std::string> gamepadScripts;
     // --pad-preset default|ps1: the gamepad layout for this run (Settings::pad; one-frame runs, tests).
     std::string padPreset;
     // --gpu-probe FILE: build the pipelines FILE lists and log which the GPU accepts, then quit (render3d/gpu_probe.hpp);
@@ -310,7 +320,7 @@ struct Options {
     int movieHouse = 0;
     // --ps1 IMAGE.cue|bin: PS1 disc image for this run (see Settings::ps1Image).
     std::string ps1Image;
-    // --language en|fr|de|es|ru-ps1|ru-pc|ru-ai (this run; Settings::language), --text-language /
+    // --language en|fr|de|es|ru-ps1|ru-pc|ru|uk|zh-CN|nl|ko-KR|pl (this run; Settings::language), --text-language /
     // --voices-language / --movies-language CODE (the Advanced overrides), --translation DIR
     // (Settings::translationDir).
     std::string language, textLanguage, voicesLanguage, moviesLanguage, translationDir;

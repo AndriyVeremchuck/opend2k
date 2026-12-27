@@ -13,6 +13,7 @@
 #include "render/building_assemble.hpp"
 #include "render/building_dropin.hpp"
 #include "render/building_rise.hpp"
+#include "render3d/model_levels.hpp"
 #include "render3d/model_assembly.hpp"
 #include "render3d/factory_floor.hpp"
 #include "render3d/repair_service.hpp"
@@ -21,10 +22,12 @@
 #include "render3d/house_unit_model.hpp"
 #include "render3d/model_drive.hpp"
 #include "render3d/model_gltf.hpp"
+#include "render3d/pose_cache.hpp"
 #include "render3d/renderer3d.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <initializer_list>
 #include <SDL3/SDL.h>
 
@@ -75,6 +78,17 @@ public:
     // The texture formats the GPU samples (render3d/gpu.hpp modelTextureCaps): glTF textures are
     // block-compressed for it on the loader threads. Default: RGBA8. Call before load().
     void setTextureCaps(const TexCaps& c) { texCaps_ = c; }
+    // How sharp the textures need to be: pixelsPerWorldPx = the zoom (screen px per world px) the game starts at. With
+    // setStreaming they follow the camera from then on (sharpen). Call before load(); without it every level is loaded.
+    void setTextureZoom(float pixelsPerWorldPx) { texCaps_.detail = pixelsPerWorldPx > 0 ? kTexelsPerPixel * pixelsPerWorldPx : 0; }
+    // A model has more than one texel per pixel somewhere and less elsewhere; on average one is as sharp as all levels
+    // (62 dB and more against them, docs/performance.md).
+    static constexpr float kTexelsPerPixel = 1.0f;
+    // Levels of detail (docs/3d-models.md "Levels of detail"): 1 = every model as simple as its size on the screen allows without a
+    // visible difference; below 1 simpler models earlier (0.7: Low), above 1 later (1.4: Ultra). Any time.
+    void setLevelDetail(float k) override { detail_ = std::clamp(k, 0.1f, 10.0f); }
+    // View pixels per world pixel at the closest zoom: there the full models are drawn whatever the 3D resolution is.
+    void setClosestZoom(float viewPixels) { closest_ = viewPixels; }
     static constexpr const char* kReimaginedPack = "models-reimagined";
     // Settings::modelVersion = Previous (owner 2026-12-18; docs/3d-models.md "Previous models"): the optional pack
     // models-previous holds the models of 0.0.6 that 0.0.7 replaced, lighter ones: <dir>/models/<kind>/KEY.glb
@@ -102,19 +116,23 @@ public:
     bool originalFallback() const override { return source_ == Source::Ps1; }
     // A pipeline failed to create (ensurePipelines): nothing can be drawn (Session falls back to Enhanced).
     bool pipelinesFailed() const { return pipelineFailed_; }
-    // glTF packs (docs/memory.md): only the types of this game are read - those on the map and those the
-    // houses in play can build (Templates ownerHouse); any other type is read the first frame it appears
-    // (prepare). Call before load() (without it every type is read).
+    // glTF packs (docs/memory.md, docs/performance.md "Models read when they are needed"): load() reads the types the
+    // player can see now, or is building. The others follow in the background (setStreaming) when their production
+    // starts, or for the other sides when something comes near ground the player sees. Without setStreaming a type is
+    // read the first frame it appears, and the frame waits (one-frame runs). Without setWanted load() reads every type.
     struct Wanted {
         std::vector<std::uint8_t> units, buildings;  // per type: read at load
     };
-    static Wanted wantedFor(const formats::Templates& t, const game::World& w);
+    static Wanted wantedFor(const formats::Templates& t, const game::World& w, bool shroud);
+    void setStreaming(bool on) { streaming_ = on; }
+    bool modelComing(bool building, int type) const override;
     void setWanted(Wanted w) {
         wantSet_ = true;
         wantUnit_ = std::move(w.units);
         wantBld_ = std::move(w.buildings);
     }
     bool hasUnitModel(int unitType) const override;
+    render::BarracksOffset barracksOffset(const game::World& w, const game::Unit& u) const override;
     bool hasBuildingModel(int buildingType) const override;
     int buildingModelVariant(const game::Building& b) const override { return usesEmperorBarracks(b) ? 1 : 0; }
     bool hasCrateModel() const override { return crateModel_ >= 0 && std::size_t(crateModel_) < gpu_.size(); }
@@ -138,7 +156,7 @@ public:
     // (rayUnit), their anchors and health bars placed (unitModelHeight) - this much bigger about their feet.
     void setInfantryScale(float s) { infantryScale_ = std::clamp(s, 0.5f, 2.0f); }
     float infantryScale() const { return infantryScale_; }
-    void setInfantryMotion(bool smooth) { infantryMotion_ = smooth; }
+    void setMotionSmoothing(bool smooth) { smoothMotion_ = smooth; }
     // Infantry: original sprites (Settings::infantry3d, GitHub issue #6; render only): the infantry types count
     // as having no model (hasUnitModel / unitPlacement say no), so Renderer3D draws, shadows and picks them as
     // billboards of the original sprites, like the PS1 models' soldiers.
@@ -179,7 +197,7 @@ public:
     void setRise(bool on) { rise_ = on; }
     bool rise() const { return rise_; }
     float buildingRise(const game::World& w, int side, int building, float* height = nullptr) const override;
-    void setAssemble(bool on) { assemble_ = on; }
+    void setAssemble(bool on, bool site = false) { assemble_ = on || site; onSite_ = site; }
     bool assemble() const { return assemble_; }
     // Every building in build-up at the next frame stands finished (call after a new world / a load).
     void settle() {
@@ -205,7 +223,8 @@ private:
     bool machineryOnly_ = false;
     void posedAnchors(int model, const Mat4& body, const Mat4& turret, std::string_view prefix,
                        std::vector<AnchorWorld>& out) const;
-    struct Range { std::uint32_t first = 0, count = 0; };  // indices into ib_ (first index, index count)
+    // Indices into ib_ (first index, index count); verts = the vertices behind them (only counted, D2K_FRAME_LOG).
+    struct Range { std::uint32_t first = 0, count = 0, verts = 0; };
     struct GpuModel {
         formats::Model3D::Anchor anchor = formats::Model3D::Anchor::Centre;
         Range body, turret, shadow, house;
@@ -234,7 +253,29 @@ private:
         SDL_GPUTexture* pbrTex = nullptr;
         SDL_GPUTexture* nrmTex = nullptr;
         Range lodBody, lodTurret, lodHouse;
+        // What is loaded of the three textures (sharpen / soften): size, levels, and the first one's texels per world px.
+        struct Map { int w = 0, h = 0, levels = 0; SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID; };
+        std::array<Map, 3> maps;
+        float texDensity = 0;     // 0 = unknown: left as it is
+        bool texFuller = false;   // the file has more
+        float texNeed = 0;        // the most any draw needed since the last look (texels per world px)
+        std::uint32_t texFar = 0;  // looks in a row that needed much less than there is
         bool hasLod = false;
+        // Only the sides the camera can see (MeshPart::sides), for back-face culling; count 0 = the pack does not say.
+        Range shellBody, shellTurret, lodShellBody, lodShellTurret;
+        bool solid = false;  // nothing is cut out: drawn as its visible sides it needs no shader that can discard pixels
+        // Levels of detail (Model3D::levels), the finest first: [0, ownLevels) the model's, then those of the body poses with a mesh
+        // of their own (poseLevels: the first one and how many). Each with its own small textures.
+        struct Level {
+            float size = 0;
+            Range body, turret;
+            SDL_GPUTexture* tex = nullptr;
+            SDL_GPUTexture* pbrTex = nullptr;
+            SDL_GPUTexture* nrmTex = nullptr;
+        };
+        std::vector<Level> levels;
+        int ownLevels = 0;
+        std::vector<std::pair<int, int>> poseLevels;
     };
     std::vector<unsigned char> viewSkip_;  // draw(): this view's skipped draws (ModelFrame::viewCull)
     struct Draw {
@@ -286,6 +327,12 @@ private:
         bool shadowOnly = false;
         // setSilhouettes: an own ground unit - drawn last, its hidden parts painted flat first.
         bool silhouette = false;
+        bool whole = false;  // it may show any side: carried, swallowed, falling
+        bool shell = false;  // drawn as its shell* parts with back-face culling (sortDraws)
+        bool intact = false;  // nothing of it is open, folded, cut away or see-through (sortDraws): a level can be culled too
+        // Levels of detail (chooseLevel): 0 = the full model, k = GpuModel::levels[k - 1]; in the picture, the shadow map and the
+        // camera's depth.
+        std::int16_t level = 0, shadowLevel = 0, depthLevel = 0;
     };
     // Only the Reimagined workshops with a complete named rig opt in.
     // The animation belongs to this renderer. No visual unit goes into the world.
@@ -357,6 +404,11 @@ private:
         std::vector<int> frameAnim; // frameMap entries' animation indices (-1 = missing)
         int poseAnim = -1;          // the "pose" animation (pose k at time k / 24 s), -1 none
         int poseCount = 0;          // poses of poseAnim / bodyPoses
+        struct Launch {
+            std::array<int, 3> nodes{};
+            std::vector<float> lift;  // per pose, rocket centre above the hatch in model pixels
+        };
+        std::unique_ptr<Launch> launch;  // extra key at the missile handoff
         std::vector<int> animFrames, levels;  // pose spec: building overlay frame / silo level -> pose
         // Unit art animation rows (the ornithopter's wing beat): pose = the row the 2D frame is
         // taken from (Unit::animFrame), from KEY_rowNN.glb variants, or through the spec's "rows"
@@ -403,6 +455,8 @@ private:
     // The joint palette of (model, animation, time) in this frame's palette buffer (first entry);
     // poses are quantised to the original frames, so each is computed once and cached.
     int paletteFor(int model, int anim, float time);
+    Mat4 missilePivot(int mi, float scale) const;
+    void drawLaunch(Draw& palace, int side, float frame);
     // Smooth driving: the palette of a unit whose wheel nodes (wheel_* / sprocket_* / idler_*) are
     // turned by the distance it drove (on top of its animation pose, anim < 0 = rest); -1 = no wheels.
     // spin = the drawn heading turned so far (radians, + clockwise): wheels left / right of the
@@ -481,8 +535,46 @@ private:
     void resolveUnit(int type);
     void resolveBuilding(int type);
     void finishModels(std::size_t first);
+    // The types a world shows that are not read yet (needed), what loadPending reads at once and stream() in the background.
+    struct Need {
+        std::vector<int> units, buildings;
+        int barracks = -1;  // a barracks type owned by an Emperor side, before EMPEROR_BARRACKS was looked for
+        bool tank = false;  // the same for EMPEROR_COMBAT_TANK
+        bool empty() const { return units.empty() && buildings.empty() && barracks < 0 && !tank; }
+    };
+    Need needed(const game::World& w, const sandworm::Sequence* breaches, bool shroud) const;
+    void resolveNeed(const Need& n);
     // Reads the pending types the world shows now; true when models were added (uploaded next).
-    bool loadPending(const game::World& w, const sandworm::Sequence* breaches);
+    bool loadPending(const game::World& w, const sandworm::Sequence* breaches, bool shroud = false);
+    // The same without waiting. A batch of a few types is read and prepared by a private ModelRenderer on a worker
+    // thread, sent to the GPU a few MB per frame, and then its models join this one's (adopt).
+    void stream(const game::World& w, const sandworm::Sequence* breaches, bool shroud);
+    struct Batch;
+    std::unique_ptr<Batch> batch_;
+    void adopt(Batch& b);
+    bool streaming_ = false;
+    std::uint32_t streamFrame_ = 0;
+    bool part_ = false;                 // this is a batch's private loader
+    std::atomic<bool> cancel_{false};   // (the game is closed: a batch stops reading)
+    // upload() in three steps: the models read since the last page become vertices and texture levels (no GPU calls:
+    // on the worker for a batch), go to the GPU (true = all of it is there), and leave only what picking needs.
+    // Textures by zoom: sharpen() looks at the drawn models every few frames; those too coarse are read again from their
+    // file on the worker and swapped in when all of their levels are there, those much too fine lose their top levels.
+    void noteTextureNeed(const ModelFrame& f);
+    // Is a world pixel so few real pixels wide that only the simpler versions of the model are drawn, also a little closer?
+    bool farFromFull(const GpuModel& g, float px) const { return g.ownLevels && px * detail_ < kNearFull * g.levels[0].size; }
+    // (The sheet of the soldiers is drawn once and kept: always from the full models.)
+    bool drawsLevels() const { return !sheet_ || machineryOnly_; }
+    void sharpen(const ModelFrame& f);
+    void soften(GpuModel& g, int levels);
+    std::vector<std::pair<std::string, std::string>> origin_;  // per model: its file and models.ini key
+    struct Sharper;
+    std::unique_ptr<Sharper> sharper_;
+    struct Staged;
+    static void stagePieces(Staged& st);
+    std::unique_ptr<Staged> staged_;
+    void buildPage();
+    bool sendPage(std::uint32_t maxBytes, bool wait);
     bool wantedUnit(int i) const { return !wantSet_ || (std::size_t(i) < wantUnit_.size() && wantUnit_[std::size_t(i)]); }
     bool wantedBuilding(int i) const { return !wantSet_ || (std::size_t(i) < wantBld_.size() && wantBld_[std::size_t(i)]); }
     struct PreRead {
@@ -519,6 +611,8 @@ private:
     std::int64_t countedCpuGeom_ = 0, countedCpuImg_ = 0, countedGpuTex_ = 0, countedGpuBuf_ = 0;
     std::int64_t gpuTexBytes_ = 0, gpuBufBytes_ = 0;
     bool ensurePipelines(SDL_GPUDevice* dev, const ModelFrame& f);
+    SDL_GPUTexture* makeWhite();
+    void drawSite(const game::Building& b, const Draw& d, float p);
     void collect(const ModelFrame& f);
     // The scene pass's draw groups: 0 opaque, 1 blended (holograms, lift wells, or no opaque pipeline),
     // 2 translucent (stealth). sortDraws (once per frame, after collect) puts the draws in group order - draw() relies
@@ -529,6 +623,23 @@ private:
         return d.build[1] > 0 || (d.piece.count && d.build[2] < 0) || !meshOpaquePipe_ ? 1 : 0;
     }
     void sortDraws();
+    // Can only the visible sides show (docs/3d-models.md "Visible sides")? A standing building, a unit on its own. Not what
+    // is built up or sold, burning, in pieces, posed as another mesh or see-through: that is drawn whole, from both sides.
+    bool shellOnly(const Draw& d) const;
+    bool culled(const Draw& d, int level) const { return level ? d.intact : d.shell; }
+    bool solid(const Draw& d) const { return d.level || gpu_[std::size_t(d.model)].solid; }  // (a level's sheet has no cut-outs)
+    // (level: one of the draw's three)
+    const Range& bodyRange(const GpuModel& g, const Draw& d, bool shell, int level) const {
+        if (d.piece.count) return d.piece;
+        if (level) return g.levels[std::size_t(level - 1)].body;
+        if (shell) return d.lod ? g.lodShellBody : g.shellBody;
+        return d.lod ? g.lodBody : d.bodyPose >= 0 ? g.bodyPoses[std::size_t(d.bodyPose)] : g.body;
+    }
+    const Range& turretRange(const GpuModel& g, const Draw& d, bool shell, int level) const {
+        if (level) return g.levels[std::size_t(level - 1)].turret;
+        if (shell) return d.lod ? g.lodShellTurret : g.shellTurret;
+        return d.lod ? g.lodTurret : g.turret;
+    }
     // The walkable cells of a building (tilesOccupiedAll but not tilesOccupiedSolid: units drive
     // over them), bit y * 4 + x; 0 for a building without a model.
     std::uint32_t walkMask(int buildingType) const;
@@ -537,7 +648,7 @@ private:
     // Vehicle wrecks: the hulks' draws (collect), and the pose a dying unit hands its hulk.
     void addWrecks(const ModelFrame& f);
     void addDevastators(const ModelFrame& f);
-    void addSwallowed(const ModelFrame& f, const sandworm::Strike& strike);
+    void addSwallowed(const ModelFrame& f, const sandworm::Strike& strike, Vec3* sheetCentre = nullptr);
     // Pick-up crates (docs/3d-models.md "Crates"): the model "prop/CRATE" (built-in pack, an art pack may override
     // it), a little above the ground with a slow bob, a yaw per cell and the crate colour of its art image.
     void addCrates(const ModelFrame& f);
@@ -548,6 +659,16 @@ private:
     std::map<std::string, int> decorModel_;
     void poseWreck(const ModelFrame& f, const game::World& w, Wrecks::Hulk& h, const game::Unit* u);
     bool smallOnScreen(const ModelFrame& f, const GpuModel& g, const Vec3& at) const;
+    // The level (or, for packs without .lods files, the simplified version) a draw at `at` uses. key: the object, the same every frame.
+    void chooseLevel(const ModelFrame& f, Draw& d, const Vec3& at, std::uint64_t key);
+    enum class Kind : std::uint8_t { Unit, Building, Prop, Hulk, Workshop };
+    static std::uint64_t objectKey(Kind kind, int model, int side, int index) {
+        return std::uint64_t(std::uint32_t(model)) << 32 | std::uint64_t(kind) << 28 | std::uint64_t(side & 15) << 24 | std::uint64_t(index & 0xFFFFFF);
+    }
+    // Which of a vehicle's levels is assembled in a workshop seen from afar.
+    static int workshopLevel(const GpuModel& g) { return std::min(1, g.ownLevels - 1); }
+    LevelMemory levelMemory_;
+    float detail_ = 1, closest_ = 0;
     // Placement of an object's model this frame (also for the anchors): body / turret matrices.
     struct Walkout;
     bool unitPlacement(const Terrain& terr, const game::World& w, const game::Unit& u, int type, float height,
@@ -693,6 +814,17 @@ private:
     SDL_GPUGraphicsPipeline* depthPipe_ = nullptr;  // sun shadow map casters (created on first use)
     SDL_GPUGraphicsPipeline* viewDepthPipe_ = nullptr;  // the same without the depth bias (camera depth)
     SDL_GPUGraphicsPipeline* walkPipe_ = nullptr;   // walkable cells' parts, stencil != the unit's (null: no stencil)
+    // With back-face culling, for Draw::shell: as meshOpaquePipe_, pbrOpaquePipe_, depthPipe_ and viewDepthPipe_.
+    SDL_GPUGraphicsPipeline* meshShellPipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* pbrShellPipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* depthShellPipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* viewDepthShellPipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* walkShellPipe_ = nullptr;  // the same for walkPipe_ and pbrWalkPipe_ (Draw::level)
+    SDL_GPUGraphicsPipeline* pbrWalkShellPipe_ = nullptr;
+    // The first two with shaders that cannot discard pixels, for GpuModel::solid (tile GPUs then skip all that lies under
+    // such a model, the others test the depth before they shade).
+    SDL_GPUGraphicsPipeline* meshSolidPipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* pbrSolidPipe_ = nullptr;
     // The same three with model_pbr_fs (Reimagined models with PBR maps; created with the others).
     SDL_GPUGraphicsPipeline* pbrPipe_ = nullptr;
     SDL_GPUGraphicsPipeline* pbrOpaquePipe_ = nullptr;
@@ -739,7 +871,8 @@ private:
     // Assemble: the parts per model (buildings), the setting, the buildings drawn finished although in
     // build-up (they stood when the renderer first saw the world / after settle()).
     std::vector<AssemblyPlan> assembly_;
-    bool assemble_ = false;
+    bool assemble_ = false, onSite_ = false;
+    int siteKit_ = -1;
     bool settleNext_ = true;
     struct Settled {
         int side = 0, index = 0, type = 0, tileX = 0, tileY = 0;
@@ -758,7 +891,7 @@ private:
     // tick phase (setTickPhase): the walk cycle runs continuously at any GameSpeed. D2K_MODERN_ANIM=0: the
     // original's steps (one pose per 2D frame).
     bool smoothAnim_ = true;
-    bool infantryMotion_ = true, gaitOn_ = true;  // Smooth motion and D2K_INFANTRY_GAIT
+    bool smoothMotion_ = true, gaitOn_ = true;  // Smooth motion and D2K_INFANTRY_GAIT
     float tickPhase_ = 0;         // setTickPhase
     float infantryScale_ = 1;     // setInfantryScale
     bool infantrySprites_ = false;  // setInfantrySprites
@@ -788,7 +921,9 @@ private:
     double flyClock_ = 0;
     std::uint32_t flyFrame_ = 0;
     bool animOff_ = false;        // D2K_ANIM_OFF=1: rest poses only (measurements)
-    std::unordered_map<std::uint64_t, std::vector<float>> poseCache_;  // (model, anim, time) -> palette
+    PoseCache poses_;  // (model, anim, time) -> palette
+    std::int64_t countedPoses_ = 0;
+    void beginPalettes();  // a new frame: no palette is uploaded yet, poses nobody uses any more go
     std::unordered_map<std::uint64_t, int> frameSlots_;                // this frame: key -> first entry
     std::vector<float> paletteData_;                                   // this frame's palette (16 floats each)
     SDL_GPUBuffer* palette_ = nullptr;                                 // vertex storage buffer 0

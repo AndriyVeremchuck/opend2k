@@ -53,8 +53,9 @@ echo "wrote /out/$NAME.tar.gz"
 # The OpenD2K Launcher (docs/launcher.md): opend2k-launcher + the same libSDL3 (RPATH $ORIGIN) + licences.
 LNAME="${NAME/OpenD2K-/OpenD2KLauncher-}"
 LSTAGE=/tmp/stage/$LNAME
-mkdir -p "$LSTAGE"
-cp /build/opend2k-launcher "$LSTAGE/"
+# Use the installed RPATH and the same language assets as the Windows launcher.
+cmake --install /build --prefix /tmp/stage --component launcher >/dev/null
+mv /tmp/stage/launcher "$LSTAGE"
 cp -P "$STAGE"/libSDL3.so* "$LSTAGE/"
 cp -R "$STAGE/licenses" "$LSTAGE/licenses"
 cp "$STAGE/README.md" "$STAGE/LICENSE.txt" "$LSTAGE/" 2>/dev/null || true

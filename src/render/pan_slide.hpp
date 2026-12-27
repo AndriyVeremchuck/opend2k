@@ -12,6 +12,55 @@ struct PanRange {
     float lo = 0, hi = 0;  // allowed [lo, hi] of the view centre on one world axis
 };
 
+// A map that fits on screen stays whole on it (the owner). whole(x, y): is every corner in view from there? When it is
+// from the middle of the map, a target too far out moves back just enough: along the straight line first, then as far as
+// each axis still allows, so the view slides along the limit. False: the map does not fit (nothing changes).
+template <class Whole> bool holdWhole(float& x, float& y, float midX, float midY, const Whole& whole) {
+    if (!whole(midX, midY)) return false;
+    if (whole(x, y)) return true;
+    const auto reach = [](const auto& ok) {  // the largest t in 0..1 that is still fine
+        float lo = 0, hi = 1;
+        for (int i = 0; i < 14; ++i) (ok((lo + hi) / 2) ? lo : hi) = (lo + hi) / 2;
+        return lo;
+    };
+    const float wantX = x, wantY = y;
+    const float t = reach([&](float k) { return whole(midX + (wantX - midX) * k, midY + (wantY - midY) * k); });
+    x = midX + (wantX - midX) * t;
+    y = midY + (wantY - midY) * t;
+    const float fromX = x, fromY = y;
+    x = fromX + (wantX - fromX) * reach([&](float k) { return whole(fromX + (wantX - fromX) * k, fromY); });
+    y = fromY + (wantY - fromY) * reach([&](float k) { return whole(x, fromY + (wantY - fromY) * k); });
+    return true;
+}
+
+// In the 3D sandstorm the camera can look at any tile, plus a strip of fog.
+// When the map is small, allow it to move across the spare space without
+// changing modes at the zoom where the last corner comes into view.
+inline void stormPanRanges(float mapW, float mapH, float hw, float hh, float c, float s,
+                           float margin, PanRange& rx, PanRange& ry) {
+    if (hw <= 0 || hh <= 0) {
+        rx = {0, mapW};
+        ry = {0, mapH};
+        return;
+    }
+    c = std::abs(c);
+    s = std::abs(s);
+    // Keep some playable ground visible even at maximum zoom in a small window.
+    const float pad = std::clamp(margin, 0.f, 0.5f * std::min(hw, hh));
+    const float extraX = std::max(0.f, hw * c * c + hh * s * s - mapW - pad);
+    const float extraY = std::max(0.f, hh * c * c + hw * s * s - mapH - pad);
+    // At a diagonal the nearest corner can slip below the screen. Allow for
+    // perspective on the near side: tan(FOV/2) * sin(max tilt) < 0.25 (Camera3D).
+    // Keep that corner inside the frame, scaling only the extra overview travel.
+    const float u = (extraX * c + extraY * s) / hw, v = (extraX * s + extraY * c) / hh;
+    const float inset = pad * (c + s);
+    const float scale = std::max({1.f, v / (0.90f - inset / hh),
+                                 (u + 0.25f * v) / (0.95f - inset / hw - 0.25f * inset / hh)});
+    const float x = pad + extraX / scale, y = pad + extraY / scale;
+    rx = {-x, mapW + x};
+    ry = {-y, mapH + y};
+}
+
 // (dx, dy) = the world move requested, (cx, cy) = the current centre. Returns the move to apply (the result
 // stays inside the ranges, up to float rounding). keepSpeed: a blocked axis hands its speed to the free one.
 // Only when the requested direction is within ~45 degrees of the free axis (fully) fading out to 60 degrees (raw

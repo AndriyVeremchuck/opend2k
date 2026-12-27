@@ -7,11 +7,13 @@
 // "Original events").
 
 #include "render/effects.hpp"
+#include "render3d/sandworm.hpp"
 
 #include "render/effects_internal.hpp"
 #include "render/map_renderer.hpp"
 #include "render/tileset.hpp"
 #include "render/weld_fx.hpp"
+#include "render/death_hand_flight.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -143,7 +145,7 @@ bool smokingBuilding(const game::World& w, const formats::Templates& t, float x,
             const float x0 = float(b.tileX * 32) - 8, x1 = float(b.tileX * 32 + tp.artWidth) + 8;
             const float y0 = float(b.tileY * 32) - 16, y1 = float(b.tileY * 32 + tp.artHeight) + 8;
             if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-            hp = tp.hitPoints ? float(b.health) / float(tp.hitPoints) : 0.4f;
+            hp = tp.hitPoints ? float(b.health) / float(game::wholeHealth(b, std::int32_t(tp.hitPoints))) : 0.4f;
             groundY = std::max(y, float(b.tileY * 32 + tp.artHeight) - 14);
             return true;
         }
@@ -1032,7 +1034,7 @@ void Effects::updateWeldSparks(const game::World& w, float dt, const Camera& cam
         const auto& sd = w.sides()[std::size_t(s)];
         for (int i = sd.firstBuilding; i >= 0; i = sd.nextObject(i)) {
             const game::Building& b = sd.buildings[std::size_t(i)];
-            if (!b.alive || !(b.flags & 0x30) || (b.flags & 0x6)) continue;  // only working buildings
+            if (!b.alive || !(b.flags & 0x30) || (b.flags & game::building_flags::kRising)) continue;  // only working buildings
             const float bx = float(b.tileX * 32), by = float(b.tileY * 32);
             if (bx + 128 < vx0 || bx > vx1 || by + 128 < vy0 || by > vy1) continue;
             if (showShroud && w.inBounds(b.tileX + 1, b.tileY + 1) && (w.cell(b.tileX + 1, b.tileY + 1).shroud & 0xF) == 1)
@@ -1040,14 +1042,18 @@ void Effects::updateWeldSparks(const game::World& w, float dt, const Camera& cam
             // A launch (fx_launch*, render/weld_fx.hpp launchFlame): exhaust smoke billowing out of the silo
             // mouth, light grey lit warm from below, and a few embers.
             float la = 0, ls = 1;
-            if (anchors_->buildingAnchors(w, s, i, "fx_launch", anchorTmp_) && launchFlame(w, b, t_, la, ls))
+            const bool hatch = anchors_->buildingAnchors(w, s, i, kDeathHandHatch, anchorTmp_);
+            if ((hatch || anchors_->buildingAnchors(w, s, i, "fx_launch", anchorTmp_)) && launchFlame(w, b, t_, la, ls))
                 for (const EffectAnchor& an : anchorTmp_) {
-                    const float want = dt * 40.0f * la * load();
+                    // Vent the smoke around the moving missile. Let the leaves
+                    // part before the first puffs appear over the rim.
+                    const float jets = hatch ? std::clamp((float(b.animCounter) - 3.f) / 5.f, 0.f, 1.f) : 1.f;
+                    const float want = dt * 40.0f * la * load() * jets;
                     int n = int(want);
                     if (rnd() < want - float(n)) ++n;
                     for (int k = 0; k < n; ++k) {
                         Particle p{};
-                        const float a = rnd(0, 6.2831853f), r = rnd(0, 3) * an.size;
+                        const float a = rnd(0, 6.2831853f), r = (hatch ? rnd(6, 9) : rnd(0, 3)) * an.size;
                         p.x = an.x + std::cos(a) * r;
                         p.y = an.y + std::sin(a) * r * 0.7f;
                         p.z = an.z + rnd(0, 4);
@@ -1061,6 +1067,14 @@ void Effects::updateWeldSparks(const game::World& w, float dt, const Camera& cam
                         const int g = int(rnd(150, 190));
                         p.c0 = rgba(std::min(255, g + 60), g, std::max(0, g - 60), int(rnd(150, 190)));
                         p.c1 = rgba(g - 20, g - 22, g - 24, 0);
+                        if (hatch) {
+                            p.vx *= 2.2f;
+                            p.vy *= 2.2f;
+                            p.vz *= .52f;
+                            p.size1 *= .74f;
+                            p.life *= .78f;
+                            p.c0 = rgba(g + 54, g, g - 44, 118);
+                        }
                         p.tex = kSmoke;
                         p.blend = Blend::Alpha;
                         p.rot = rnd(0, 2 * kPi);
@@ -1102,12 +1116,17 @@ void Effects::updateWeldSparks(const game::World& w, float dt, const Camera& cam
 }
 
 // ---------------------------------------------------------------------------------------------
+bool Effects::wormSurfaced(int side, int index) const {
+    return (epicSandworm_ && anchors_ && anchors_->wormSurfaced(side, index))
+        || (breaches2D_ && breaches2D_->surfaced(side, index));
+}
+
 // Sandworms. The original shows a worm only through its effects: while it travels (state 27, not
 // cloaked) Worm_SpawnSandParticles drops 8 one-pixel specks of the tile colour per tick round it
 // (World::particles, the "grey dots"), now and then (rand % 80) a wormsign burst EX_WORMSN1..6 at
 // it, and when it swallows a vehicle its maw EX_WORM with the dust EX_WORMDUST. Modern (the
-// renderers skip the particles, the wormsign and dust sprites): the worm's own sand - a hump of sand
-// heaving along over it, furrows of pushed-aside sand settling behind, ripples, dust and grains -
+// renderers skip the particles, the wormsign and dust sprites): a ridge over its ringed back,
+// furrows of pushed-aside sand settling behind, ripples, dust and grains,
 // a sand burst for each wormsign, and an eruption of sand, the victim's debris and a sand-coloured
 // shockwave round the maw. The 3D breach replaces the mouth and carries the victim and its metal.
 // The worm's position, state and explosions time the effects. Nothing is written back.
@@ -1138,8 +1157,9 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
                 k->seed = hash32(std::uint32_t(s) * 977u + std::uint32_t(i) * 7919u + 1u);
             }
             k->seen = true;
-            const bool travel = u.state == game::UnitState::Wandering && !(u.flags & game::unit_flags::kCloaked);
             auto& path = k->course;
+            const bool travel = (u.state == game::UnitState::Wandering || (relief && path.betweenTargets(u))) &&
+                                !(u.flags & game::unit_flags::kCloaked);
             const float lastX = path.x, lastY = path.y, lastAngle = path.heading;
             const float oldX = path.rawX, oldY = path.rawY;
             const float moved = path.advance(u, travel, dt);
@@ -1150,24 +1170,28 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
             };
             // The simulation can already be travelling to its next meal.
             // Keep following its course, but resume the wake only after the dive.
-            const bool surfaced = epicSandworm_ && anchors_ && anchors_->wormSurfaced(s, i);
-            k->visible = !surfaced && x >= vx0 && x <= vx1 && y >= vy0 && y <= vy1 &&
-                         !hidden(path.rawX, path.rawY) && !hidden(x, y);
+            const bool surfaced = wormSurfaced(s, i);
+            const bool known = !surfaced && !hidden(path.rawX, path.rawY) && !hidden(x, y);
+            k->visible = known && x >= vx0 && x <= vx1 && y >= vy0 && y <= vy1;
             const float d = std::hypot(path.rawX - oldX, path.rawY - oldY);
             if (!k->visible || !travel || (moved == 0 && d > 0.01f)) k->wake = false;
             const bool moving = travel && !surfaced;
             if (dt > 0) k->moving += ((moving ? 1.0f : 0.0f) - k->moving) * std::min(1.0f, dt * (moving ? 5.0f : 1.6f));
+            // Remember a visible track during a camera pan. Only displace
+            // terrain in the viewport. Never carry the history through fog.
+            if (relief && known && travel) k->track.advance(x, y, path.heading, dt);
+            else k->track = {};
             const bool heaving = relief && k->visible && travel && active < 8;
             if (heaving) {
-                k->track.advance(x, y, path.heading, dt);
                 const int step = detail() < 0.7f || cam.zoom < 0.8f ? 4 : cam.zoom >= 4 ? 1 : 2;
-                k->slopes.build(w, showShroud, k->track, k->moving, time_, k->seed, step);
+                k->slopes.build(w, showShroud, k->track, k->moving, k->seed, step);
             } else {
-                k->track = {};
                 if (relief && active < 8 && (k->visible || surfaced))
                     k->slopes.settle(w, showShroud, dt);
-                else
+                else {
                     k->slopes.heights.clear();
+                    k->slopes.back.clear();
+                }
             }
             if (!k->slopes.heights.empty()) ++active;
             if (dt <= 0) continue;
@@ -1202,7 +1226,7 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
                 k->trailAcc += d;
                 while (k->trailAcc >= 6) {
                     k->trailAcc -= 6;
-                    addScorch(k->wakeX, k->wakeY, rnd(22, 28), rnd(4.0f, 5.0f), 5, heaving ? 0.54f : 1.0f, sand);
+                    addScorch(k->wakeX, k->wakeY, rnd(22, 28), rnd(4.0f, 5.0f), 5, heaving ? 0.18f : 1.0f, sand);
                     if (!scorch_.empty()) scorch_.back().rot = k->wakeAngle;
                     const float t = 1 - k->trailAcc / d;
                     k->wakeX = lastX + (x - lastX) * t;
@@ -1221,7 +1245,9 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
             // from the actual slope, then continues independently as the crest
             // moves on. Keep this randomness separate from the event stream.
             if (heaving) {
-                k->slide += dt * (98 + 39 * std::sin(2.7f * time_ + float(k->seed & 63))) * ld * k->moving;
+                const auto& bank = k->slopes;
+                const bool breaking = !bank.back.empty();
+                k->slide += dt * (breaking ? 142 : 86) * ld * k->moving;
                 while (k->slide >= 1) {
                     k->slide -= 1;
                     const auto id = k->seed + (++k->spill) * 193u;
@@ -1234,13 +1260,32 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
                     Particle p{};
                     p.x = x + hx * along - hy * side * width;
                     p.y = y + hy * along + hx * side * width;
-                    const float h = k->slopes.height(p.x, p.y);
-                    if (h < 0.8f) continue;
-                    p.z = h * lift + 0.69f;
+                    float h = bank.height(p.x, p.y);
+                    const bool shedding = breaking && r(13) < 0.53f;
                     const float speed = (veil ? 7 : 18) + 10 * r(4);
                     p.vx = (hx * forward - hy * side) * speed + kWindX * 0.52f;
                     p.vy = (hy * forward + hx * side) * speed;
                     p.vz = veil ? 4 + 8 * r(5) : 14 + 31 * r(5);
+                    if (shedding) {
+                        // Each plate sheds a thin sheet of sand out to its own
+                        // sides. Select a point that really breaks the surface.
+                        const int count = int(bank.back.size()), n = bank.across;
+                        const int i = std::min(int(r(14) * count), count - 1);
+                        const auto& a = bank.back[i];
+                        if (a.depth < 0.05f) continue;
+                        const int row = i - i % n;
+                        const auto& l = bank.back[row];
+                        const auto& b = bank.back[row + n - 1];
+                        const float slide = (2 * (i % n) < n ? -1.f : 1.f) * (veil ? 0.24f : 0.56f);
+                        p.x = a.x;
+                        p.y = a.y;
+                        h = a.z;
+                        p.vx = (b.x - l.x) * slide + kWindX * 0.46f;
+                        p.vy = (b.y - l.y) * slide;
+                        p.vz *= 0.59f;
+                    }
+                    if (h < 0.8f) continue;
+                    p.z = h * lift + 0.69f;
                     p.gravity = veil ? -13 : -179;
                     p.rot = angle + r(6) * kPi;
                     p.vrot = (r(7) - 0.5f) * (veil ? 1.5f : 16);
@@ -1249,7 +1294,7 @@ void Effects::updateWorms(const game::World& w, const TileAtlas& atlas, float dt
                     p.size0 = veil ? 5 + 6 * r(9) : 0.68f + 1.15f * r(9);
                     p.size1 = veil ? 16 + 12 * r(10) : 0.52f;
                     const auto tint = veil ? lerpColour(light, dust, r(11)) : lerpColour(dark, light, r(11));
-                    p.c0 = withAlpha(tint, veil ? int(91 + 62 * r(12)) : 245);
+                    p.c0 = withAlpha(tint, veil ? int((shedding ? 115 : 81) + 56 * r(12)) : 245);
                     p.c1 = withAlpha(tint, 0);
                     p.tex = veil ? kSmoke : kDebris;
                     p.blend = Blend::Alpha;
@@ -1381,7 +1426,7 @@ void Effects::spawnWormSign(const game::World& w, const TileAtlas& atlas, float 
     float nearest = 8;
     for (const WormLook& k : worms_) {
         const float d = std::hypot(k.course.rawX - x, k.course.rawY - y);
-        if (d < 8 && epicSandworm_ && anchors_ && anchors_->wormSurfaced(k.side, k.index)) return;
+        if (d < 8 && wormSurfaced(k.side, k.index)) return;
         if (!k.visible || d >= nearest) continue;
         source = &k.course;
         nearest = d;
@@ -1578,7 +1623,7 @@ void Effects::updateWormArcs(float dt) {
 // sand-coloured shockwave and a dust ring along the ground, a small kick of the camera, and a
 // churned crater that the wind smooths over in ~12 s. No fire and no light: nothing burns.
 void Effects::spawnWormStrike(const game::World& w, const TileAtlas& atlas, float x, float y, const Camera& cam, int viewW,
-                              int viewH) {
+                              int viewH, bool debris) {
     const std::uint32_t sand = terrainColour(w, atlas, x, y);
     const std::uint32_t light = lerpColour(sand, rgba(255, 242, 214, 255), 0.35f), dark = scaleRgb(sand, 0.82f);
     const std::uint32_t dust = lerpColour(sand, rgba(250, 226, 184, 255), 0.4f);
@@ -1629,7 +1674,7 @@ void Effects::spawnWormStrike(const game::World& w, const TileAtlas& atlas, floa
     }
     // The 3D breach breaks up the victim in the air. Don't also scatter metal
     // at ground level before it has risen, especially for a swallowed thumper.
-    for (int i = 0; i < (epicSandworm_ ? 0 : 7); ++i) {  // the victim's metal, torn off and flung
+    for (int i = 0; i < (debris ? 7 : 0); ++i) {  // the victim's metal, torn off and flung
         Particle m{};
         const float a = rnd(0, 2 * kPi), sp = rnd(25, 80);
         m.x = x;

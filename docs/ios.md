@@ -131,9 +131,10 @@ Built on the Original mouse scheme (left-click semantics), `platform/touch_contr
 | double tap on an own unit | select every own unit of that type on screen (or within 5 / 10 / 15 cells: Options → Controls → *Double-click selects*) |
 | one-finger drag | scroll the map; on the radar: drag the view; on the panel: scroll the build list |
 | long press | hover (tooltip); keep holding and drag = selection box (*Box select harvesters* Off: harvesters / MCVs left out when other units are in it) |
+| long press on the battlefield, released without dragging, with own armed units selected | **attack-move** there (on an enemy unit / building: attack it), as the Attack-move button + tap; a ring, the attack cursor and "Release to attack-move" / "Release to attack" show while the finger rests; drag or a second finger cancels. Nothing but the tooltip on an own unit / building, on the panel / radar, while placing / repair / sell / targeting / a button is armed, or in a multiplayer game whose lobby turned attack-move off. Options → Controls → *Long press: Attack-move* (On; the row shows with a touch screen; settings.ini `longPressAttackMove`). Not original; Tempgame, Discord |
 | long press on the panel | popup: Build, Build x10, Hold/Cancel (Extended queue: Repeat/Cancel), One fewer |
 | two-finger drag / pinch / twist | scroll / zoom (Enhanced, 3D) / turn the camera (3D) |
-| building placement | first tap shows the footprint, a second tap on it places |
+| building placement | the building stands on the map at once, with two buttons at it: **V** builds, **X** cancels. Drag it, or tap the map to put it there; a drag elsewhere scrolls the map |
 | buttons (bottom left) | Menu (= Esc: cancels placement / click modes / an armed Attack-move or Rally point, else pause menu), Stop, Deploy, Guard, the context buttons below, X (deselect all), **1998** (Enhanced / 3D: the classic view, original 1998 graphics - Options "Classic view": Hold = while the finger is down, Toggle = a tap switches it), groups 1-5 (tap selects, hold assigns) |
 | **Attack-move** button (own armed units selected; whatever Options → *Attack-move* says - that option only guards the desktop A key, which collides with the original's alliance key; a multiplayer game follows its lobby rule) | tap = armed (button lit), the next tap on the battlefield (or the radar) is the attack-move order there, as the A key + click (an enemy under the finger is attacked); tap the button again, X or Menu = disarm |
 | **Rally point** button (exactly one own factory selected, no units: barracks, light / heavy factory, high-tech, WOR, starport; *Factory rally points* on) | tap = armed, the next tap on the ground sets the factory's rally point (a tap on the factory itself clears it), as Alt+click; the flag and dashed line show as on the Mac. **Clear rally** (shown when the factory has a point) removes it |
@@ -142,8 +143,19 @@ Menus take taps as clicks. Lists and scrolling pages (missions, community campai
 cheat grids, the original pages' list boxes) scroll with a one-finger drag, with momentum after a flick; a drag
 never selects or presses anything, a tap selects (rows are selected when the finger lifts), a horizontal drag
 moves a slider (`platform/ui.*`). A Bluetooth / Magic Keyboard trackpad or mouse works like on the Mac (the game cursor
-is drawn only while a real pointer is used; edge scrolling is off on the iPad). Going to the background pauses
+is drawn only while a real pointer is used). While the mouse / trackpad is the input in use, pushing the pointer
+against a screen edge scrolls the map as on the Mac (GitHub #131; after a touch it stops until the pointer moves
+again). Options → Controls → **Invert trackpad scroll** (settings.ini `invertTrackpadScroll`, not original) turns the
+two-finger trackpad pan around: drag towards the bottom-left and the view goes to the top-right. In 3D a two-finger
+**rotate** on the trackpad turns the camera like the twist on the screen (`platform/trackpad_rotate.mm`: SDL has no
+rotate event, so a UIRotationGestureRecognizer for the trackpad only; the same on a Mac trackpad). Going to the background pauses
 the game (its pause menu is open on return), stops the sound and saves the settings.
+
+**Touch buttons** (Options → Graphics → Display, and in game on the Graphics tab; settings.ini `touchButtons`, not
+original, GitHub #130): **Auto** (default) hides the on-screen buttons while a hardware keyboard is connected and the
+trackpad / mouse was the last input (an iPad with a Magic Keyboard), and brings them back as soon as the screen is
+touched; **On** always shows them; **Off** never does. Hidden buttons take no taps; the gestures keep working. Without a
+keyboard the Menu button stays, so the game can always be paused (with a keyboard: Esc).
 
 ## 4a. Phone layout (iPhone)
 
@@ -156,6 +168,10 @@ layout** (`render/phone_hud.*`, wired in `Session::layoutPhone` / `renderPhoneUi
   (settings.ini `touchLayout`). *HUD size*: Tiny / **Small** / Normal = top-bar icons of 22 / 26 / 30 points
   (`phoneUiSize`); the drawer's panel scales with it (UI scale 1.15 / 1.3 / 1.45). Graphics: Original keeps the
   original letterboxed frame on any device.
+- **Menus on a phone** (GitHub #109): with the Enhanced menus, `Menu::phoneText()` stretches the 640x400 stage of the
+  front end to the screen's width (labels 16 dp, body text 13 dp), and `Session::phoneMenu()` gives the Esc menu and its pages
+  the whole safe area. UI scale enlarges both (`Settings::phoneMenuScale`: up to 175 % = 1, 300 % = as if the screen
+  were 620 x 300 dp). Screenshots on a desktop: `--window 2560x1096 --phone-menus 2.625 --phone-layout --ui-scale 300`.
 - The battlefield is the whole screen. Everything sits inside the safe area (`SDL_GetWindowSafeArea`: notch /
   Dynamic Island side insets, home indicator), the bar band and the drawer background run to the screen edges.
 - **Top bar** (icon + 6 points high, a dark band fading downwards): menu (pause menu) · a click-mode chip while
@@ -175,7 +191,7 @@ layout** (`render/phone_hud.*`, wired in `Session::layoutPhone` / `renderPhoneUi
 - **Drawer**: the full Enhanced sidebar (tabs, buildings, units, upgrades, starport, the power meter) on the right
   edge with a row of the command buttons on top (repair, sell, guard, retreat, upgrades, starport). Open / close:
   tap the pull tab (right edge, middle) or swipe it left / swipe the drawer right. Picking a finished building
-  closes it while you place the building (first tap shows the footprint, a second tap on it builds) and opens it
+  closes it while you place the building (drag the building, then V) and opens it
   again afterwards; repair / sell / air-strike modes close it (the chip in the bar cancels them).
 - **Hide UI**: everything but a tiny eye tab in the top-right corner (tap = back).
 - **Command buttons** (stop, deploy, guard, the context buttons Attack-move / Rally point / Clear rally - crosshair, flag,

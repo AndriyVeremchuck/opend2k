@@ -56,7 +56,8 @@ namespace {
 // CAI group bytes (ai.cpp, re/notes/ai.md §2).
 constexpr std::size_t kGroups = 0x2c, kGroupSize = 0x2c;
 constexpr std::size_t gTargetIndex = 0x02, gTask = 0x1c, gSub = 0x1d, gFlags = 0x20, gUsed = 0x26, gMode = 0x27;
-constexpr std::size_t kNewUnitsGroup = 0x1d3c, kDefendGroup = 0x1d07, kGuardBase = 0x1d, kAreaCount = 0x1d51;
+constexpr std::size_t kNewUnitsGroup = AiState::kNewUnitsGroup, kDefendGroup = AiState::kDefendGroup;
+constexpr std::size_t kGuardBase = 0x1d, kAreaCount = 0x1d51;
 constexpr std::size_t kBaseArea = 0x1d52, kAreas = 0x1d54, kAreaSize = 0x14, gStrength = 0x0c;  // defend areas (re/notes/ai.md §2)
 
 constexpr std::uint32_t kRefresh = 32;               // ticks between two refreshes of one side's army
@@ -129,7 +130,8 @@ int World::modernArmySize(int side) const {
 bool World::modernArmyOwnsGroup(int side, int group) const {
     const ModernAiArmy& a = modernArmies_[side & 7];
     if (group < 0 || group > 0xff) return false;
-    return armyGroup(a, static_cast<std::uint8_t>(group)) || (a.raidGroup >= 0 && a.raidGroup == group);
+    return armyGroup(a, static_cast<std::uint8_t>(group)) || (a.raidGroup >= 0 && a.raidGroup == group) ||
+           allyPlans_[side & 7].group == group;
 }
 
 bool World::retargetAttackMove(int side, int unitIndex, int tileX, int tileY) {
@@ -143,7 +145,7 @@ bool World::retargetAttackMove(int side, int unitIndex, int tileX, int tileY) {
 }
 
 bool World::modernAiSkipsHarvester(const Unit& attacker, const Unit& target) const {
-    if (!modernAi_ || isHuman(attacker.side) || !ai_[attacker.side & 7].enabled()) return false;
+    if (!modernAiFor(attacker.side) || isHuman(attacker.side) || !ai_[attacker.side & 7].enabled()) return false;
     const ModernAiArmy& a = modernArmies_[attacker.side & 7];
     return a.ignoreHarvesters && armyGroup(a, attacker.groupId) && unitTemplate(target).specialBehavior == behaviour::kHarvester;
 }
@@ -156,7 +158,7 @@ void World::modernAiRelease(int side) {
     for (int i = S.firstUnit; i != -1; i = S.nextObject(i)) {
         Unit& u = S.units[i];
         const bool raider = a.raidGroup >= 0 && u.groupId == static_cast<std::uint8_t>(a.raidGroup);
-        if (!armyGroup(a, u.groupId) && !raider) continue;
+        if (!armyGroup(a, u.groupId) && !raider && int(u.groupId) != allyPlans_[side & 7].group) continue;
         cancelAttackMove(side, i);
         u.groupId = static_cast<std::uint8_t>(a.group);
     }
@@ -166,6 +168,9 @@ void World::modernAiRelease(int side) {
     };
     for (ModernAiArmy::Flank& f : a.flank) freeGroup(f.group);
     freeGroup(a.raidGroup);
+    auto& p = allyPlans_[side & 7];
+    freeGroup(p.group);
+    p = {};
     a.flanks = 0;
     a.flankDone = 0;
     // The group stays a used CAI group (task 0): the original MonitorGroups / berserk code takes it over.
@@ -469,7 +474,7 @@ struct ModernAiController {
             for (int i = O.firstBuilding; i != -1; i = O.nextObject(i)) {
                 const Building& b = O.buildings[i];
                 const auto& bt = T.buildings[b.type];
-                if (b.state == 17 || bt.primaryWeapon < 0) continue;
+                if (b.state == 17 || bt.primaryWeapon < 0 || isSite(b)) continue;
                 if (cheb((b.tileX + b.maxX) / 2, (b.tileY + b.maxY) / 2, x, y) > r) continue;
                 const std::int64_t hp = std::max<std::int64_t>(bt.hitPoints, 1);
                 n += std::max<std::int64_t>(bt.costBuild, 50) * std::clamp<std::int64_t>(b.health, 0, hp) / hp;
@@ -574,7 +579,7 @@ struct ModernAiController {
             for (int i = O.firstBuilding; i != -1; i = O.nextObject(i)) {
                 const Building& b = O.buildings[i];
                 const auto& bt = T.buildings[b.type];
-                if (b.state == 17 || bt.primaryWeapon < 0) continue;
+                if (b.state == 17 || bt.primaryWeapon < 0 || isSite(b)) continue;
                 std::uint32_t r = T.weapons[bt.primaryWeapon].range;
                 if (bt.secondaryWeapon >= 0) r = std::max(r, T.weapons[bt.secondaryWeapon].range);
                 guns.push_back({(b.tileX + b.maxX) / 2, (b.tileY + b.maxY) / 2, static_cast<int>(r >> 5) + kStageMargin});
@@ -927,7 +932,7 @@ struct ModernAiController {
     bool hasRepairPad() const {
         const Side& sd = w.sides_[s];
         for (int i = sd.firstBuilding; i != -1; i = sd.nextObject(i))
-            if (T.buildings[sd.buildings[i].type].specialBehavior == building_behaviour::kRepairPad) return true;
+            if (!isSite(sd.buildings[i]) && T.buildings[sd.buildings[i].type].specialBehavior == building_behaviour::kRepairPad) return true;
         return false;
     }
 
@@ -960,6 +965,58 @@ struct ModernAiController {
             }
             w.orders_.push_back({World::Order::Move, s, u.index, slot[i].first, slot[i].second});
         }
+    }
+
+    bool neverMarches() const {
+        std::uint32_t first = 0;
+        std::memcpy(&first, A.raw.data() + 0xf10, 4);
+        return first >= 1000000000u;
+    }
+
+    bool hasBase(int o) const {
+        const Side& O = w.sides_[o & 7];
+        for (int i = O.firstBuilding; i != -1; i = O.nextObject(i))
+            if (O.buildings[i].state != 17 && !isWall(O.buildings[i])) return true;
+        return false;
+    }
+
+    // The target's base is gone: a wave that is still strong enough goes straight on to the nearest other enemy base
+    // (owner 2026-12-24, E6V1 in co-op: it destroyed the main player's base and went home, the partner's still
+    // standing). False: nobody else has a base, or the wave is too small or too weak for it (regroup as before).
+    bool advance() {
+        if (static_cast<int>(members.size()) < kMinWave) return false;
+        int cx = 0, cy = 0, next = -1, tx = 0, ty = 0;
+        armyCentre(cx, cy);
+        std::int64_t best = 0;
+        for (int o = 0; o < kMaxSides; ++o) {
+            if (o == s || o == a.targetSide || !w.sides_[o].participates || w.diplomacy_[s & 7][o] != 1 || !hasBase(o)) continue;
+            int x = 0, y = 0;
+            if (!sideCentre(o, x, y)) continue;
+            const std::int64_t d = static_cast<std::int64_t>(x - cx) * (x - cx) + static_cast<std::int64_t>(y - cy) * (y - cy);
+            if (next < 0 || d < best) { next = o; best = d; tx = x; ty = y; }
+        }
+        if (next < 0) return false;
+        const int r = baseRadius(next, tx, ty) + kThreatRadius;
+        if (outweighs(threatAt(tx, ty, r) + gunsAt(tx, ty, r), strengthOf(members) + alliesAt(cx, cy, kThreatRadius + 2), assaultRatio()))
+            return false;
+        dissolveFlanks();
+        a.targetSide = next;
+        a.targetX = tx;
+        a.targetY = ty;
+        placeStage(true);
+        if (stageAtHome()) return false;  // no quiet place to form up next to it
+        a.phase = 2;
+        a.phaseTick = a.legTick = w.gameTicks_;
+        a.wpX = cx;
+        a.wpY = cy;
+        nearestCell(a.wpX, a.wpY, 12, [&](int x, int y) { return passable(x, y); });
+        a.leg = a.legs = a.legsToStage = 0;
+        a.launched = static_cast<int>(members.size());  // (the losses of this attack count from here)
+        a.arrived = 0;
+        a.fallbacks = 0;
+        a.committed = 0;
+        a.stageReady = a.flankDone = 0;
+        return true;
     }
 
     // The staging point is held by an enemy army too strong to wait next to (the player parking it there): pick
@@ -1027,7 +1084,13 @@ struct ModernAiController {
     }
     // The wave size: the difficulty's (or the scaled one), grown by half after each fallback in a row (at most 2x).
     int waveWant() const {
-        const int base = a.scaleToPlayer ? scaledWave() : World::modernWaveSize(difficulty());
+        int base = a.scaleToPlayer ? scaledWave() : World::modernWaveSize(difficulty());
+        // A low-tech campaign force rarely fills a 30 or 50-unit
+        // skirmish wave. Use the commander's attack commitment here too.
+        if (w.playAsCommander(s) && !a.scaleToPlayer) {
+            const int cohort = 8 + 4 * std::clamp<int>(S.techLevel, 1, 9);
+            base = std::clamp(cohort * int(aiB(0xf3d)) / 100, kMinWave, base);
+        }
         return std::min(base * (10 + 5 * std::min(a.fallbacks, 2)) / 10, kMaxArmy);
     }
     // Fallbacks in a row after which a wave commits (Easy 3, Normal 2, Hard 1).
@@ -1363,8 +1426,8 @@ struct ModernAiController {
             const auto& bt = T.buildings[b.type];
             if (b.state == 17 || isWall(b)) continue;
             ++buildings;
-            yard = yard || bt.specialBehavior == building_behaviour::kConstructionYard;
-            if (bt.primaryWeapon < 0 || cheb((b.tileX + b.maxX) / 2, (b.tileY + b.maxY) / 2, hx, hy) > R) continue;
+            yard = yard || (bt.specialBehavior == building_behaviour::kConstructionYard && !isSite(b));
+            if (bt.primaryWeapon < 0 || isSite(b) || cheb((b.tileX + b.maxX) / 2, (b.tileY + b.maxY) / 2, hx, hy) > R) continue;
             const std::int64_t hp = std::max<std::int64_t>(bt.hitPoints, 1);
             defence += std::max<std::int64_t>(bt.costBuild, 50) * std::clamp<std::int64_t>(b.health, 0, hp) / hp;
         }
@@ -1516,9 +1579,145 @@ struct ModernAiController {
         return false;
     }
 
+    // The other squads retain their own targets and defence duties.
+    // Send at most half the available field force, never the base guard.
+    void returnSupportUnit(Unit& u) {
+        u.groupId = std::uint8_t(aiB(kNewUnitsGroup));
+        w.cancelAttackMove(s, u.index);
+        if (u.state == UnitState::Dead || u.health <= 0 ||
+            (u.flags & (unit_flags::kExcluded | unit_flags::kCarried | unit_flags::kDeviated)) ||
+            u.state == UnitState::MovingToRepairPad || u.state == UnitState::Repairing ||
+            u.state == UnitState::LeavingRepairPad) return;
+        int x = a.rallyX, y = a.rallyY;
+        if (a.phase == 0 || !passable(x, y)) {
+            if (!sideCentre(s, x, y)) return;
+            nearestCell(x, y, 8, [&](int tx, int ty) { return passable(tx, ty); });
+        }
+        if (passable(x, y)) w.orderMove(s, u.index, x, y);
+    }
+
+    void releaseSupport(AllyPlan& p) {
+        if (p.group >= 1 && p.group < 32) {
+            for (int i = S.firstUnit; i >= 0; i = S.nextObject(i)) {
+                Unit& u = S.units[i];
+                if (int(u.groupId) != p.group) continue;
+                returnSupportUnit(u);
+            }
+            freeGroup(p.group);
+        }
+        p.task = AllyCommand::None;
+        p.by = -1;
+        p.since = 0;
+        p.x = p.y = 0;
+        p.leader = kNoIndex;
+        p.recalled = false;
+    }
+
+    bool support(std::uint32_t now) {
+        using C = AllyCommand;
+        AllyPlan& p = w.allyPlans_[s];
+        if (p.aidSent && now - p.lastAid >= AllyPlan::kAid) {
+            p.lastAid = 0;
+            p.aidSent = false;
+        }
+        if (p.training != C::None && (!w.canAskAlly(p.trainFor, s) || now - p.trainSince >= AllyPlan::kTraining))
+            p.stopTraining();
+        if (p.task == C::None && p.by == -1 && p.group == -1) return false;
+        if (p.task == C::None || !w.canAskAlly(p.by, s) || now - p.since >= AllyPlan::kDuty) {
+            releaseSupport(p);
+            return false;
+        }
+        if (p.task == C::Retreat) {
+            // Call back the wave once, including any detached squad. Let
+            // it defend itself at home before allowing another launch.
+            if (p.group >= 0) {
+                const int by = p.by;
+                const auto since = p.since;
+                releaseSupport(p);
+                p.task = C::Retreat;
+                p.by = by;
+                p.since = since;
+            }
+            if (!p.recalled) {
+                collect();
+                regroup();
+                p.recalled = true;
+            }
+            if (now - p.since < 375) return true;
+            releaseSupport(p);
+            return false;
+        }
+        if (p.task == C::GuardBase && !sideCentre(p.by, p.x, p.y)) {
+            releaseSupport(p);
+            return false;
+        }
+        const bool escort = p.task == C::Follow || p.task == C::Escort;
+        if (escort) {
+            p.leader = w.allyLeader(p.by, p.task, p.x, p.y, p.leader);
+            if (p.leader == kNoIndex) {
+                releaseSupport(p);
+                return false;
+            }
+            const auto& u = w.sides_[p.by].units[p.leader];
+            if (!(u.flags & unit_flags::kCarried)) {
+                p.x = u.blockFromX;
+                p.y = u.blockFromY;
+            }
+        }
+        if (p.group < 0) p.group = allocGroup();
+        if (p.group < 0) return false;
+
+        std::vector<Unit*> squad, spare;
+        for (int i = S.firstUnit; i >= 0; i = S.nextObject(i)) {
+            Unit& u = S.units[i];
+            if (u.state == UnitState::Dead || u.health <= 0) continue;
+            if (int(u.groupId) == p.group) squad.push_back(&u);
+            else if ((int(u.groupId) == a.group || u.groupId == aiB(kNewUnitsGroup)) &&
+                     u.state != UnitState::AttackingUnit && u.state != UnitState::AttackingBuilding &&
+                     !(u.flags & unit_flags::kDeviated) && eligible(u)) spare.push_back(&u);
+        }
+        const int cap = p.task == C::Attack ? 6 : escort ? 3 : 4;
+        const int want = std::min(cap, int(squad.size() + spare.size()) / 2);
+        // A follow-up request may change an attack into a smaller escort.
+        while (int(squad.size()) > cap) {
+            returnSupportUnit(*squad.back());
+            squad.pop_back();
+        }
+        // Keep members until the assignment ends. Replacing the slowest
+        // soldier every refresh would leave a trail of scattered units.
+        for (Unit* u : spare) {
+            if (int(squad.size()) >= want) break;
+            u->groupId = std::uint8_t(p.group);
+            squad.push_back(u);
+        }
+        if (squad.empty()) return false;
+        int cx = p.x, cy = p.y;
+        if (escort) {
+            // Stay to one side to keep a refinery entrance or convoy clear.
+            cx += cx > w.width_ / 2 ? -3 : 3;
+        }
+        auto slots = formation(squad, cx, cy, a.targetX, a.targetY);
+        for (std::size_t i = 0; i < squad.size(); ++i) {
+            Unit& u = *squad[i];
+            if ((u.flags & (unit_flags::kExcluded | unit_flags::kDeviated)) || u.state == UnitState::MovingToRepairPad ||
+                u.state == UnitState::Repairing || u.state == UnitState::LeavingRepairPad) continue;
+            auto [x,y] = slots[i];
+            if (escort && cheb(x, y, p.x, p.y) <= 1)
+                nearestCell(x, y, 4, [&](int tx, int ty){ return cheb(tx, ty, p.x, p.y) >= 2 && passable(tx, ty); });
+            if (escort && cheb(u.blockFromX, u.blockFromY, p.x, p.y) <= 4 && !record(u)) continue;
+            if (u.state == UnitState::Moving && !record(u)) w.orderAttackMove(s, u.index, x, y);
+            else sendTo(u, x, y);
+        }
+        return false;
+    }
+
     void update() {
         if (((w.gameTicks_ + static_cast<std::uint32_t>(s) * 4) % kRefresh) != 0) return;
+        // A mission's garrison that must never march (FirstAttackBuildingDelay of a thousand million ticks: the
+        // mercenaries of E6V1 and E8V1) gets no army: its new soldiers stay with the original's guards.
+        if (a.group < 0 && neverMarches()) return;
         if (!ensureGroup()) return;
+        if (support(w.gameTicks_)) return;
         if (a.phase <= 1 || a.phase == 6) absorb();  // (units built during a wave wait in the new-units group for the next one)
         collect();
         const std::uint32_t now = w.gameTicks_;
@@ -1533,6 +1732,8 @@ struct ModernAiController {
             homeDefence(now);
             return;
         }
+        // Also with a few units of the target left: the bases first.
+        if (a.phase == 3 && a.targetSide >= 0 && !hasBase(a.targetSide) && advance()) return;
         if (a.phase >= 2 && (!targetValid() || members.empty())) {
             regroup(a.targetSide >= 0 && !sideAlive(a.targetSide) ? End::Won : End::Other);
             return;

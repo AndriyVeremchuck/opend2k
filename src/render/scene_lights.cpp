@@ -294,6 +294,41 @@ void LampBatch::pool(float x, float y, float z, float reach, std::uint32_t rgb, 
     lamps_.push_back(l);
 }
 
+constexpr float kBeamSpread = 0.42f, kTwinSpread = 0.33f, kTwinShare = 0.62f, kTwinToe = 0.07f;
+
+void LampBatch::twinCones(const float left[3], const float right[3], float len, float dx, float dy, std::uint32_t rgb, float a, float dz) {
+    // Turned a little outwards, so the two read as two; where they meet ahead they are as bright as the single beam.
+    const std::size_t first = lamps_.size();
+    for (int k = 0; k < 2; ++k) {
+        const float* p = k ? right : left;
+        const float t = k ? kTwinToe : -kTwinToe, c = std::cos(t), s = std::sin(t);
+        cone(p[0], p[1], std::max(2.0f, p[2]), len, dx * c - dy * s, dx * s + dy * c, kTwinSpread, rgb, a * kTwinShare, 3, 0, dz);
+    }
+    if (lamps_.size() == first + 2) lamps_[first].twin = 1, lamps_[first + 1].twin = 2;
+}
+
+// More than `most` vehicles with two beams: one beam each, from between their lamps (the cost of the old look).
+void LampBatch::joinTwins(std::size_t most) {
+    std::size_t pairs = 0;
+    for (const Lamp& l : lamps_) pairs += l.twin == 1;
+    if (pairs <= most) return;
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < lamps_.size(); ++i) {
+        Lamp l = lamps_[i];
+        if (l.twin == 1 && i + 1 < lamps_.size() && lamps_[i + 1].twin == 2) {
+            const Lamp& r = lamps_[++i];
+            l.x = (l.x + r.x) / 2, l.y = (l.y + r.y) / 2, l.z = (l.z + r.z) / 2;
+            const float dx = l.dirX + r.dirX, dy = l.dirY + r.dirY, d = std::max(1e-4f, std::sqrt(dx * dx + dy * dy));
+            l.dirX = dx / d, l.dirY = dy / d;
+            l.spread = kBeamSpread;
+            l.a /= kTwinShare;
+            l.twin = 0;
+        }
+        lamps_[out++] = l;
+    }
+    lamps_.resize(out);
+}
+
 void LampBatch::cone(float x, float y, float z, float len, float dx, float dy, float spread, std::uint32_t rgb, float a,
                        float prio, float width, float dz) {
     if (a < 0.01f) return;
@@ -389,6 +424,7 @@ void SceneLights::update(const game::World& w, const SceneLight& light, double t
             addVehicle(w, s, i, facing, k, time);
         }
     }
+    joinTwins(40);
     shadeUnderFlyers(w);
 }
 
@@ -445,7 +481,12 @@ void LampBatch::spriteLamps(int kind, int s, int i, float x, float y, float faci
     const float fx0 = x + dx * half, fy0 = y + dy * half;
     // Headlights: one beam on the ground ahead, two lamps.
     const std::uint32_t beam = soft_ ? kHeadSoft : kHead, lampC = soft_ ? kLampSoft : kHead;
-    cone(fx0, fy0, hz, reach, dx, dy, 0.42f, beam, 0.85f * k, 3, wide);
+    if (soft_) {
+        cone(fx0, fy0, hz, reach, dx, dy, kBeamSpread, beam, 0.85f * k, 3, wide);
+    } else {
+        const float l[3] = {fx0 - px * wide, fy0 - py * wide, hz}, r[3] = {fx0 + px * wide, fy0 + py * wide, hz};
+        twinCones(l, r, reach, dx, dy, beam, 0.85f * k);
+    }
     flare(fx0 + px * wide, fy0 + py * wide, hz, 5.5f, lampC, 0.75f * std::max(k, 0.25f));
     flare(fx0 - px * wide, fy0 - py * wide, hz, 5.5f, lampC, 0.75f * std::max(k, 0.25f));
     // Tail lights.
@@ -501,7 +542,19 @@ void LampBatch::modelLamps(int kind, int s, int i, float facing, float k, double
         float wide = 0;  // half the spread of the lamps across the beam
         for (const auto& p : q) wide = std::max(wide, std::abs((p.x - cx / n) * -by + (p.y - cy / n) * bx));
         const float reach = kind == kUsmall ? 64.0f : kind == kUmedium ? 80.0f : 92.0f;
-        cone(cx / n, cy / n, std::max(2.0f, cz / n), reach, bx, by, 0.42f, soft_ ? kHeadSoft : kHead, 0.85f * k, 3, wide, bz);
+        if (soft_ || wide < 1.0f) {  // (one lamp, or lamps in line: one beam)
+            cone(cx / n, cy / n, std::max(2.0f, cz / n), reach, bx, by, kBeamSpread, soft_ ? kHeadSoft : kHead, 0.85f * k, 3, wide, bz);
+        } else {
+            // The outermost lamp on either side.
+            const EffectAnchor *l = &q[0], *r = &q[0];
+            const auto across = [&](const EffectAnchor& p) { return p.x * -by + p.y * bx; };  // to the right
+            for (const auto& p : q) {
+                if (across(p) < across(*l)) l = &p;
+                if (across(p) > across(*r)) r = &p;
+            }
+            const float lp[3] = {l->x, l->y, l->z}, rp[3] = {r->x, r->y, r->z};
+            twinCones(lp, rp, reach, bx, by, kHead, 0.85f * k, bz);
+        }
     }
     if (named("fx_light_tail", q))  // small red points, no light thrown on the ground (owner 2026-11-14)
         for (const auto& p : q) flare(p.x, p.y, p.z, 3.5f * p.size, kTail, 0.8f * std::max(k, 0.3f), kPull, &p, -1);
@@ -594,13 +647,13 @@ float buildingGlow(const game::World& w, const formats::Templates& T, int s, int
     if (lamps <= 0.001f || s < 0 || s >= int(w.sides().size())) return 0;
     const auto& side = w.sides()[std::size_t(s)];
     const auto& b = side.buildings[std::size_t(i)];
-    if (!b.alive || b.state == 17 || (b.flags & 0x100006) || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return 0;
+    if (!b.alive || b.state == 17 || (b.flags & (0x100000 | game::building_flags::kRising)) || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return 0;
     const auto& t = T.bin.buildings[b.type];
     const int g = t.buildingGroup;
     const bool windTrap = g >= 0 && g < formats::kMaxBuildingTypes && has(T.bin.buildingGroupNames[g], "WIND");
     const float ph = hashPhase(s * 131 + i, b.type);
     float k = 0.25f + 0.95f * lamps;
-    if (t.hitPoints > 0 && b.health * 2 < std::int32_t(t.hitPoints)) k *= sputter(time, ph);
+    if (t.hitPoints > 0 && b.health * 2 < game::wholeHealth(b, std::int32_t(t.hitPoints))) k *= sputter(time, ph);
     if (windTrap && dayPulse) {
         if (side.powerPercent == 0) return 0;
         // The rhythm of the original's working animation (UpdateBuilding: animCounter runs over
@@ -661,8 +714,8 @@ bool starportLanding(const game::World& w, const formats::Templates& T, int s, i
     const auto& side = w.sides()[std::size_t(s)];
     if (side.primaryBuilding[7] == game::kNoIndex || side.primaryBuilding[7] % side.poolSize() != i) return false;
     const auto& b = side.buildings[std::size_t(i)];
-    if (!b.alive || b.state == 17 || (b.flags & 0x6) || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return false;
-    if (b.health * 2 < std::int32_t(T.bin.buildings[b.type].hitPoints)) return false;
+    if (!b.alive || b.state == 17 || (b.flags & game::building_flags::kRising) || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return false;
+    if (b.health * 2 < game::wholeHealth(b, std::int32_t(T.bin.buildings[b.type].hitPoints))) return false;
     // The drop point (CSide__UpdateDeliveries: posX / 32 + 1, posY / 32 - 2 = the 3 x 3's centre cell).
     const float px = float(b.tileX * 32 + 48), py = float(b.tileY * 32 + 48);
     float best = -1;
@@ -730,6 +783,7 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
         }
         return;
     }
+    if (game::isSite(b) && !dropIn_) return;
     // Under construction (build-up running): no lamps yet. Low power: dimmed, with a slow brownout sag now and then.
     float kk = k;
     if (side.powerPercent < 100) kk *= 0.5f * brownout(time, hashPhase(i, s));
@@ -1012,10 +1066,11 @@ void SceneLights::draw2D(const Camera& cam, int viewW, int viewH, Which which) {
         } else {
             const float w = R * std::tan(l.spread);
             const float fx = l.dirX, fy = l.dirY, nx = -fy, ny = fx;
-            const SDL_FPoint p[4] = {{sx - nx * w, sy - ny * w},
+            const float ay = sy - l.z * zm;  // it leaves the lamp itself, not the ground below it
+            const SDL_FPoint p[4] = {{sx - nx * w, ay - ny * w},
                                      {sx + fx * R - nx * w, sy + fy * R - ny * w},
                                      {sx + fx * R + nx * w, sy + fy * R + ny * w},
-                                     {sx + nx * w, sy + ny * w}};
+                                     {sx + nx * w, ay + ny * w}};
             for (int k = 0; k < passes; ++k) quad(vCone_, p, c);
             const float va = std::min(1.0f, l.a) * 0.16f;
             quad(vConeAdd_, p, SDL_FColor{l.r * va, l.g * va, l.b * va, 1});

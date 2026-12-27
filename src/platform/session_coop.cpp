@@ -83,11 +83,16 @@ bool Session::giveSelectedTo(int side) {
     if (!world_ || side < 0 || myEndState() != game::GameEnd::None) return false;
     const std::vector<int> units = selectedTransferable();
     if (units.empty()) {
-        coopNotice(tr("Select your ground units first (not aircraft or the MCV)"), 3000);
+        coopNotice(world_->skirmish ? tr("Select your ground units first")
+                                    : tr("Select your ground units first (not aircraft or the MCV)"), 3000);
         return false;
     }
     const int n = world_->orderGiveUnits(playerSide_, side, units);
-    if (n <= 0) return false;
+    if (n <= 0) {
+        if (world_->skirmish && world_->canGiveUnits(playerSide_, side))
+            coopNotice(tr("Keep at least one ground unit or building"), 3500);
+        return false;
+    }
     coopNotice(trf("%d unit(s) given to %s", n, sideOwnerName(side).c_str()), 4000);
     return true;
 }
@@ -193,10 +198,11 @@ void Session::drawCoopNotices(Ui& ui) {
     const float s = std::max(1.0f, Ui::bodyScaleFor(ow, oh));
     float y = oh * 0.60f;
     const float lineH = ui.textHeight(s) + 6 * s;
-    const float maxW = std::min(ow * 0.55f, 640 * s);
+    const auto bounds = overlayBounds(ow, oh);
+    const float maxW = std::min(bounds.width() * 0.55f, 640 * s);
     for (const NetNotice& n : netNotices_) {
         const std::string t = ui.ellipsize(n.text, maxW - 16 * s, s);
-        const SDL_FRect r{12 * s, y, ui.textWidth(t, s) + 16 * s, lineH};
+        const SDL_FRect r{bounds.left + 12 * s, y, ui.textWidth(t, s) + 16 * s, lineH};
         ui.fill(r, Colour{20, 13, 8, 190});
         ui.fill({r.x, r.y, 3 * s, r.h}, Colour{230, 160, 60, 255});
         ui.text(t, r.x + 9 * s, r.y + 3 * s, Colour{255, 232, 180, 255}, s);
@@ -286,7 +292,7 @@ bool Session::coopRadarPoint(float sx, float sy, float& wx, float& wy) const {
 }
 
 void Session::coopPing(float wx, float wy, const net::PingMark& mark) {
-    if (!mapPingsAvailable()) return;
+    if (!humanPingsAvailable()) return;
     auto& ns = *net_->session;
     if (!ns.sendPing(int(wx), int(wy), mark)) {
         if (mark.kind != net::PingKind::Point) coopNotice(render::tr("Wait a moment before calling again"), 1200);

@@ -43,9 +43,9 @@ std::string trim(std::string s) {
 bool weldFlash(const game::World& w, const game::Building& b, const formats::Templates& t, int anchors, WeldFlash& out) {
     if (anchors <= 0 || !b.alive || b.state == 17 || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return false;
     const std::uint32_t f = b.flags;
-    if ((f & 0x6) || !(f & 0x30) || !(f & 0x40)) return false;  // build-up / selling; not animating
+    if ((f & game::building_flags::kRising) || !(f & 0x30) || !(f & 0x40)) return false;  // build-up / selling; not animating
     const auto& bt = t.bin.buildings[b.type];
-    if (b.health * 2 < static_cast<std::int32_t>(bt.hitPoints)) return false;
+    if (b.health * 2 < game::wholeHealth(b, std::int32_t(bt.hitPoints))) return false;
     const int a = bt.buildingAnimation;
     if (a >= formats::kMaxBuildingTypes) return false;
     // The overlay frame as MapRenderer::drawBuilding picks it (speed of template index a).
@@ -73,8 +73,8 @@ bool weldFlash(const game::World& w, const game::Building& b, const formats::Tem
 bool workLamps(const game::World& w, const game::Building& b, const formats::Templates& t, int anchors, float* a) {
     if (anchors <= 0 || !b.alive || b.state == 17 || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return false;
     const std::uint32_t f = b.flags;
-    if ((f & 0x6) || !(f & 0x30)) return false;  // build-up / selling; not working
-    if (b.health * 2 < static_cast<std::int32_t>(t.bin.buildings[b.type].hitPoints)) return false;
+    if ((f & game::building_flags::kRising) || !(f & 0x30)) return false;  // build-up / selling; not working
+    if (b.health * 2 < game::wholeHealth(b, std::int32_t(t.bin.buildings[b.type].hitPoints))) return false;
     const int n = std::min(anchors, kMaxWorkLamps);
     // The chase steps every 4 ticks; each building starts at its own lamp (index hash).
     const std::uint32_t step = w.gameTicks() / 4u + mix(std::uint32_t(b.side) * 131u + std::uint32_t(b.index)) % 64u;
@@ -87,9 +87,9 @@ bool workLamps(const game::World& w, const game::Building& b, const formats::Tem
 bool launchFlame(const game::World& w, const game::Building& b, const formats::Templates& t, float& a, float& size) {
     if (!b.alive || b.state == 17 || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return false;
     const std::uint32_t f = b.flags;
-    if ((f & 0x6) || !(f & 0x30) || !(f & 0x40)) return false;
+    if ((f & game::building_flags::kRising) || !(f & 0x30) || !(f & 0x40)) return false;
     const auto& bt = t.bin.buildings[b.type];
-    if (b.health * 2 < static_cast<std::int32_t>(bt.hitPoints)) return false;
+    if (b.health * 2 < game::wholeHealth(b, std::int32_t(bt.hitPoints))) return false;
     const int an = bt.buildingAnimation;
     if (an >= formats::kMaxBuildingTypes) return false;
     const int frames = int(t.bin.buildingAnimationFrames[an]);
@@ -133,13 +133,13 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
         float scale = 1, yawDeg = 0, y = 0;
         std::vector<Point> pts;  // glb coordinates (x east, y up, z south; tiles) in dx / z / dy
         std::vector<Point> lights;  // fx_light* (vehicles), the same layout
-        std::vector<Point> muzzles;  // fx_muzzle* (vehicles), the same layout
+        std::vector<Point> muzzles;  // fx_muzzle* (vehicles and towers), the same layout
         std::vector<std::uint8_t> muzzleTurret;  // per muzzle: "turret" (turns with the turret)
         float pivot[3] = {0, 0, 0};  // turret_pivot (glb axes)
         float dy2d = 0;  // vehicles: px the rendered frames draw the model origin below the unit position
         bool overlayOff = false, overlayKeep = false;  // buildings: overlay = off | keep
         std::uint8_t glow = 0;                       // glow = blink (1) | pulse (2)
-        bool hasScale = false, hasDy2d = false;      // (2d. sections: which of these were given)
+        bool hasScale = false, hasDy2d = false, hasPivot = false;      // (2d. sections: which of these were given)
     };
     std::map<std::string, Section> secs, secs2d;
     {
@@ -179,7 +179,7 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
                 p.name = k.substr(7);
                 if (std::sscanf(val.c_str(), "%f %f %f %f", &p.dx, &p.z, &p.dy, &p.size) >= 3) s.pts.push_back(p);
             } else if (k == "turret_pivot") {
-                std::sscanf(val.c_str(), "%f %f %f", &s.pivot[0], &s.pivot[1], &s.pivot[2]);
+                s.hasPivot = std::sscanf(val.c_str(), "%f %f %f", &s.pivot[0], &s.pivot[1], &s.pivot[2]) == 3;
             } else if (k.rfind("anchor.fx_muzzle", 0) == 0) {
                 Point p;
                 p.name = k.substr(7);
@@ -200,6 +200,7 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
         Section& s = secs[name];
         if (o.hasScale) s.scale = o.scale;
         if (o.hasDy2d) s.dy2d = o.dy2d;
+        if (o.hasPivot) std::copy_n(o.pivot, 3, s.pivot);
         if (!o.pts.empty()) s.pts = o.pts;
         if (!o.lights.empty()) s.lights = o.lights;
         if (!o.muzzles.empty()) s.muzzles = o.muzzles, s.muzzleTurret = o.muzzleTurret;
@@ -237,7 +238,14 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
         const float oz = n ? (float(sy) / float(n) + 0.5f) * 32 : float(bt.artHeight) * 0.5f;
         auto place = [&](const Section& s, std::vector<Point>& dst) {
             const float yr = s.yawDeg * 3.14159265f / 180.0f, cy = std::cos(yr), sn = std::sin(yr);
-            for (Point p : s.pts) {
+            auto add = [&](Point p, bool onTurret) {
+                if (onTurret) {
+                    const float rx = (p.dx - s.pivot[0]) * s.scale, rz = (p.dy - s.pivot[2]) * s.scale;
+                    p.armX = 32 * (rx * cy - rz * sn);
+                    p.armZ = 32 * (rx * sn + rz * cy);
+                    p.dx = s.pivot[0];
+                    p.dy = s.pivot[2];
+                }
                 // models.ini adjust: scale, yaw (clockwise from above: east -> south), lift.
                 const float X = p.dx * s.scale, Y = p.z * s.scale + s.y, Z = p.dy * s.scale;
                 const float x = X * cy - Z * sn, z = X * sn + Z * cy;
@@ -247,7 +255,11 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
                 p.z = 32.0f * Y * ce;
                 dst.push_back(p);
                 any = true;
-            }
+            };
+            for (const Point& p : s.pts) add(p, false);
+            if (bt.barrelArt >= 0 && bt.barrelArt < formats::kMaxBuildingArt &&
+                pack->hasFrame(t.buildingArtFirstFrame[std::size_t(bt.barrelArt)] + 1))
+                for (std::size_t m = 0; m < s.muzzles.size(); ++m) add(s.muzzles[m], s.muzzleTurret[m]);
             std::sort(dst.begin(), dst.end(), [](const Point& a, const Point& b) { return a.name < b.name; });
         };
         place(it->second, types_[std::size_t(i)]);
@@ -262,7 +274,7 @@ void PackAnchors::load(const ArtPack* pack, const formats::Templates& t) {
         }
     }
     if (!any) types_.clear();
-    else SDL_Log("Art pack: building anchors (fx_weld, fx_landing, fx_work, fx_launch, fx_fire) from models.ini");
+    else SDL_Log("Art pack: building anchors (fx_weld, fx_landing, fx_work, fx_launch, fx_fire, fx_muzzle) from models.ini");
     if (!anyFlag) overlayOff_.clear(), glowBlink_.clear(), overlayKeep_.clear();
     // Original overlays still drawn over a redesigned main frame (the pack has none of the overlay's
     // frames and the building neither replaces it by weld flashes nor switches it off): a hint for
@@ -370,7 +382,7 @@ bool PackAnchors::buildingAnchors(const game::World& w, int side, int building, 
     out.clear();
     if (types_.empty() ||
         (prefix.rfind("fx_weld", 0) != 0 && prefix.rfind("fx_landing", 0) != 0 && prefix.rfind("fx_work", 0) != 0 &&
-         prefix.rfind("fx_launch", 0) != 0 && prefix.rfind("fx_fire", 0) != 0) ||
+         prefix.rfind("fx_launch", 0) != 0 && prefix.rfind("fx_fire", 0) != 0 && prefix.rfind("fx_muzzle", 0) != 0) ||
         side < 0 || side >= int(w.sides().size()))
         return false;
     const auto& sd = w.sides()[std::size_t(side)];
@@ -378,11 +390,19 @@ bool PackAnchors::buildingAnchors(const game::World& w, int side, int building, 
     const game::Building& b = sd.buildings[std::size_t(building)];
     if (b.type < 0 || b.type >= int(types_.size())) return false;
     // An Emperor-owned barracks drawn with the pack's EMPEROR_BARRACKS frames: that model's anchors.
-    const bool emp = sd.house == ArtPack::kEmperorHouse && std::size_t(b.type) < emperorTypes_.size() &&
+    const bool emp = game::looksImperial(b, sd.house) && std::size_t(b.type) < emperorTypes_.size() &&
                      !emperorTypes_[std::size_t(b.type)].empty();
     for (const Point& p : (emp ? emperorTypes_ : types_)[std::size_t(b.type)])
-        if (p.name.compare(0, prefix.size(), prefix) == 0)
-            out.push_back(EffectAnchor{float(b.tileX * 32) + p.dx, float(b.tileY * 32) + p.dy, p.z, p.size});
+        if (p.name.compare(0, prefix.size(), prefix) == 0) {
+            float x = float(b.tileX * 32) + p.dx, y = float(b.tileY * 32) + p.dy;
+            if (p.armX || p.armZ) {
+                // Same rotation as blender_render.set_angle, around the stationary turret bearing.
+                const float a = float(b.facing & 31) * (2 * 3.14159265f / 32), c = std::cos(a), sn = std::sin(a);
+                x += p.armX * c - p.armZ * sn;
+                y += (p.armX * sn + p.armZ * c) * .70710678f;  // sin(45 degrees)
+            }
+            out.push_back(EffectAnchor{x, y, p.z, p.size});
+        }
     return !out.empty();
 }
 

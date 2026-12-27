@@ -35,6 +35,8 @@ struct SDL_Renderer;
 struct SDL_Texture;
 struct SDL_Vertex;
 
+namespace d2k::render3d::sandworm { class Sequence; }
+
 namespace d2k::render {
 
 class MuzzleTips;
@@ -118,6 +120,7 @@ public:
     // off the walls, the earth heaped round the edge (render/effects_rise.cpp). Set before update().
     void setRise(const RiseSource* s) { rise_ = s; }
     void setEpicSandworm(bool on) { epicSandworm_ = on; }
+    void setBreaches2D(const render3d::sandworm::Sequence* s) { breaches2D_ = s; }
     // Particle density of the continuous emitters (building fires): 1 = High, less on lower Quality
     // presets (phones). Set before update().
     void setDetail(float d) { detail_ = std::clamp(d, 0.25f, 1.0f); }
@@ -680,6 +683,8 @@ private:
         bool seen = false, visible = false;
     };
     bool epicSandworm_ = false;
+    const render3d::sandworm::Sequence* breaches2D_ = nullptr;  // borrowed only for the effects update
+    bool wormSurfaced(int side, int index) const;
     std::vector<WormLook> worms_;
     float sandLift(float x, float y) const;
     void updateWorms(const game::World& w, const TileAtlas& atlas, float dt, const Camera& cam, int viewW, int viewH,
@@ -692,7 +697,7 @@ private:
     void spawnWormArc(float x, float y);
     void updateWormArcs(float dt);
     void spawnWormStrike(const game::World& w, const TileAtlas& atlas, float x, float y, const Camera& cam, int viewW,
-                         int viewH);
+                         int viewH, bool debris);
     void spawnWormDust(const game::World& w, const TileAtlas& atlas, float x, float y);
     void bloomMarks();
     // Drop-in build-up (render/effects_dropin.cpp).
@@ -760,19 +765,20 @@ private:
     const MuzzleTips* tips_ = nullptr;        // setMuzzleTips
     bool vehicleAnim_ = false;                // setVehicleAnimation
     const SmoothDrive* drive_ = nullptr;      // setDrive
-    // Per unit slot: the shots fired (alternates between a unit's guns) and where the last one
+    // Per firer slot: the shots fired (alternate between guns or pods) and where the last one
     // left (the bullet that follows starts drawn there).
     struct LastShot {
         std::uint32_t tick = 0;
         std::uint16_t count = 0;
-        bool valid = false, pairedFlash = false;
+        game::SlotKind kind = game::SlotKind::Free;
+        bool pairedFlash = false;
         EffectAnchor at;
     };
     std::array<std::vector<LastShot>, game::kMaxSides> lastShot_;
     mutable std::vector<EffectAnchor> muzzleTmp_;
-    // The barrel tips of unit `unit` of side `s` as drawn this frame (3D models' / rendered pack's
+    // Barrel tips of the firing unit or tower as drawn this frame (3D models' / rendered pack's
     // fx_muzzle anchors, else the measured original sprites, infantry: the rifle); false = unknown.
-    bool muzzlePoints(const game::World& w, int s, int unit, std::vector<EffectAnchor>& out) const;
+    bool muzzlePoints(const game::World& w, int s, int firer, std::vector<EffectAnchor>& out) const;
     float trauma_ = 0, shakeX_ = 0, shakeY_ = 0;
     // Frame vertex batches.
     std::vector<SDL_Vertex> vAlpha_, vAdd_, vLight_, vGround_;

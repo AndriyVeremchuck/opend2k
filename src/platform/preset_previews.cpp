@@ -1,4 +1,5 @@
 #include "platform/preset_previews.hpp"
+#include "formats/mod_layer.hpp"
 
 #include "formats/io.hpp"
 #include "formats/json.hpp"
@@ -13,6 +14,7 @@
 #include "render/hdr.hpp"
 #include "render/ttf_font.hpp"
 #include "render/ui_text.hpp"
+#include "render3d/gpu.hpp"
 #include "render3d/models.hpp"
 #include "render3d/terrain_v2.hpp"
 
@@ -24,6 +26,7 @@
 #include <set>
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -34,7 +37,7 @@ namespace {
 
 // Bump when the scene, its framing or anything else that changes every picture changes: the
 // cached PNGs are then remade.
-constexpr int kSceneVersion = 2;  // 2: close-ups without the empty band (3D), the shipped set
+constexpr int kSceneVersion = 3;  // 3: capture the revealed scene without the real-time shroud fade
 constexpr int kW = 640, kH = 400;   // the preview frame (output pixels, 1 per point)
 constexpr int kSceneTicks = 45;     // simulated before the warm-up frames
 constexpr int kWarmupFrames = 10;   // drawn (one tick each) before the capture: effects running
@@ -276,7 +279,10 @@ void GraphicsPreviews::setData(const std::string& dataDir, const std::string& la
     jobs_.clear();
     dataDir_ = dataDir;
     languageKey_ = languageKey;
-    cacheDir_ = cacheDir;
+    // A modded scene cannot reuse a stock preview or overwrite the player's clean cache.
+    const bool modded = formats::userMods()->appliesTo(dataDir);
+    cacheDir_ = modded ? std::string() : cacheDir;
+    if (modded) shippedOn_ = false;
     textLanguage_ = textLanguage.empty() ? "en" : textLanguage;
     if (envLoad_.valid()) envLoad_.wait();
     envLoad_ = {};
@@ -296,8 +302,7 @@ bool GraphicsPreviews::presetSettings(int preset, const Settings& current, Setti
     const auto p = static_cast<Settings::GraphicsPreset>(std::clamp(preset, 0, 3));  // (3 = 3D Classic)
     out.applyPreset(p);
     if (!Settings::isThreeDPreset(p)) return true;
-    // 3D / 3D Classic: the models of the chosen model pack, else the first installed one.
-    out.models3d = Settings::Models3D::New;
+    // Both 3D presets need the pack. Keep the model source selected by the preset.
     if (render3d::ModelRenderer::packPath(out.modelPack).empty()) out.modelPack.clear();
     return !render3d::ModelRenderer::packPath(out.modelPack).empty();
 }
@@ -307,7 +312,8 @@ Settings GraphicsPreviews::standardScene(const Settings& current) {
     d.dataDir = current.dataDir;
     d.artPack = current.artPack;
     d.modelPack = current.modelPack;
-    d.ps1Image = current.ps1Image;
+    d.ps1Image = current.ps1ModelImage();
+    d.ps1ModelsReady = current.ps1ModelsReady;
     d.deviceProfile = current.deviceProfile;
     Settings enhanced, out;
     presetSettings(1, d, enhanced);
@@ -349,7 +355,7 @@ const std::string& GraphicsPreviews::cachedStamp(const std::string& what, bool m
 }
 
 std::string GraphicsPreviews::keyOf(const Settings& s, PreviewShot shot) const {
-    std::string k = "v" + std::to_string(kSceneVersion) + "|" + dataDir_ + "|" + stamp(fs::path(formats::dataSubdir(dataDir_, "maps")) / kMap) +
+    std::string k = "v" + std::to_string(kSceneVersion) + "|" + dataDir_ + "|" + stamp(formats::findGameFile(formats::dataSubdir(dataDir_, "maps"), kMap)) +
                     "|" + languageKey_ + "|" + std::to_string(int(shot)) + "|" + Settings::graphicsName(s.graphics);
     if (!s.enhanced()) return k;
     auto add = [&](const std::string& v) { k += "|" + v; };
@@ -361,7 +367,7 @@ std::string GraphicsPreviews::keyOf(const Settings& s, PreviewShot shot) const {
         add(std::to_string(int(s.terrain3d)) + std::to_string(int(s.shadows3d)) + "m" + std::to_string(s.msaa) + "a" +
             std::to_string(s.aniso));
         add(std::string(Settings::models3dName(s.models3d)) + ":" +
-            (s.models3d == Settings::Models3D::Ps1 ? s.ps1Image
+            (s.models3d == Settings::Models3D::Ps1 ? s.ps1ModelImage()
              : s.models3d == Settings::Models3D::New ? cachedStamp(s.modelPack, true) : std::string()));
     } else {
         add("t" + std::to_string(int(s.terrain2d)));
@@ -400,8 +406,7 @@ GraphicsPreviews::Picture GraphicsPreviews::preset(int preset, const Settings& c
     }
     Picture p = picture(s, PreviewShot::Overview, prefetch);
     if (p.unavailable && !liveAllowed(s)) {
-        // A "lite" device renders no previews itself: the shipped picture of the preset as a standard
-        // device has it (the same look but the lite profile's terrain / quality) rather than none.
+        // No live rendering. First try an exact cache hit for the standard profile.
         Settings standard = current;
         standard.deviceProfile = "standard";
         Settings s2;
@@ -409,7 +414,14 @@ GraphicsPreviews::Picture GraphicsPreviews::preset(int preset, const Settings& c
             noLive_ = true;
             const Picture p2 = picture(s2, PreviewShot::Overview, prefetch);
             noLive_ = false;
-            if (p2.tex) return p2;
+            if (p2.tex || p2.pending) return p2;
+            if (!prefetch) {
+                // A pack update changes its fingerprint. Preset cards can still use a
+                // representative shipped image. Custom comparisons stay exact. The
+                // shipped Classic terrain close-up shows the original tiles.
+                const bool classic = s2.threeD() && s2.terrain3d == Settings::Terrain3D::Tiles;
+                standIn(p, s2, classic ? PreviewShot::Terrain : PreviewShot::Overview);
+            }
         }
     }
     return p;
@@ -420,7 +432,21 @@ GraphicsPreviews::Picture GraphicsPreviews::preset(int preset, const Settings& c
 // 2.4 GB Android TV the welcome page's Enhanced picture (no shipped picture for the lite profile's
 // settings) ran the TV out of memory (kernel OOM, the system UI restarted). Shipped / cached pictures only.
 bool GraphicsPreviews::liveAllowed(const Settings& s) const {
+    // A standard-profile Adreno 619 also stalled in 3D and lost its Vulkan
+    // device in the Enhanced preview (#73). No hidden games on Android.
+    if (render3d::gpuAndroidLimits()) return false;
     return sync_ || (!noLive_ && s.deviceProfile != "lite");
+}
+
+// Android can reuse a shipped Custom comparison after a pack update only
+// when the scene, pack names and every setting still match. Keep "@missing".
+static std::string withoutPackVersions(std::string key) {
+    for (std::size_t pos = 0; (pos = key.find('@', pos)) != std::string::npos;) {
+        const auto end = key.find_first_not_of("0123456789abcdef", ++pos);
+        const auto n = (end == std::string::npos ? key.size() : end) - pos;
+        if (n == 16 && (end == std::string::npos || key[end] == '|')) key.erase(pos, n);
+    }
+    return key;
 }
 
 GraphicsPreviews::Picture GraphicsPreviews::picture(const Settings& s, PreviewShot shot, bool prefetch) {
@@ -435,7 +461,7 @@ GraphicsPreviews::Picture GraphicsPreviews::picture(const Settings& s, PreviewSh
     if (it == entries_.end()) {
         // A shipped picture? (Its key needs the Env - pack fingerprints, the map's hash - read on a
         // worker thread when the data folder is set: a moment of "pending" at most.)
-        std::string shippedFile;
+        std::string shippedFile, similar;
         if (shippedOn_ && !shipped_.empty()) {
             const std::string sk = shippedKeyOf(s, shot);
             if (sk.empty()) {
@@ -444,6 +470,12 @@ GraphicsPreviews::Picture GraphicsPreviews::picture(const Settings& s, PreviewSh
                 return p;
             }
             if (auto f = shipped_.find(sk); f != shipped_.end()) shippedFile = f->second;
+            else if (render3d::gpuAndroidLimits()) {
+                const auto want = withoutPackVersions(sk);
+                for (const auto& [candidate, file] : shipped_) {
+                    if (withoutPackVersions(candidate) == want) { similar = file; break; }
+                }
+            }
         }
         trimMemory();
         it = entries_.emplace(key, Entry{}).first;
@@ -454,6 +486,7 @@ GraphicsPreviews::Picture GraphicsPreviews::picture(const Settings& s, PreviewSh
             std::error_code ec;
             if (fs::exists(f, ec)) startLoad(e, f, false);
         }
+        if (e.shipped.empty()) e.shipped = similar;  // the exact disk cache takes priority
     }
     Entry& e = it->second;
     if (!e.tex && !e.load && !e.shipped.empty()) {
@@ -544,7 +577,7 @@ bool GraphicsPreviews::takeLoad(Entry& e) {
         if (e.tex) SDL_SetTextureScaleMode(e.tex, SDL_SCALEMODE_LINEAR);
     }
     if (!e.tex) {
-        SDL_Log("Graphics previews: %s: unreadable (rendering it instead)", file.c_str());
+        SDL_Log("Graphics previews: %s: unreadable", file.c_str());
         if (shipped) e.shipped.clear();
     }
     return true;
@@ -570,7 +603,11 @@ void GraphicsPreviews::standIn(Picture& p, const Settings& s, PreviewShot shot) 
     if (found->second.empty()) return;
     Entry& e = standIns_[found->second];
     if (!e.tex && !e.load && !e.failed) startLoad(e, found->second, false);
-    if (e.load && !takeLoad(e)) return;
+    if (e.load && !takeLoad(e)) {
+        p.unavailable = false;
+        p.pending = true;
+        return;
+    }
     if (!e.tex) {
         e.failed = true;
         return;
@@ -578,6 +615,7 @@ void GraphicsPreviews::standIn(Picture& p, const Settings& s, PreviewShot shot) 
     p.tex = e.tex;
     p.w = e.w;
     p.h = e.h;
+    p.unavailable = false;
 }
 
 std::string closestShippedKey(const std::string& key, const std::unordered_map<std::string, std::string>& shipped) {
@@ -648,6 +686,7 @@ bool GraphicsPreviews::ensureSession(const Settings& first, bool block) {
     settings_ = first;
     SessionConfig cfg;
     cfg.presetPreview = true;
+    cfg.waitForModels = true;
     cfg.outputW = kW;
     cfg.outputH = kH;
     cfg.ticks = kSceneTicks;
@@ -1004,6 +1043,12 @@ std::string GraphicsPreviews::packFingerprint(const std::string& packDir) {
                 if (!it.is_regular_file(ec)) return;
                 const std::string name = it.path().filename().string();
                 if (name == ".DS_Store") return;
+                // The download omits development copies of the old simplified meshes.
+                // Keep counting a legacy fallback when no replacement level file exists.
+                if ((name.ends_with("_lod1.glb") || name.ends_with("_lod1.sides")) && std::string_view(sub) == "models") {
+                    const auto levels = it.path().parent_path() / (name.substr(0, name.rfind("_lod1.")) + ".lods");
+                    if (fs::is_regular_file(levels, ec)) return;
+                }
                 files.emplace_back(it.path().lexically_relative(root).generic_string(), it.file_size(ec));
             },
             fs::directory_options::follow_directory_symlink);
@@ -1072,9 +1117,9 @@ bool GraphicsPreviews::envReady(bool block) {
             e.generation = gen;
             // The scene's map and its mission file (tileset, houses), found as loadGameData finds them.
             const std::string maps = formats::dataSubdir(dataDir, "maps"), missions = formats::dataSubdir(dataDir, "Missions");
-            std::string map = formats::findFileNoCase(maps, kMap);
-            if (map.empty()) map = formats::findFileNoCase(missions, kMap);
-            const std::string mis = formats::findFileNoCase(maps, kMis);
+            std::string map = formats::findGameFile(maps, kMap);
+            if (map.empty()) map = formats::findGameFile(missions, kMap);
+            const std::string mis = formats::findGameFile(maps, kMis);
             e.mapHash = map.empty() ? "none" : hex64(fnv1a(readFile(map) + "|" + (mis.empty() ? std::string() : readFile(mis))));
             // Every installed pack, from the folder the game uses for that name (the first search dir).
             for (const auto& d : render::ArtPack::searchDirs()) {
@@ -1118,8 +1163,7 @@ std::string GraphicsPreviews::shippedKeyOf(const Settings& s, PreviewShot shot) 
         add("t3d" + std::to_string(int(s.terrain3d)) + (s.terrain3d != Settings::Terrain3D::Tiles ? assets : "") + "sh" +
             std::to_string(int(s.shadows3d)) + "m" + std::to_string(s.msaa) + "a" + std::to_string(s.aniso));
         if (s.models3d == Settings::Models3D::Ps1) {
-            std::error_code ec;
-            add(std::string("ps1:") + (!s.ps1Image.empty() && fs::exists(s.ps1Image, ec) ? "disc" : "none"));
+            add(std::string("ps1:") + (s.ps1ModelsReady ? "disc" : "none"));
         } else {
             const std::string dir = render3d::ModelRenderer::packPath(s.modelPack);
             const std::string name = dir.empty() ? std::string() : fs::path(dir).filename().string();

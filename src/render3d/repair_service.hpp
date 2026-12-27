@@ -20,6 +20,7 @@ struct Visit {
 struct Cycle {
     float travel = 0, clock = 0, lift = 0;
     bool working = false;
+    std::uint32_t seed = 0;  // this visit's own order of the welds
     void update(Visit car, std::uint32_t tick, float dt);
 
 private:
@@ -45,11 +46,12 @@ struct Apron {
     Vec3 origin;
     float scale = 0;
 };
-using Points = std::array<Vec3, 3>;
+using Side = std::array<Vec3, 3>;
+using Points = std::array<Vec3, 7>;  // the welds of one arm: the middle of the flank first, then spread round it
 struct Surface {
     // At upload time, keep only the actual exposed points for each direction.
     static constexpr int count = 16;
-    std::array<Points, count> sides{};
+    std::array<Side, count> sides{};
     std::array<float, count> extent{};
     std::array<Vec3, count + 1> feet{};
     std::array<Vec3, 4 * 12> sole{};  // underside between the extremities
@@ -75,6 +77,8 @@ struct Pose {
     Vec3 tip, contact, outward;
     float arc = 0;
 };
+// Which of the points the arm welds at this stroke: every point once in a random order, then a new order.
+int weldPoint(std::uint32_t seed, int stroke);
 Pose pose(const Mount& arm, const Cycle& cycle, const Points& targets, int side);
 
 }  // namespace d2k::render3d::repair

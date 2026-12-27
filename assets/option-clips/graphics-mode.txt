@@ -1,1 +1,0 @@
-frames=36 cols=5 w=360 h=225 fps=4

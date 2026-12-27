@@ -12,7 +12,7 @@ namespace d2k::render3d {
 std::unique_ptr<MachineryAtlas> MachineryAtlas::create(SDL_Renderer* renderer, const formats::Templates& t,
                                                         const formats::HouseColours& colours, const render::ModArt& mod,
                                                         const std::string& pack, const std::string& overlay, int samples,
-                                                        const std::string& previous) {
+                                                        const std::string& previous, float zoom) {
     auto* dev = gpuDeviceOf(renderer);
     if (!dev || !deviceHasShaders(dev) || overlay.empty()) return {};
     std::unique_ptr<MachineryAtlas> atlas(new MachineryAtlas(renderer, dev, t, colours));
@@ -27,6 +27,7 @@ std::unique_ptr<MachineryAtlas> MachineryAtlas::create(SDL_Renderer* renderer, c
     models.setOverlayPack(overlay);
     models.setPreviousPack(previous);
     models.setTextureCaps(modelTextureCaps(dev));
+    models.setTextureZoom(zoom);
     models.setWanted({});  // read only models that actually enter the game
     if (!models.load(ModelRenderer::Source::Pack, {}, pack)) return {};
     SDL_Log("Enhanced vehicles and workshops ready (sheet up to %dx%d)", 2 * atlas->limit_, atlas->limit_);
@@ -37,7 +38,8 @@ const render::MachinerySheet* MachineryAtlas::prepare(const game::World& world, 
                                                        int height, int playerSide, float phase, float dt, float lamps,
                                                        bool shroud, bool paused, const render::SpriteShadowWarp& shadows,
                                                        const render::VehicleMotion* motion, const render::SmoothDrive* drive,
-                                                       const render::Effects* fx, const render::EffectAnchors* fallback) {
+                                                       const render::Effects* fx, const render::EffectAnchors* fallback,
+                                                       const sandworm::Sequence* breaches) {
     if (failed_ || cam.zoom <= 0 || width <= 0 || height <= 0) return nullptr;
     render::FrameProbe::Scope timer("machinery2d");
     fallback_ = fallback;
@@ -46,6 +48,7 @@ const render::MachinerySheet* MachineryAtlas::prepare(const game::World& world, 
     frame(f, lights, world, playerSide, phase, paused ? 0.f : dt);
     f.mapView = {cam.x, cam.y, cam.x + width / cam.zoom, cam.y + height / cam.zoom, cam.zoom};
     f.terrain = &flat_;
+    f.breaches = breaches;
     f.shroudOn = shroud;
     f.lamps = lamps;
     f.paused = paused;
@@ -56,13 +59,19 @@ const render::MachinerySheet* MachineryAtlas::prepare(const game::World& world, 
     models_.setVehicleMotion(motion);
     models_.setSmoothDrive(drive);
     models_.setEffects(fx);
-    models_.loadPending(world, nullptr);
-    if (models_.models_.empty()) return nullptr;
-    if (gpuDeviceLost() || !models_.ensurePipelines(dev_, f) || !models_.upload(dev_)) {
+    // What is there at the start is read at once (the game waits anyway), the rest in the background.
+    if (!models_.streaming_) models_.loadPending(world, breaches, shroud);
+    if (gpuDeviceLost() || !models_.ensurePipelines(dev_, f) || (!models_.models_.empty() && !models_.upload(dev_))) {
         SDL_Log("Enhanced vehicles: model upload unavailable, using pack frames");
         failed_ = true;
         return nullptr;
     }
+    if (streaming_) {
+        models_.setStreaming(true);
+        models_.stream(world, breaches, shroud);
+        models_.sharpen(f);
+    }
+    if (models_.models_.empty()) return nullptr;
     if (!gather(f)) {
         if (sparks_ && sparks_->count()) sparks_->reset();
         return nullptr;
@@ -74,8 +83,8 @@ bool MachineryAtlas::gather(const ModelFrame& f) {
     auto& m = models_;
     const auto& world = *f.world;
     m.draws_.clear();
-    m.paletteData_.clear();
-    m.frameSlots_.clear();
+    m.beginPalettes();
+    m.levelMemory_.nextFrame();
     m.collect(f);
 
     // All parts emitted by factoryDraw precede their workshop, in one
@@ -129,6 +138,33 @@ bool MachineryAtlas::gather(const ModelFrame& f) {
         }
     }
     const auto& view = f.mapView;
+    // Keep an airborne vehicle on its own tile. Its original workshop and
+    // ground unit (if either still exists) have no ownership of this pose.
+    if (f.breaches && !render::fxHideUnits()) {
+        int index = 0;
+        for (const auto& strike : f.breaches->active()) {
+            const int key = Sheet::key(Sheet::kPrey, index++);
+            const auto& meal = strike.meal;
+            if (!strike.visibleVictim || world.unitTemplate(meal.victim).isInfantry ||
+                meal.x < view.left - 230 || meal.y < view.top - 230 ||
+                meal.x > view.right + 230 || meal.y > view.bottom + 230) continue;
+            const auto count = m.draws_.size();
+            Vec3 centre;
+            m.addSwallowed(f, strike, &centre);
+            if (m.draws_.size() == count) continue;
+            auto& d = m.draws_.back();
+            d.tile = key;
+            auto& slot = sheet_.slots[key];
+            slot.x = centre.x;
+            slot.ground = centre.z;
+            slot.y = meal.y + (centre.z - meal.y) * sheet_.sine;
+            slot.lift = centre.y;
+            slot.alpha = d.alpha;
+            slot.pose = int(poses_.size());
+            poses_.push_back({d.model, d.bodyM, d.turretM});
+        }
+    }
+    m.noteTextureNeed(f);
     const auto before = sheet_.slots.size();
     if (!sheet_.arrange(view.zoom, limit_, (view.left + view.right) * .5f, (view.top + view.bottom) * .5f)) return false;
     if (sheet_.slots.size() != before)
@@ -153,8 +189,10 @@ bool MachineryAtlas::gather(const ModelFrame& f) {
             shifts_[(d.tile >> 16) * game::kMaxObjectsUnlimited + (d.tile & 0xffff)] = {x, 0, z};
         for (auto* matrix : {&d.bodyM, &d.turretM, &d.shadowM}) {
             matrix->m[12] += x;
+            matrix->m[13] -= slot.lift;
             matrix->m[14] += z;
         }
+        d.plane[3] -= slot.lift;
         d.tile = slot.tile;
         d.tileCells = slot.cells;
     }

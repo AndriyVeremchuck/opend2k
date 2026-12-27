@@ -1,7 +1,10 @@
 #include "render3d/terrain.hpp"
 
+#include "render3d/flight.hpp"
+
 #include "game/world.hpp"
 #include <SDL3/SDL_log.h>
+#include "render/crossings.hpp"
 #include "render3d/terrain_guide.hpp"
 
 #include <algorithm>
@@ -11,6 +14,12 @@
 #include <iterator>
 
 namespace d2k::render3d {
+
+FlightState& Terrain::flight() const {
+    if (!flight_) flight_ = std::make_shared<FlightState>();
+    return *flight_;
+}
+FlightCeiling& flightCeilingOf(const Terrain& t) { return t.flight().ceiling; }
 
 namespace {
 
@@ -67,6 +76,8 @@ void Terrain::build(const game::World& w, const std::vector<float>& tileRgb, boo
     cw_ = w.width();
     ch_ = w.height();
     const int n = cw_ * ch_;
+    std::vector<std::uint8_t> drive;
+    if (guide_ && !guide_->crossings().empty()) drive.resize(n);
     kind_.assign(std::size_t(n), kSandCell);
     auto& kind = kind_;
     level_.assign(std::size_t(n), 0.0f);
@@ -77,6 +88,7 @@ void Terrain::build(const game::World& w, const std::vector<float>& tileRgb, boo
         for (int x = 0; x < cw_; ++x) {
             const game::Cell& c = w.cell(x, y);
             const std::size_t i = std::size_t(y) * cw_ + x;
+            if (!drive.empty()) drive[i] = (c.flags & cf::kDriveOn) != 0;
             const bool passable = (c.flags & (cf::kDriveOn | cf::kWalkOn)) != 0;
             const bool sand = (c.flags & cf::kSand) != 0;
             // Buildings sit on rock (their cells lose the pass bits): rock, not cliff.
@@ -210,9 +222,13 @@ void Terrain::build(const game::World& w, const std::vector<float>& tileRgb, boo
     gw_ = cw_ * sub_ + 1;
     gh_ = ch_ * sub_ + 1;
     h_.assign(std::size_t(gw_) * gh_, 0.0f);
+    bridges_ = {};
     verts_.assign(std::size_t(gw_) * gh_, TerrainVertex{});
     idx_.clear();
     nearCount_ = 0;
+    blocksX_ = blocksY_ = 0;
+    blockAt_.clear();
+    changes_.clear();
     fineQuad_.clear();
     idx_.reserve(std::size_t(gw_ - 1) * (gh_ - 1) * 6);
     for (int y = 0; y + 1 < gh_; ++y)
@@ -244,9 +260,12 @@ void Terrain::build(const game::World& w, const std::vector<float>& tileRgb, boo
     foundCell_.assign(std::size_t(n), -1);
     foundNear_.assign(std::size_t(n), 0);
     computeHeights(0, 0, gw_ - 1, gh_ - 1);
+    if (!drive.empty()) render::crossings::fit(guide_->crossings(), cw_, ch_, sub_, hNat_, hBase_, drive, TerrainGuide::kReimRamp);
+    applyFoundations(0, 0, gw_ - 1, gh_ - 1);
     int fx0, fy0, fx1, fy1;
     if (setFoundations(w, fx0, fy0, fx1, fy1)) applyFoundations(0, 0, gw_ - 1, gh_ - 1);
     computeNormalsAndSun(0, 0, gw_ - 1, gh_ - 1);
+    if (sub_ == 8 && guide_) bridges_.build(guide_->crossings(), cw_, ch_, sub_, h_, verts_, drive);
     if (sub_ == 8) buildAdaptiveIndices();
     guide_ = nullptr;
 }
@@ -298,8 +317,20 @@ void Terrain::buildAdaptiveIndices() {
     };
     auto V = [&](int gx, int gy) { return std::uint32_t(gy * gw_ + gx); };
     idx_.clear();
-    for (int qy = 0; qy < qh; ++qy)
-        for (int qx = 0; qx < qw; ++qx) {
+    constexpr int kB = kBlockCells * 4;  // 8 px quads along a block
+    blocksX_ = (qw + kB - 1) / kB;
+    blocksY_ = (qh + kB - 1) / kB;
+    blockAt_.clear();
+    const auto blockwise = [&](auto&& quad) {
+        for (int by = 0; by < blocksY_; ++by)
+            for (int bx = 0; bx < blocksX_; ++bx) {
+                blockAt_.push_back(std::uint32_t(idx_.size()));
+                for (int qy = by * kB; qy < std::min(qh, (by + 1) * kB); ++qy)
+                    for (int qx = bx * kB; qx < std::min(qw, (bx + 1) * kB); ++qx) quad(qx, qy);
+            }
+        blockAt_.push_back(std::uint32_t(idx_.size()));
+    };
+    blockwise([&](int qx, int qy) {
             const int x0 = qx * 2, y0 = qy * 2;
             if (isFine(qx, qy)) {
                 for (int y = y0; y < y0 + 2; ++y)
@@ -308,7 +339,7 @@ void Terrain::buildAdaptiveIndices() {
                         if ((x + y) & 1) idx_.insert(idx_.end(), {a, c, b, b, c, d});
                         else idx_.insert(idx_.end(), {a, c, d, a, d, b});
                     }
-                continue;
+                return;
             }
             // Sides that touch a fine quad: north, east, south, west.
             const bool sN = isFine(qx, qy - 1), sS = isFine(qx, qy + 1), sW = isFine(qx - 1, qy), sE = isFine(qx + 1, qy);
@@ -316,7 +347,7 @@ void Terrain::buildAdaptiveIndices() {
             if (!sN && !sS && !sW && !sE) {
                 if ((qx + qy) & 1) idx_.insert(idx_.end(), {nw, sw, ne, ne, sw, se});
                 else idx_.insert(idx_.end(), {nw, sw, se, nw, se, ne});
-                continue;
+                return;
             }
             const std::uint32_t ctr = V(x0 + 1, y0 + 1);
             auto side = [&](std::uint32_t p, std::uint32_t q, bool split, std::uint32_t mid) {
@@ -327,15 +358,16 @@ void Terrain::buildAdaptiveIndices() {
             side(ne, se, sE, V(x0 + 2, y0 + 1));
             side(se, sw, sS, V(x0 + 1, y0 + 2));
             side(sw, nw, sW, V(x0, y0 + 1));
-        }
+        });
     // The far range (drawRange): every 8 px quad as 2 triangles, appended after the near one.
+    idx_.insert(idx_.end(), bridges_.close.begin(), bridges_.close.end());
     nearCount_ = std::uint32_t(idx_.size());
-    for (int qy = 0; qy < qh; ++qy)
-        for (int qx = 0; qx < qw; ++qx) {
+    blockwise([&](int qx, int qy) {
             const std::uint32_t nw = V(qx * 2, qy * 2), ne = V(qx * 2 + 2, qy * 2), sw = V(qx * 2, qy * 2 + 2), se = V(qx * 2 + 2, qy * 2 + 2);
             if ((qx + qy) & 1) idx_.insert(idx_.end(), {nw, sw, ne, ne, sw, se});
             else idx_.insert(idx_.end(), {nw, sw, se, nw, se, ne});
-        }
+        });
+    idx_.insert(idx_.end(), bridges_.distant.begin(), bridges_.distant.end());
 }
 
 // The buildings' footprints now; true (with the cell rectangle that changed) when they differ
@@ -595,6 +627,7 @@ bool Terrain::updateFoundations(const game::World& w, float dt) {
             const int reach = int(std::ceil(float(marchSteps()) * marchStep() / step_)) + 2;
             computeNormalsAndSun(std::max(0, c[0] - reach), std::max(0, c[1] - reach), std::min(gw_ - 1, c[2] + reach),
                                  std::min(gh_ - 1, c[3] + reach));
+            noteChange(c[0], c[1], c[2], c[3]);
             moved = true;
         }
     }
@@ -614,6 +647,12 @@ bool Terrain::updateFoundations(const game::World& w, float dt) {
         prev = h_;
     }
     return moved;
+}
+
+// (The normals reach one vertex further, and a triangle beside it.)
+void Terrain::noteChange(int gx0, int gy0, int gx1, int gy1) {
+    if (!blockAt_.empty() && gx1 >= gx0 && gy1 >= gy0)
+        changes_.push_back({float(gx0 - 3) * step_, float(gy0 - 3) * step_, float(gx1 + 3) * step_, float(gy1 + 3) * step_});
 }
 
 // One step of the pad easing: per vertex a critically damped spring on (drawn - target), exact for any dt.
@@ -641,6 +680,7 @@ bool Terrain::stepFoundationEase(float dt) {
     if (cx1 < 0) return false;
     const int reach = int(std::ceil(float(marchSteps()) * marchStep() / step_)) + 2;
     computeNormalsAndSun(std::max(0, cx0 - reach), std::max(0, cy0 - reach), std::min(gw_ - 1, cx1 + reach), std::min(gh_ - 1, cy1 + reach));
+    noteChange(cx0, cy0, cx1, cy1);
     return true;
 }
 
@@ -814,6 +854,7 @@ bool Terrain::refreshSpice(const game::World& w) {
     const int hx0 = std::max(0, (x0 - 1) * sub_), hy0 = std::max(0, (y0 - 1) * sub_);
     const int hx1 = std::min(gw_ - 1, (x1 + 2) * sub_), hy1 = std::min(gh_ - 1, (y1 + 2) * sub_);
     computeHeights(hx0, hy0, hx1, hy1);
+    applyFoundations(hx0, hy0, hx1, hy1);
     const int reach = int(std::ceil(float(marchSteps()) * marchStep() / step_)) + 2;  // march steps (computeNormalsAndSun) in vertices
     computeNormalsAndSun(std::max(0, hx0 - 1), std::max(0, hy0 - 1), std::min(gw_ - 1, hx1 + reach),
                          std::min(gh_ - 1, hy1 + reach));
@@ -905,6 +946,7 @@ bool Terrain::refreshSpiceRelief(const game::World& w) {
         const int nx0 = std::max(0, hx0 - 1 - (sunW ? 0 : reach)), nx1 = std::min(gw_ - 1, hx1 + 1 + (sunW ? reach : 0));
         const int ny0 = std::max(0, hy0 - 1 - (sunN ? 0 : reach)), ny1 = std::min(gh_ - 1, hy1 + 1 + (sunN ? reach : 0));
         computeNormalsAndSun(nx0, ny0, nx1, ny1);
+        noteChange(hx0, hy0, hx1, hy1);
         r0 = std::min(r0, ny0);
         r1 = std::max(r1, ny1);
     }
@@ -966,7 +1008,6 @@ void Terrain::computeHeights(int gx0, int gy0, int gx1, int gy1) {
             }
             hNat_[std::size_t(gy) * gw_ + gx] = h;
         }
-    applyFoundations(gx0, gy0, gx1, gy1);
 }
 
 // Reimagined (docs/3d-mode.md "Reimagined", round 2): the faithful relief sculpted into rock -
@@ -1131,6 +1172,7 @@ void Terrain::computeNormalsAndSun(int gx0, int gy0, int gx1, int gy1) {
             }
             v.sun = vis;
         }
+    bridges_.applyBed(verts_);
 }
 
 float Terrain::height(float wx, float wy) const {

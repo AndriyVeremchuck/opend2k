@@ -1,5 +1,7 @@
 #include "platform/editor_plain_chrome.hpp"
 
+#include "editor/text_languages.hpp"
+#include "platform/editor_layout.hpp"
 #include "platform/editor_view.hpp"
 #include "platform/ui.hpp"
 #include "render/ui_text.hpp"
@@ -169,9 +171,9 @@ void EditorPlainChrome::palette(const editor::EditorModel& m, EditorView& view, 
         int lang = 0;
         for (const Field& f : m.properties)
             if (f.kind == Field::LocalizedText) lang = f.value;
-        static const char* const langs[] = {"EN", "FR", "DE", "ES", "RU", "UK", "ZH", "NL"};
-        const float lw = w / 8, lh = std::round(ui_.textHeight(sm()) + 6 * s_);
-        for (int l = 0; l < 8; ++l)
+        const auto& langs = editor::kLanguageTabs;
+        const float lw = w / float(std::size(langs)), lh = std::round(ui_.textHeight(sm()) + 6 * s_);
+        for (int l = 0; l < int(std::size(langs)); ++l)
             if (ui_.button({x + float(l) * lw, y, lw - 2 * s_, lh}, langs[l], l == lang ? ButtonStyle::Primary : ButtonStyle::Subtle, true, sm()))
                 push({EditorAction::Language, 0, l});
         y += lh + 6 * s_;
@@ -269,12 +271,12 @@ void EditorPlainChrome::mission(const editor::EditorModel& m, float x, float& y,
     if (sel) {
         y += ui_.wrapped(sel->tag + "  " + sel->text, {x, y, w, 400 * s_}, theme::kText, sm()) + 8 * s_;
     }
-    // A message text: the language tabs (the same 8 as the Map tab's texts).
+    // A message text: the same language tabs as the Map tab's texts.
     for (const Field& f : m.scriptFields)
         if (f.kind == Field::LocalizedText) {
-            static const char* const langs[] = {"EN", "FR", "DE", "ES", "RU", "UK", "ZH", "NL"};
-            const float lw = w / 8;
-            for (int l = 0; l < 8; ++l)
+            const auto& langs = editor::kLanguageTabs;
+            const float lw = w / float(std::size(langs));
+            for (int l = 0; l < int(std::size(langs)); ++l)
                 if (ui_.button({x + float(l) * lw, y, lw - 2 * s_, std::round(ui_.textHeight(sm()) + 6 * s_)}, langs[l],
                                l == f.value ? ButtonStyle::Primary : ButtonStyle::Subtle, true, sm()))
                     push({EditorAction::Language, 0, l});
@@ -466,12 +468,10 @@ void EditorPlainChrome::draw(const editor::EditorModel& m, EditorView& view, con
         const std::string label = render::tr(a.label);
         const float bw = ui_.textWidth(label, bs) + 18 * s_;
         if (bx + bw > float(w_) - 8) break;
-        if (ui_.button({bx, 5 * s_, bw, l.viewport.y - 10 * s_}, label, a.id == 1007 ? ButtonStyle::Primary : ButtonStyle::Normal, a.enabled, bs))
-            push({a.id == 1000 ? EditorAction::New : a.id == 1001 ? EditorAction::Open : a.id == 1002 ? EditorAction::Save
-                : a.id == 1003 ? EditorAction::SaveCopy : a.id == 1004 ? EditorAction::Undo : a.id == 1005 ? EditorAction::Redo
-                : a.id == 1006 ? EditorAction::Validate : a.id == 1007 ? EditorAction::Test : a.id == 1009 ? EditorAction::Generate
-                : a.id == 1010 ? EditorAction::Resize : a.id == 1011 ? EditorAction::Share : a.id == 1012 ? EditorAction::AiAssistant
-                : EditorAction::Close});
+        const auto cmd = editor_ui::command(a.id);
+        const auto style = cmd == EditorAction::Test ? ButtonStyle::Primary : ButtonStyle::Normal;
+        if (ui_.button({bx, 5 * s_, bw, l.viewport.y - 10 * s_}, label, style, a.enabled, bs) && cmd != EditorAction::None)
+            push({cmd});
         bx += bw + 4 * s_;
     }
     // Left: tools, tool options, symmetry, layers.

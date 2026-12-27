@@ -3,7 +3,376 @@
 All notable changes to OpenD2K. Versions follow `MAJOR.MINOR.PATCH`; while the major version is 0,
 any release may change settings or save games (old saves keep loading where possible).
 
-## Unreleased (0.0.8)
+## 0.0.8 - 2026-12-27
+
+### Added
+- **Polish text** (micach, GitHub #121). Choose Polski on the import screen or in the language options.
+  The interface, desktop Launcher and campaigns have Polish text. The campaign editor can save Polish
+  briefings and messages alongside other translations. You can choose voices and movies separately.
+- **Korean text** (colus001, GitHub #108). Choose 한국어 at first launch or in the language options.
+  The interface, mission texts and editor support Hangul. You can choose voices and movies separately.
+  The campaign editor can also save Korean briefings. Existing local campaigns keep their progress.
+  The translation includes the new settings and the reinforcements message in Emperor mission 6.
+- **Three jaws** (the owner, with feedback on the worm's shape from EvilNecroid and mesarthim640 on YouTube).
+  Pick **Off**, **Round** (default) or **Three jaws** under **Graphics > Epic sandworm**. Enhanced 2D now shares
+  the rising worm, the fall into its mouth and the dive with both 3D views. Requires Modern effects. Off keeps
+  the earlier feeding animation. The Original graphics and the rules for what the worm eats stay the same.
+- **Sandworm electricity** (AnnihiIator, YouTube). Turn it off under **Options > General** to mute the crackle as a
+  sandworm moves. You still hear the warning and the worm feeding. The sound is on by default.
+- **Long press to attack-move on touch screens** (Tempgame, Discord). With armed units selected, hold a spot on the map
+  and let go without dragging: they attack-move there, and on an enemy they attack it. A ring and the attack cursor show
+  what letting go will do. Drag, or put down a second finger, to cancel; a drag still draws a selection box. On by
+  default, also with Graphics: Original; turn it off with **Options > Controls > Long press: Attack-move** (shown with a
+  touch screen).
+- **iPad with a keyboard and trackpad** (HarmHero, GitHub #130 and #131). The on-screen buttons hide while you play with a keyboard
+  and a mouse or trackpad, and come back when you touch the screen (**Touch buttons: Auto / On / Off** in the Graphics options).
+  Pushing the pointer against the screen's edge scrolls the map. Also on the Mac: twist two fingers on the trackpad to turn the
+  3D camera, and **Options > Controls > Invert trackpad scroll** (off by default).
+- **3D on phones and tablets no longer freezes when you zoom in** (the owner, on an iPhone 16 Pro Max). The game stood still for half
+  a second or longer whenever new ground came into view. Now the ground is soft for a moment and then sharp. The 3D picture is
+  also drawn with fewer pixels there (text and buttons stay sharp), and **3D resolution: Auto** now reacts when a game is very slow.
+- **Placing buildings on a touch screen: V and X** (the owner). A building stands on the map as soon as you choose it. Drag it, or
+  tap the map to put it there, and press V to build or X to cancel. A tap alone no longer builds anything.
+- **Controls and Game rules are sorted by topic** (micach, GitHub #119). The long lists are now short ones: Camera, Selection,
+  Orders, Production and Alerts, and Units, Buildings, Economy and Match. The preset stays on top of each. Main menu, pause menu
+  and setup guide.
+- **3D: a base at the edge of the map can be in the middle of the screen** (micach, GitHub #120; PKgamer425, #124). With the Sandstorm
+  look the camera can centre any spot, also on very wide screens. A map that fits on screen still stays whole on it.
+- **More game speeds**: 150%, 200% and 250% between 125% and 300% (curryking3, GitHub #138), also in the multiplayer lobby.
+- **Very wide screens: choose how wide the interface is** (micach, GitHub #117). **HUD width > Set...** in the Graphics options brings the
+  radar, the build panel and the messages closer to the middle: drag the edges or pick 32:9, 21:9 or 16:9. The battlefield still fills
+  the screen. **Full**, the default, is the look you have now.
+- **SpaceMouse** (micach, GitHub #118; Windows). A 3Dconnexion device moves the camera while your mouse gives orders: slide to pan, push
+  or lift to zoom, and in 3D twist and tilt. **Options > Controls > Camera** has the speed, the zoom direction and a switch.
+- **The side panel always fits the screen** (the owner, on an Android TV). With a large UI scale the building cards could be
+  pushed off the bottom, and nothing could be built.
+- **Quality: Low, Medium, High and Ultra** (the owner). The levels are now the first choice in **Options > Graphics > Display** and
+  cover the whole 3D picture: its resolution, how early simpler models are used, the size of model textures, shadows, contact shadows, haze and
+  small stones. **High** is the look you have now. **Low** and **Medium** also stop the short freezes when new ground comes into view
+  on slow graphics chips. **Ultra** draws more pixels, finer shadows and more detail on models. Texture sizes change with the next game.
+- **Art packs from the shared folder on phones and tablets**: a pack copied with a cable into `artpacks` next to the game's data is
+  found, without downloading it on the phone.
+- **3D needs much less memory on phones** (the owner, on an iPhone 12 Pro Max and a Galaxy A16, where the system closed the game).
+  Phones whose graphics chip cannot use the models' compressed textures load them in a smaller size, and Android gets back the
+  memory that was only needed for loading.
+- **No more half-second stops in 3D when the map changes** (the owner). The minimap's ground was drawn anew for the whole map after
+  every new building or harvested field: half a second each time on an iPhone. Now only the part that changed is drawn.
+- **Frame time display moved in on phones and tablets** (Tempgame, Discord): the fps line no longer starts at the very edge,
+  where a curved screen or a notch hides the first numbers.
+- **Split screen: two players on one screen** (RandyArmy, YouTube, and kruhol, Discord). In **Skirmish > Players** turn on
+  *Split screen* and choose whether player 2 is your ally, your rival or shares your base. Use two gamepads, or mouse and
+  keyboard for player 1 and a gamepad for player 2. The halves lie side by side or one above the other. **Multiplayer**
+  has the same page. It also has the co-op missions (the owner; kruhol wants to play co-op with his son): under
+  **Multiplayer > Split screen > Co-op mission** pick a mission of the original, Emperor or a community campaign, then share
+  one base, play the mission's ally or give player 2 an own base, where the mission offers it. After a win, *Next mission*
+  goes on with the campaign. Off by default; saving is not available in split screen. Original and Enhanced graphics;
+  Enhanced needs a machine with 8 GB of memory.
+- **Mod manager in Options → Mods** (TAK02 and Luca, Discord #mods, and Random Bystander, Discord #general,
+  for sound packs). Mods start off. On desktop, open the mods folder, drop in a folder with `mod.ini` and
+  choose Refresh. Switch mods on or off and move them up or down. The highest checked mod wins each conflict.
+  Try different sounds, music, art, maps, campaigns or rules without overwriting game files. WAV and Ogg Vorbis
+  replacements work alongside AUD. Different cosmetic packs work in multiplayer. If the rules differ, the lobby
+  names the packs. Saves warn about changed content and require the same rules mods.
+- **Construction: On site** (the owner, after ideas from X3M, TAK02, TheVekToR, CTLN7, Nanakio and Module, Discord). A new
+  rule in **Options > Game rules**: you place a building first, then it is built there, over the original's whole building
+  time. Choose a building and its footprint hangs on the pointer at once. Place as many as you like: the construction yard
+  builds them one after another and you pay little by little. Every graphics mode shows how far the work is. Enemies can
+  shoot at a building that isn't finished; it works only when it is. Right click it with nothing selected, sell it or right
+  click its card to cancel and get your money back. No concrete is needed. **Walls are drawn as a line**: press, drag, let
+  go. With touch, drag one finger; with a gamepad, hold A and move. The computer players build the same way. Off by default
+  and in the Original preset; for skirmish, missions, split screen and multiplayer (the host sets it in the lobby).
+- **36 local achievements** (owner request). Open **Achievements** from the main menu or from
+  **Options** with the original menus. Track campaign progress, drive off a worm or beat three Hard
+  opponents. An award is saved the moment you earn it, without cheats. Notices stay quiet by default
+  in Original. [How achievements work](docs/achievements.md).
+- **Orders for computer allies** (the owner). Ask a Modern AI teammate in a skirmish to attack, defend,
+  escort a harvester, follow you, retreat or build more tanks or anti-air. In multiplayer you can request troops
+  or credits if the host allows transfers. Press **V**, or hold it and release in the centre of the ping wheel
+  if you have human allies too. On touch hold **Guard**. On a controller use the command ring and Confirm.
+  See [Ally orders](docs/ally-orders.md).
+- **[Local Library and campaign editor](docs/workshop.md)** (the owner). Open **Community → Library**
+  in either menu style. Build a campaign with branching missions, a tactical cover and translated briefings.
+  Import, play, edit and export maps and campaigns as `.d2kwork` files. The Library works offline.
+  Mission titles and briefings use your chosen text language, even when you keep the voices in another language.
+  Online browsing and uploads are hidden while the public workshop is offline.
+- **On-site construction** (the owner, with ideas from X3M and TAK02 on Discord). Choose **Building
+  animation → On site** in Enhanced 2D or 3D. A pair of tracked carriers lays the foundation and raises
+  a crane. Watch the building go up in sections or come apart when you sell it. The animation uses the
+  usual construction time. Walls and concrete keep their existing rules.
+- **[Imperial Guard tank](docs/imperial-guard.md)** (the owner). Turn on Imperial Guard tank in
+  skirmish setup or in the multiplayer lobby to give the Emperor a slow, heavily armoured tank with
+  a powerful gun. Requires a Heavy Factory and a Research Centre at tech level 6. Costs 1,050 credits.
+  Off by default. Works in all graphics modes.
+- **[Cutscene subtitles](docs/subtitles.md)** (the owner). In **Movies → Subtitles**, choose one of eight
+  languages for PC and PlayStation movies. Open **Options → Movies** if you use the Original menu.
+  On a computer you can generate editable subtitles from your own movies with local tools and an optional
+  model download. Your device can receive the files over Wi-Fi. Subtitles start off.
+- **Repair Pad airlift** (the owner, building on CTLN7 and X3M's rally point suggestion).
+  Set a flag more than 20 tiles from your Repair Pad near another of your buildings. An idle Carryall
+  can take repaired vehicles there if the ground route is explored and clear of enemy lines. Otherwise
+  they drive. A blocked landing sends the Carryall back to the pad area. Turn this on in Game rules
+  or in the multiplayer lobby. It starts off.
+- **Smarter harvesters** (a YouTube viewer, via the owner). After unloading, harvesters can head for
+  nearby spice and spread out across open tiles. The rule applies to computer players too. It is off
+  by default. In multiplayer, the host chooses it for everyone.
+- **Play as another side** (the owner). The mission's original side now has a Modern AI commander.
+  It builds an economy, sends out its starting forces and adapts to difficulty. You still control the
+  side you chose. Starting on the usual side or continuing an older save keeps the previous behaviour.
+  Until 0.0.7 that side only stood there (mustafa3428, YouTube; nithanoz and Luca, Discord).
+- **Your house in extended missions** (the owner, following Luca's suggestion and TAK02's feedback on Discord).
+  When you switch houses, scripted objectives and events recognise your new units and buildings.
+  A captured enemy palace still counts as a capture.
+- **Give an MCV to an ally** (the owner). With unit transfers on, select one or more MCVs in a team
+  skirmish and press **J**. Your human ally can deploy them. Keep at least one ground unit or a building
+  other than a wall. Campaign missions still keep each MCV with its owner.
+- **Choose your build icons** (MrChaser and strategyfun, YouTube). In **Options > Interface**, choose **Build icons**,
+  also while paused. Keep the redesigned portraits or use the icons from
+  your game files. Original, sharp smooths diagonal edges on this device. Original, pixel keeps the
+  blocky look. The choice carries over between Enhanced and both 3D presets.
+- **Skirmish timer** (mrcalhoun, CTLN7 and X3M, Discord; feda explained it). The countdown in skirmish and multiplayer
+  battles is only a reference for games with a "no rush" agreement. **Options > Controls > Skirmish timer** shows or hides
+  it. It is hidden by default with Enhanced and 3D graphics and shown with Original. Missions keep their timer.
+- **Restore default settings** (nithanoz, Discord). The button is at the end of **Options > General** in the main menu and
+  asks first. Options, key bindings and controller buttons go back to a new player's defaults on your device. Your game
+  data folder, disc images, art packs, mods, saves, achievements, player name and language stay.
+- **Choose the launcher's folder** (nithanoz, Discord). "Choose folder..." in the launcher sets where the game is
+  installed. If OpenD2K can't write there, the launcher tells you.
+- **Setup guide for 0.0.8** (the owner, Nixon and Slon). The guide includes the Mods list and load order.
+  Open the PS1 disc picker, manage mods or find the Repair Pad airlift setting from the update page.
+  Opening the guide preserves your settings.
+
+### Changed
+- **Atreides and Harkonnen barracks** (omnisightseeing, X3M and TAK02 on Discord, BouldozeR92 on YouTube).
+  The eagle has a smaller head and shorter legs. The ram looks up over the gate, with a broader muzzle and
+  tighter curls in its horns. Update the art packs to see both designs in Enhanced 2D and 3D Reimagined.
+- **Infantry run at normal game speed** (strategyfun, YouTube co-op stream, and the owner). With **Smooth motion**
+  on (the default), soldiers in the 3D models and Enhanced 2D views lift their knees, push off and settle into
+  their firing stance. Engineers keep their tool cases low and Troopers hold the launcher at the shoulder.
+  At lower game speeds you see the same stride in slow motion. Boots lift smoothly over uneven sand.
+  Travel times, firing times and the Original graphics stay the same.
+- **A sandworm leaves a long, moving ridge** (the owner, with feedback from TAK02Channel on YouTube).
+  The sand follows it round corners, and sometimes its ringed back breaks the surface. Look for it in Enhanced
+  2D with Modern effects, or in either 3D view with Modern effects and Epic sandworm on.
+- **Walls and towers join up** (CZpersi, YouTube, and the owner). Gun and rocket towers in the new art packs
+  have matching wall sections on each connected side, including when damaged. Two towers side by side
+  can turn freely without their weapons passing through each other.
+  In Enhanced and 3D with Modern effects, shots leave the gun barrel or alternate between the two rocket pods.
+  The aiming lamps dim when power runs low. The build pictures match the new models.
+  Original graphics and weapon range and damage stay the same.
+- **A new options tab: Interface** (the owner, MrChaser and strategyfun). The side panel, build icons, minimap look, health bars, group
+  numbers and the marks on units are in one place now, whichever graphics you play with. Until now they were
+  hidden under **Graphics > Custom**.
+- **Emperor mission 6: the mercenaries get paid, and there is more spice near the bases** (the owner). Once the starport is yours, the
+  company receives credits and its barracks trains infantry to guard the port, so spare that barracks. Spice blooms now
+  also grow close to each base, so the Ordos harvesters no longer have to come to your fields in a long game.
+- **The repair pad's arms weld all along a vehicle** (MrChaser and strategyfun, from their stream). They used to work on nearly the same
+  place all the time. Now each arm moves to different places in a random order, with shorter and longer welds. Enhanced
+  and 3D with the new models.
+- **Presets for the game rules and the controls** (the owner). **Options > Game rules** and **Options > Controls** start with
+  a preset: *Original* (as in 1998), *Modern* or *Custom*, your own mix. A graphics preset now changes only how the game
+  looks; before, it also switched rules such as the computer players, unit movement and unit limits. Skirmish and the
+  multiplayer lobby have the rules preset too. Your settings stay as they are, and new players still start with the modern
+  game. For everything as in 1998, choose Original graphics and then *1998 rules and controls too*.
+- **No more circles under soldiers who are not selected** (stream viewers and the owner). The house colour ring under every
+  soldier is now off by default, also for existing players. Selected soldiers are still marked. To get the rings back, turn
+  on **Options > Graphics > Infantry halo**.
+- **Single orders go before endless ones** (Slon, Discord #general-ru; **Production queue: Extended**). A unit you order
+  once is built before the next unit of an endless order. The unit in progress is finished first, and the endless order
+  stays set. The Original queue is unchanged. Everybody in a network game needs the same version.
+- **3D Classic now uses the models from your PS1 disc when available** (the owner). Select
+  **Options → Graphics → 3D Classic → Import PS1 disc...** or use an image you already selected.
+  The original PC tiles stay on 3D terrain. You can tilt and zoom with the PS1 models, but the
+  camera direction stays fixed. Both 3D presets still need the 3D art pack. Classic uses its
+  models if the disc is unavailable. You can also choose them in Custom.
+- **Light infantry carry a minigun** (darthskarr8975, YouTube). The new art shows a six-barrel gun,
+  an overhead grip and a segmented feed that hangs from the gun and folds out beside a crawling soldier.
+  In Enhanced 2D and 3D the muzzle flash follows the gun. With smooth motion the barrels spin up during
+  a burst and coast to a stop. The rate of fire, damage and Original graphics stay the same.
+- **The Emperor's insignia** (DaveKing12345, [#87](https://github.com/OpenD2K/opend2k/issues/87)).
+  The lion now appears on the skirmish score screen. With the classic sidebar, the Emperor's inactive
+  radar also shows the lion in skirmish, multiplayer, the Emperor campaign and Play as.
+- **A frigate on the Imperial Palace** (darthskarr8975, YouTube, and DaveKing12345,
+  [#87](https://github.com/OpenD2K/opend2k/issues/87)). The Emperor now has a ship docked above the
+  stepped galleries, with a boarding stair, two flags and three engines. The new palace and its build
+  picture appear with the updated art packs. The Sardaukar drop works as before.
+- **Atreides Palace** (the owner). The new art packs add a council hall with a blue pennant,
+  copper domes and a gallery overlooking the gate. The lamps show when the palace is charging.
+  In Enhanced and 3D, heavy damage breaks the front wall and part of the terrace.
+- **Harkonnen Palace** (the owner). The new palace opens its launch doors as the Death Hand rises
+  through the shaft. You can follow the same rocket into the sky in Enhanced and 3D. The old art packs
+  still work. Launch time, damage and targeting stay the same.
+- **Ordos Palace** (the owner). The new exchange has twin green roofs above a gold terrace.
+  Glass lamps pick out the entrance and the gallery at night. The updated art packs include the
+  damaged palace and a matching picture in the build menu.
+
+### Performance
+- **Lighter 3D on Android** (the owner). Set Quality to **Low** in **Options > Graphics > Display**.
+  In 3D Reimagined, the ground uses less memory, detail fills in gradually as you scroll, and shadows have
+  simpler edges. Small clouds of smoke take less work to draw. The game prepares wildlife graphics when
+  the map opens. On phones in the Basic group, ground clutter, ambient occlusion and aerial haze now start
+  off for new players and after Restore defaults. You can turn them back on individually. Updating keeps
+  your choices for these three settings.
+- **Enhanced starts lighter on small phones and TVs** (Tempgame, Discord, tested it on his phone). On a phone, tablet or TV with a small
+  graphics chip a new player gets Enhanced with the upscaled ground, the plain soft shroud and no HDR drawing. On his phone these
+  settings went from 2 or 3 pictures a second to about 30. If you use one of the presets, it changes once; your own mix of settings stays,
+  and you can choose everything in Options as before.
+- **A question before 3D on small phones and TVs** (Tempgame, Discord). 3D can be very slow there or stop the graphics driver. The game now
+  says so before it switches, and offers 3D Classic.
+- **Enhanced and 3D need less memory** (the owner). The 3D models take a third less room, and the enlarged copies of the
+  original ground tiles are only made when they are drawn. Enhanced's unit and building pictures are only kept as sharp as the
+  zoom can show, and get sharper when you zoom in. On a 1080p screen a large Enhanced battle needs about half the memory it did.
+- **3D starts lighter and loads models when they are needed** (the owner). A game no longer loads every model its houses could ever
+  build. It loads what you see, and the rest while you play, when you start building it or when an enemy comes near. A few hundred MB less
+  in most 3D games. Model textures are only as sharp as your zoom can show and get sharper when you zoom in; for a moment a model can
+  look a little soft.
+- **No more short stalls in 3D when something new appears** (the owner). Each explosion or unit picture shown for the first time made
+  the game wait for the graphics chip.
+- **3D no longer draws what nobody can see** (the owner's idea: "in old games the buildings were empty inside"). About a third of
+  the triangles of our buildings and vehicles are inside, underneath or always covered. With the 3D packs of this version the game
+  leaves them out, and skips the sides that face away from you. The picture is the same, and the graphics chip has 6 to 18 % less to
+  do in 3D. While a building goes up, is sold or falls apart it is still drawn whole. Older packs work as before.
+- **3D runs up to twice as fast** (the owner). In 3D with the Reimagined look, more than half of the graphics chip's work was to work out
+  sand, rock, spice and concrete again for every pixel of every picture. Now the game paints the ground once, piece by piece as the
+  camera gets there, and only the light on it is new in every picture. On the Mac we tested, the graphics chip needs about half the time in a
+  normal battle, and less than half on a 5K display; on our Windows laptop about a quarter less. So 3D is smoother and the computer
+  stays cooler. It looks the same and needs no more
+  memory. It works on Android too. (`groundCache=on` or `off` in settings.ini decides by hand.)
+- **Zoomed out, 3D draws simpler models** (the owner's rule: "zoomed out = simpler models, zoomed in = the full ones", for everything). A tank
+  has 23,500 triangles, even when it is only 40 pixels long. With the 3D packs of this version every model has up to three simpler versions:
+  vehicles, soldiers, buildings, turrets, walls, aircraft, wrecks and the sandworm. The game takes the one that fits its size on your screen, so the
+  picture stays the same: house colours, emblems, lamps, windows and moving parts are still in their places. Close up you always see the full
+  model. The graphics chip needs a sixth to a quarter less time for a 3D picture (measured on an M4 Pro Mac), most in large battles. The vehicles in
+  Enhanced follow the same rule. Older packs work as before.
+- **Much less memory in long games** (the owner). Enhanced kept every unit and building picture it had ever prepared, for the
+  whole map, so a long skirmish with five computer players reached 5 GB. There is a limit now that depends on your
+  computer's memory, and only what you can see and are about to see is prepared. That skirmish stays below 3 GB. 3D
+  Classic and 3D Reimagined no longer prepare 2D pictures for things they draw as 3D models: about 1.3 GB less in a large
+  battle. The picture is the same.
+
+### Fixed
+- **Map editor** (found while testing the owner's release build). The Resize and Share buttons now open their
+  dialogs. Their icons stay visible when the window is too narrow for the labels.
+- **Soft map edge** (found while testing the owner's release build). In Enhanced 2D with software rendering,
+  the log no longer reports false display failures when a map edge is outside the camera view.
+- **Starting in 3D** (found while testing the owner's release build). The game recognises a newly installed 3D
+  pack right away. Picking 3D during setup or starting with a custom art folder could leave you in Enhanced 2D.
+- **Graphics previews** (found while checking the owner's release build). The pictures in Options now
+  show the battle after the sand clears. The shroud still fades as usual while you play.
+  The latest 3D pack uses the matching pictures right away, including the textured rocks and cliffs.
+  For views with original artwork, OpenD2K can
+  draw the pictures locally from your game files. Those options show a text description without a clip.
+- **Launcher languages** (the owner, Korean translation by colus001 on GitHub #108). The standalone desktop
+  launcher includes the Korean and Simplified Chinese fonts, even before you install the game.
+- **Meta Quest** (rodion-dolin, GitHub #142 and #143). When the headset displays stereo, taps and clicks now
+  follow the pointer across the whole panel, including the middle and right side.
+- **Tanks and harvesters drive over enemy infantry again** (bjorntrollgesicht1144, YouTube). With Unit movement:
+  Modern, a vehicle that can crush could turn on the spot and drive around a group of soldiers. Now it keeps to its way.
+  Your own infantry is still driven around.
+- **Harvesters no longer circle around two refineries** (bjorntrollgesicht1144, YouTube, and luca_hime, Discord). With
+  Unit movement: Modern, two of them could turn back and meet again without end. Now one of them gives way.
+- **Classic view and mouse clicks** (Slon, Discord). In Enhanced and 3D, holding Tab or using the 1998 button
+  keeps your Health bars setting. Selected remains the default. With Modern controls, a slight sideways or vertical
+  movement while clicking a unit now selects it on release. A selection box needs at least four pixels on both axes.
+- **Multiplayer: no more freeze after ordering a very large group** (Edemcaptain, GitHub #134). The orders of a few hundred
+  units travelled in one packet that was too large for many internet connections, so both players waited for each other until
+  the game ended. Orders now take about a tenth of the space and always travel in small packets.
+- **Stereo: one mouse pointer instead of two** (PKgamer425, GitHub #107). In the SteamVR theater a second pointer showed in another
+  place. Turn on **Full-window pointer** below Stereo in the Graphics options, and both lie on the same spot. Off by default.
+- **Vehicles queue at the Repair Pad** (SgtTibs, GitHub #136). A large group sent to one pad pushed each other away, and some
+  were never repaired. With **Unit movement: Modern** the nearest one drives on, the others wait round the pad, and a repaired
+  vehicle makes room. The original movement is unchanged.
+- **Linux: no more crash with audio devices that have more than 8 channels** (ozy24, GitHub #111). The game now asks for
+  stereo there.
+- **Vulkan: loading a mission no longer runs out of resources** (nubian-sk, GitHub #113). With an art pack, some Linux systems
+  stopped with "Too many open files" while thousands of pictures were loaded.
+- The editor's own test no longer hangs in builds with link-time optimisation (13werwolf13, GitHub #137).
+- **Headlights shine from the lamps** (MrChaser and strategyfun, from their stream). At night a vehicle's light came from the middle
+  between its two lamps. Now each lamp has its own beam, in Enhanced and 3D.
+- **Multiplayer: the fog no longer gives a hidden base away** (MrChaser and strategyfun, from their stream). With Modern controls a right
+  click on a building you had never seen became an attack on it, with a red line. Now it is a plain move, as on empty ground.
+  Shots, explosions and other sounds from places you cannot see are silent in multiplayer; the sandworm is still
+  heard. A target line no longer follows an enemy that drives out of sight.
+- **AI: Modern goes on to the partner's base in co-op** (the owner, E6V1). After destroying one player's base the attackers went home,
+  even with a strong army and the ally's base still standing. Now they go straight on to the nearest other enemy base,
+  unless it is too well defended for what is left of them. The same in skirmish and multiplayer.
+- **Building cards show the tiles a building needs again** (MrChaser and strategyfun, from their stream). The original icons have a small
+  grid in the corner with the building's size and shape; the redesigned icons had lost it.
+- **A captured barracks keeps its look** (the owner, Emperor mission 5). When the Emperor captured a Harkonnen, Atreides or Ordos
+  barracks, it turned into the Emperor's lion barracks. Now it stays the building it was, in the new owner's colour, and an
+  Emperor barracks taken by another house keeps its lion.
+- **Settings changed during a battle are kept** when the phone closes the game in the background, or when it crashes. Until now they were only
+  saved when you left the battle (found while testing the Android test build).
+- **The picture no longer freezes on phones with VSync off** (Tempgame, Discord). On an Android phone the picture could stop at
+  the start or the end of a mission while the game ran on. Phones, tablets and TVs now always wait for the display and never
+  draw more pictures than it can show, which also saves battery. Options there have a *Frame rate limit* but no *VSync* row.
+- **Every solo skirmish is different again** (CTLN7, Discord #suggestions). Random start positions, the computer
+  players' houses and the crates came out the same in every game. Each new skirmish and mission now draws its own
+  random numbers, and so does Restart mission. The number is in the log, and `--seed N` repeats a game.
+- **The launcher works with a portable OpenD2K** (bouldozer, Discord). Put the launcher in the folder with
+  `portable.txt`, or choose that folder. It then finds the game, settings, saves and art packs there and updates that copy
+  with only the changed files, instead of downloading everything again. Your own files stay where they are.
+- **Larger menu text on phones** (Noctis4822, GitHub #109). The Esc menu, its Options, the save and load pages, the
+  loading screen and the campaign briefing were laid out for a computer screen and hard to read on a phone. They now use
+  the whole screen with larger text and buttons, and long briefings scroll. The other menus use the full width of a wide
+  phone. **UI scale** (Options > Graphics) now also enlarges the menus on phones: 200 to 300 % make the text bigger as
+  far as the screen has room. Quit on the main menu is no longer cut off at the bottom edge.
+- **Soldier poses in long games** (the owner). Enhanced and 3D kept every pose of every soldier and machine until the
+  game ended. Poses that nobody shows any more are now dropped after some seconds (a few MB in a long game).
+- **Low graphics memory** (the owner). If Enhanced switches to a lower level of ground
+  detail, it now frees the graphics memory used by the sharper tiles. The sharp ground comes back by itself
+  after a few seconds, and in 3D a missing ground texture no longer hides the units and buildings.
+- **Scrolling over changing spice** (the owner). Fixed a possible crash when scrolling or
+  zooming while harvesters change the ground in Enhanced.
+- **Enhanced terrain after a restart** (the owner). If the graphics driver interrupted the first
+  frame, restarting the mission could leave the ground black or discoloured. Restart now restores
+  the ground textures.
+- **Android graphics stalls and Vulkan errors** (mmagaszd-byte, GitHub #73, and Tempgame, Discord).
+  Opening Graphics now uses saved preview pictures. Enhanced terrain draws in smaller batches and uses
+  less graphics memory. If the graphics driver stops while drawing the terrain or playing in 3D, the
+  game starts in Enhanced with upscaled tiles next time. You can change this in Options > Graphics.
+- **Starting minimised on Windows** (found in our own tests). With the Vulkan graphics driver, the game crashed when a shortcut
+  started it minimised. It now starts and opens normally.
+- **Windows launcher size** (the owner). The launcher follows the display scaling you set in Windows,
+  including when you move it between screens. In narrow windows the buttons fit on two rows.
+- **Vehicles attacking together no longer circle on the spot** (the owner, Atreides mission 9b; Unit movement: Modern,
+  the default in Enhanced and 3D): when a cliff made the real route to the target lead away first, a vehicle
+  switched between the target and its place in the group's fan every few seconds and never got to fire (a Harkonnen
+  trike circling over four tiles, a combat tank turning back and forth). Once it heads for the target it now keeps
+  going. Everybody in a network game needs the same version.
+- **Bridges, cliff ramps and ice cliffs keep their own look in Enhanced and 3D** (TheVekToR, Discord #bug-reports;
+  Decoration props, on by default): on maps with the standard desert tileset (for example Atreides mission 9 and
+  Ordos mission 9) the painted bridge over the canyon was mistaken for a ruin and covered with three ruined building
+  frames, and the wooden ramp that infantry climbs up a cliff became a gate between two pillars on a flat sand square.
+  On the ice tileset a piece of an ice cliff became sand with ice crystals. All of these now show the map's own
+  tiles in the tile-based views.
+- **Bridges and stairs are visible on the modern terrain** (TheVekToR, Discord #bug-reports, and the owner).
+  The default Enhanced terrain and 3D Reimagined now show wooden steps, stone bridges and metal grating,
+  including broken spans. When a mission destroys a bridge, the gap appears during play.
+  Metal bridges in 3D stand on piers, with room for a Harvester between the rails.
+  Both lanes meet the bank on 6PLAY4. A stone arch spans the canyon in the ninth Atreides and Ordos missions.
+  The owner spotted rock flashing through the ends of the stone bridge as the camera moved. The road now stays visible.
+  Units take the same paths as before. On the battle tileset, the Carryall wreck and collapsed radar
+  dish no longer cover the cliff and low ruins. Both tile groups remain available in the map editor.
+- **Clicking larger soldiers in Enhanced 2D** (the owner; Infantry size 125% and 150%). A click on the helmet now
+  picks the soldier, also while he walks out of the barracks. A vehicle just behind him keeps its own clicks.
+- **New soldiers walk through the barracks entrance** (Qbert, Discord). In 3D the Harkonnen and Ordos troops
+  follow their angled gates, then turn onto the apron. The Atreides use the front arch. In Enhanced 2D the
+  soldier comes out from under the lintel. The game still sends each unit to the same spot.
+- **Restart mission clears blast marks** (GreenIsNikola, YouTube). The new battlefield is clear of the previous
+  fight's scorches, smoke and wrecks, including impacts on concrete.
+- **Deploying an MCV after selecting it** (CTLN7, Discord). A quick second click on the MCV now deploys it
+  even if it registers as a double-click. With Original graphics, controls and movement, releasing outside
+  its cell still gives the order at that point. Every other combination allows a slight slip across the edge.
+  Modern controls also recognise a quick click on the body of a moving MCV.
+  A blocked site still gives the usual warning.
+- **Health bars in Enhanced 2D** (CTLN7, Discord). The bars follow each unit's size and the roof of a building.
+  Infantry bars stay at the same height when you turn on veterancy. Group numbers and rank marks move with the bar.
+
+### Verified
+- **Firing on the move** (disorderforever-cmd, [GitHub #90](https://github.com/OpenD2K/opend2k/issues/90),
+  Slon on Discord, Mihail and ДжекКовальский on YouTube). The Combat Tanks we tested in the PC and PlayStation games
+  stopped to fire. Original remains the default. Select **On** in Game rules to let a turreted tank
+  fire while pursuing a target.
 
 ## 0.0.7 - 2026-12-19
 
@@ -333,7 +702,7 @@ any release may change settings or save games (old saves keep loading where poss
   protocol 34.
 - **Reimagined 3D factories** have eight new models. The five Heavy Factories have different
   roof lines, entrances and moving gates. Dust settles on ledges and around the loading bays.
-- **[Tracked vehicles in Reimagined 3D](docs/3d-models.md#five-tracked-vehicles-reimagined-3d)**
+- **Tracked vehicles in Reimagined 3D**
   have moving wheels and tracks, worn paint and lights at dusk. Look for swept ivory shoulders
   on the Atreides Combat Tank, a heavy crest on the Harkonnen and a glass dome on the Ordos.
   The Siege Tank has a high rotating collar and the Missile Tank has two low housings.

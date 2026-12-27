@@ -50,6 +50,12 @@ inline StereoLayout& stereoLayoutOverride() {
     static StereoLayout v = StereoLayout::Off;
     return v;
 }
+// The system composes that layout's eye pictures into the eyes (Meta Horizon OS: platform/horizon_stereo.hpp), set by the
+// App with it: each eye sees its picture over the whole window, so the pointer maps from the whole window, as one eye.
+inline bool& stereoSystemComposed() {
+    static bool v = false;
+    return v;
+}
 // The output's drawing size in pixels: the renderer's output scaled by renderScaleFactor (= the logical presentation's
 // size) - what the App presents (with SBS: both eyes).
 inline void outputDrawingSize(SDL_Renderer* r, int& w, int& h) {
@@ -83,7 +89,13 @@ inline bool currentRenderOutputSize(SDL_Renderer* r, int* w, int* h) {
     return true;
 }
 inline float windowToPixels(SDL_Renderer* r) { return r ? windowToPixels(SDL_GetRenderWindow(r)) : 1.0f; }
+// --phone-menus D (screenshots on a desktop): the density a phone would report, D output pixels per dp; 0 = the real one.
+inline float& forcedPixelsPerPoint() {
+    static float f = 0;
+    return f;
+}
 inline float pixelsPerPoint(SDL_Window* win) {
+    if (forcedPixelsPerPoint() > 0) return forcedPixelsPerPoint();
     if constexpr (kAndroid) {
         const float s = win ? SDL_GetWindowDisplayScale(win) : 0.0f;
         return s > 0.0f ? s : 1.0f;
@@ -103,6 +115,34 @@ struct FrameMap {
     float ox = 0, oy = 0;  // the eye picture's origin, window coordinates
     float kx = 1, ky = 1;  // frame pixels per window coordinate
 };
+// The first picture blown up to the whole window, as a viewer shows it (its letterbox bars included).
+inline SDL_FRect stereoWholeRect(StereoLayout layout, const StereoRect& r, float sx, float sy) {
+    const bool tb = layout == StereoLayout::FullTb || layout == StereoLayout::HalfTb;
+    const float kx = tb ? sx : 2 * sx, ky = tb ? 2 * sy : sy;
+    return SDL_FRect{float(r.x) * kx, float(r.y) * ky, std::max(1.0f, float(r.w) * kx), std::max(1.0f, float(r.h) * ky)};
+}
+// Settings::stereoWholePointer (PKgamer425, GitHub #107): the pointer covers the whole window once instead of each picture.
+// SteamVR's theater and some glasses show one picture and put their own pointer at its place in the whole window, so with
+// the mapping per picture two pointers show in different places.
+inline bool& stereoWholePointer() {
+    static bool v = false;
+    return v;
+}
+// Install the pointer mapping for one frame. A failed or disabled output must clear both kinds of whole-window mapping.
+inline void setStereoPointer(SDL_Point frame = {}, StereoLayout layout = StereoLayout::Off, bool system = false, bool whole = false) {
+    logicalFrameOverride() = frame;
+    stereoLayoutOverride() = layout;
+    stereoSystemComposed() = system;
+    stereoWholePointer() = whole;
+}
+// Both eyes cover the entire Horizon panel, even if a scaled render target has an odd last column.
+inline SDL_FRect stereoPointerRect(StereoLayout layout, int e, int ww, int wh, int ow, int oh) {
+    if (stereoSystemComposed()) return SDL_FRect{0, 0, float(ww), float(wh)};
+    const StereoRect er = stereoEyeRect(layout, e, ow, oh);
+    const float sx = float(ww) / float(ow), sy = float(wh) / float(oh);
+    if (stereoWholePointer()) return stereoWholeRect(layout, stereoEyeRect(layout, 0, ow, oh), sx, sy);
+    return SDL_FRect{float(er.x) * sx, float(er.y) * sy, std::max(1.0f, float(er.w) * sx), std::max(1.0f, float(er.h) * sy)};
+}
 // Eye place e's picture in window coordinates (stereo only; e 0 = left / top).
 inline SDL_FRect stereoEyeWindowRect(SDL_Window* win, int e) {
     const SDL_Point& l = logicalFrameOverride();
@@ -116,12 +156,11 @@ inline SDL_FRect stereoEyeWindowRect(SDL_Window* win, int e) {
     int ow = 0, oh = 0;
     if (SDL_Renderer* r = SDL_GetRenderer(win)) outputDrawingSize(r, ow, oh);
     if (ow <= 0 || oh <= 0) ow = ww, oh = wh;
-    const StereoRect er = stereoEyeRect(layout, e, ow, oh);
-    const float sx = float(ww) / float(ow), sy = float(wh) / float(oh);
-    return SDL_FRect{float(er.x) * sx, float(er.y) * sy, std::max(1.0f, float(er.w) * sx), std::max(1.0f, float(er.h) * sy)};
+    return stereoPointerRect(layout, e, ww, wh, ow, oh);
 }
 // The eye place a window point belongs to (stereo): the half it lies in.
 inline int stereoEyeAt(SDL_Window* win, float wx, float wy) {
+    if (stereoSystemComposed()) return 0;
     int ww = 0, wh = 0;
     if (win) SDL_GetWindowSize(win, &ww, &wh);
     if constexpr (kAndroid) { if (win) SDL_GetWindowSizeInPixels(win, &ww, &wh); }
@@ -220,6 +259,13 @@ inline void eventToFrame(SDL_Event& e, SDL_Window* win) {
     }
 }
 
+// Split screen (docs/split-screen.md section 5): player 1's half in window coordinates, where the pointer belongs while
+// the game runs. w 0 = no split game or the pointer is free (a menu is open). Set by SplitScreen.
+inline SDL_FRect& halfPointerRect() {
+    static SDL_FRect r{0, 0, 0, 0};
+    return r;
+}
+
 // Edge scrolling against the DISPLAY edges (fullscreen): a pointer at or beyond the content
 // edge, including inside the notch / menu-bar band above it, scrolls that way. The scroll zone
 // starts at the visible content edge (SDL_GetWindowSafeArea). Needs the keyboard focus (the game
@@ -227,10 +273,45 @@ inline void eventToFrame(SDL_Event& e, SDL_Window* win) {
 struct ScreenEdges {
     bool left = false, right = false, up = false, down = false;
 };
+// The edges of one half: 3 points inside each edge scroll (the seam too), beyond them nothing does.
+inline bool halfEdges(const SDL_FRect& half, float x, float y, ScreenEdges& e) {
+    e = {};
+    if (x < half.x || y < half.y || x >= half.x + half.w || y >= half.y + half.h) return false;
+    constexpr float kBand = 3.0f;
+    e.left = x < half.x + kBand;
+    e.right = x >= half.x + half.w - kBand;
+    e.up = y < half.y + kBand;
+    e.down = y >= half.y + half.h - kBand;
+    return true;
+}
 // Windowed (not fullscreen): the pointer must be inside the window (it has the mouse) and within a few
 // points of its inner edge; leaving the window stops the scroll (issue #7).
-inline bool screenEdges(SDL_Window* win, ScreenEdges& e, bool fullscreen = true) {
+// iPad / Android / Apple TV: `devicePointer` = a connected mouse / trackpad is the input in use (App::realMouse_).
+inline bool screenEdges(SDL_Window* win, ScreenEdges& e, bool fullscreen = true, bool devicePointer = false) {
     e = {};
+    if (const SDL_FRect& half = halfPointerRect(); half.w > 0 && !kDevicePlatform) {
+        if (!win || SDL_GetKeyboardFocus() != win || SDL_GetMouseFocus() != win) return false;
+        float mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        return halfEdges(half, mx, my, e);
+    }
+    // Touch devices: the "pointer" is mostly the last touch (a finger on the sidebar is at the right edge) and touch
+    // scrolls with gestures (platform/touch_controls.hpp), so only a real pointer scrolls here (GitHub #131): against the
+    // window's own edges, which it cannot leave (the app is always full screen).
+    if constexpr (kDevicePlatform) {
+        if (!devicePointer || !win) return false;
+        float mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        if (ww <= 0 || wh <= 0) return false;
+        constexpr float kBand = 3.0f;  // points
+        e.left = mx < kBand;
+        e.right = mx >= float(ww) - kBand;
+        e.up = my < kBand;
+        e.down = my >= float(wh) - kBand;
+        return true;
+    }
     // Stereo with the pointer confined to one eye picture (App::updateMouseConfine): that picture's edges scroll (the
     // pointer cannot reach the window's other edges).
     if (stereoPointer() && mouseConfined() && !kDevicePlatform) {
@@ -247,7 +328,7 @@ inline bool screenEdges(SDL_Window* win, ScreenEdges& e, bool fullscreen = true)
         return true;
     }
     if (!fullscreen) {
-        if (kDevicePlatform || !win || SDL_GetKeyboardFocus() != win || SDL_GetMouseFocus() != win) return false;
+        if (!win || SDL_GetKeyboardFocus() != win || SDL_GetMouseFocus() != win) return false;
         float mx = 0, my = 0;
         SDL_GetMouseState(&mx, &my);
         int ww = 0, wh = 0;
@@ -260,9 +341,6 @@ inline bool screenEdges(SDL_Window* win, ScreenEdges& e, bool fullscreen = true)
         e.down = my >= float(wh) - kBand;
         return true;
     }
-    // iPad: the "pointer" is mostly the last touch (a finger on the sidebar is at the right
-    // edge); touch scrolls with gestures instead (platform/touch_controls.hpp).
-    if (kDevicePlatform) return false;
     if (!win || SDL_GetKeyboardFocus() != win) return false;
     float gx = 0, gy = 0;
     SDL_GetGlobalMouseState(&gx, &gy);

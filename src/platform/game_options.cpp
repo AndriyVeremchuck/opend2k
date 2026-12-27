@@ -3,6 +3,9 @@
 #include "platform/key_bindings_page.hpp"
 
 #include "platform/horizon_stereo.hpp"
+#include "platform/hud_width_editor.hpp"
+#include "platform/pointer.hpp"
+#include "render/hud_bounds.hpp"
 #include "platform/language.hpp"
 #include "platform/settings.hpp"
 #include "platform/window_mode.hpp"
@@ -14,8 +17,10 @@
 #include "render/ui_text.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -51,11 +56,224 @@ int optionsTabStrip(Ui& ui, int current, const std::function<SDL_FRect(int)>& re
     int tapped = -1;
     for (int i = 0; i < kOptionsTabCount; ++i) {
         Ui::BoldScope bold(ui, i == current);
-        if (ui.button(rect(i), tr(optionsTabName(i)), i == current ? ButtonStyle::Primary : ButtonStyle::Normal, true, 0.9f)) tapped = i;
+        const auto r = rect(i);
+        const auto* label = tr(optionsTabName(i));
+        const float size = std::min(.9f, .92f * r.w / std::max(1.f, ui.textWidth(label, ui.textScale)));
+        if (ui.button(r, label, i == current ? ButtonStyle::Primary : ButtonStyle::Normal, true, size)) tapped = i;
     }
     return tapped;
 }
 
+void HudWidthEditor::open(const Settings& s) {
+    *this = {};
+    active = true;
+    aspect = s.hudAspect;
+    ratio = s.hudWidthRatio;
+}
+
+namespace {
+enum class HudEditAction { None, Apply, Full, Cancel };
+
+inline HudEditAction drawHudEditor(Ui& ui, HudWidthEditor& editor, const SDL_FRect& frame,
+                                    const render::HudWidthStops& stops) {
+    const auto [gameW, gameH, outW, outH] = stops;
+    using render::tr;
+    if (frame.w <= 0 || frame.h <= 0 || outW <= 0 || outH <= 0) return HudEditAction::None;
+    Ui::ModernScope modern(ui);
+    const SDL_FRect& b = editor.bounds;
+    const float cx = frame.x + frame.w * 0.5f, cy = b.y + b.h * 0.5f;
+    const float scale = std::clamp(std::min(outW / 880.f, outH / 680.f), 0.85f, 2.5f);
+    const float px = std::max(1.f, std::round(scale));
+    const float inset = std::round(14 * scale);
+    const Colour brass{235, 165, 61, 255}, glint{255, 229, 154, 255}, shade{25, 12, 4, 225};
+    const Colour veil{11, 6, 3, 154};
+    const auto box = [&](const SDL_FRect& r) {
+        ui.fill({r.x - px, r.y + px, r.w + 2 * px, r.h + 2 * px}, {0, 0, 0, 100});
+        ui.panel(r, {56, 35, 18, 245});
+        ui.fill({r.x + 3 * px, r.y + px, r.w - 6 * px, px}, {220, 151, 68, 225});
+    };
+
+    // Leave the selected battlefield untouched. Frame coordinates also cover letterboxed modes.
+    const float right = b.x + b.w, end = frame.x + frame.w;
+    if (b.x > frame.x) ui.fill({frame.x, frame.y, b.x - frame.x, frame.h}, veil);
+    if (right < end) ui.fill({right, frame.y, end - right, frame.h}, veil);
+    ui.outline(b, shade, 3 * px);
+    ui.outline(b, editor.dragging ? glint : brass, 2 * px);
+
+    // Short paired marks at the preset widths, with the selected pair picked out in gold.
+    for (int ratio : stops.aspects) {
+        if (!stops.available(ratio)) continue;
+        const auto limit = render::HudBounds::centered(gameW, gameH, ratio);
+        const float span = limit.width() * frame.w / gameW;
+        const float x0 = frame.x + limit.left * frame.w / gameW;
+        const bool active = editor.aspect == ratio;
+        const float len = std::round((active ? 14 : 9) * scale);
+        for (const float x : {x0, x0 + span - 2 * px}) {
+            for (const float y : {b.y + 2 * px, b.y + b.h - len - 2 * px}) {
+                ui.fill({x - px, y, 4 * px, len}, {31, 16, 5, 135});
+                ui.fill({x, y, 2 * px, len}, active ? glint : Colour{255, 207, 123, 195});
+            }
+        }
+    }
+
+    for (int side : {-1, 1}) {
+        const bool hot = (editor.dragging ? editor.dragging : editor.hover) == side;
+        const float edge = side < 0 ? b.x : right;
+        const float line = side < 0 ? edge : edge - 3 * px;
+        if (hot) ui.fill({line, b.y, 3 * px, b.h}, glint);
+        // Keep a full-width grab tab visible even when the guide touches the window edge.
+        const float half = std::min(12 * scale, std::max(6 * px, editor.handleRadius * 0.65f));
+        const float x = std::clamp(edge, frame.x + half, end - half);
+        const float h = std::round((hot ? 72 : 60) * scale);
+        const SDL_FRect tab{x - half, cy - h * 0.5f, 2 * half, h};
+        ui.gradient(tab, hot ? glint : Colour{255, 196, 92, 255}, hot ? brass : Colour{172, 92, 20, 255});
+        ui.outline(tab, shade, px);
+        ui.outline({tab.x + px, tab.y + px, tab.w - 2 * px, tab.h - 2 * px}, glint, px);
+        for (int i = -1; i <= 1; ++i) {
+            const float groove = x + i * 2.5f * px - px * 0.5f;
+            ui.fill({groove + px, cy - 9 * scale, px, 18 * scale}, glint);
+            ui.fill({groove, cy - 9 * scale, px, 18 * scale}, shade);
+        }
+        // Chevrons point along the drag axis. Omit an outer arrow that would be clipped.
+        for (int dir : {-1, 1}) {
+            const float base = x + dir * (half + 5 * scale);
+            if (base - 9 * px < frame.x || base + 9 * px > end) continue;
+            for (int i = -6; i <= 6; ++i) {
+                const float ax = base + dir * (6 - std::abs(i)) * px;
+                ui.fill({ax - 2 * px, cy + i * px, 5 * px, px}, shade);
+                ui.fill({ax - px, cy + i * px, 3 * px, px}, hot ? glint : brass);
+            }
+        }
+    }
+
+    const std::string label = tr("HUD width");
+    const std::string hint = tr("Drag either edge to set the HUD width.");
+    const std::string value = std::to_string(int(std::round(b.w))) + " px";
+    const int ratio = int(std::round(100.f * b.w / std::max(1.f, b.h)));
+    const std::string aspect = stops.available(editor.aspect) ? std::to_string(editor.aspect) + ":9"
+        : editor.full ? std::string(tr("Full"))
+        : std::to_string(ratio / 100) + "." + std::to_string(100 + ratio % 100).substr(1) + ":1";
+    const float maxW = std::max(1.f, std::min(frame.w, float(outW)) - 2 * inset);
+    const float titleScale = 1.36f * scale, hintScale = 1.1f * scale;
+    const float cardW = std::min(maxW, std::max(362 * scale, ui.textWidth(hint, hintScale) + 32 * scale));
+    const SDL_FRect header{cx - cardW / 2, frame.y + inset, cardW, 96 * scale};
+    box(header);
+    const auto lineText = [&](const std::string& text, float x, float y, float w, float ts, Colour color) {
+        const float fit = ts * std::min(1.f, w / std::max(1.f, ui.textWidth(text, ts)));
+        ui.text(ui.ellipsize(text, w, fit), x, y - ui.textHeight(fit) / 2, color, fit, Align::Centre);
+    };
+    {
+        Ui::BoldScope bold(ui);
+        const float y = header.y + 20 * scale;
+        const float area = cardW - 24 * scale;
+        const float l = header.x + 12 * scale;
+        lineText(label, l + area * 0.20f, y, area * 0.38f, titleScale, theme::kTitle);
+        lineText(value, l + area * 0.56f, y, area * 0.30f, titleScale, theme::kText);
+        ui.fill({l + area * 0.74f, y - 10 * scale, area * 0.26f, 20 * scale}, {105, 63, 21, 230});
+        lineText(aspect, l + area * 0.87f, y, area * 0.24f, titleScale, glint);
+    }
+    lineText(hint, cx, header.y + 43 * scale, cardW - 24 * scale, hintScale, theme::kText);
+
+    const float w = std::min(maxW, 362 * scale), pad = std::round(9 * scale);
+    const float buttonW = (w - 4 * pad) / 3, buttonH = std::round(32 * scale);
+    const SDL_FRect footer{cx - w / 2, frame.y + frame.h - inset - buttonH - 2 * pad, w, buttonH + 2 * pad};
+    box(footer);
+    const auto button = [&](int i, const char* key, ButtonStyle style) {
+        const SDL_FRect r{footer.x + pad + i * (buttonW + pad), footer.y + pad, buttonW, buttonH};
+        const std::string text = tr(key);
+        const float ts = 1.2f * scale;
+        const float fit = ts * std::min(1.f, (buttonW - 10 * scale) / std::max(1.f, ui.textWidth(text, ts)));
+        return ui.button(r, text, style, !editor.dragging, fit / std::max(0.01f, ui.textScale));
+    };
+    const bool apply = button(0, "Apply", ButtonStyle::Primary);
+    const bool full = button(1, "Full", ButtonStyle::Normal);
+    const bool cancel = button(2, "Cancel", ButtonStyle::Normal);
+    // Keep Apply first in focus order so Enter confirms a drag.
+    for (int i = 0; i < int(std::size(stops.aspects)); ++i) {
+        const int a = stops.aspects[i];
+        const bool available = stops.available(a);
+        const bool selected = available && editor.aspect == a;
+        const SDL_FRect r{cx - w / 2 + pad + i * (buttonW + pad), header.y + 56 * scale, buttonW, buttonH};
+        if (ui.button(r, std::to_string(a) + ":9", selected ? ButtonStyle::Primary : ButtonStyle::Normal,
+                      available && !editor.dragging, 1.2f * scale / ui.textScale)) {
+            editor.aspect = a;
+            editor.ratio = 0;
+            ui.resetFocus(0);
+        }
+    }
+    if (apply) return HudEditAction::Apply;
+    if (full) return HudEditAction::Full;
+    return cancel ? HudEditAction::Cancel : HudEditAction::None;
+}
+}  // namespace
+
+void HudWidthEditor::draw(Ui& ui, Settings& s, int outW, int outH, SDL_FRect frame, int gameW, int gameH) {
+    if (frame.w <= 0 || frame.h <= 0 || gameW <= 0 || gameH <= 0) return;
+    using Limits = render::HudBounds;
+    const render::HudWidthStops stops{gameW, gameH, outW, outH};
+    const float scale = frame.w / gameW;
+    const float center = frame.x + frame.w / 2;
+    const float unit = Ui::bodyScaleFor(outW, outH);
+    ui.textScale = Ui::labelScaleFor(outW, outH);
+    handleRadius = std::max(14.f, 14 * unit);
+    auto layout = [&] {
+        const auto limits = Limits::fits(outW, outH, aspect) ? Limits::centered(gameW, gameH, aspect, ratio)
+                                                             : Limits{0, gameW};
+        full = limits.width() == gameW;
+        bounds = {frame.x + limits.left * scale, frame.y, limits.width() * scale, frame.h};
+        return limits.width();
+    };
+    const int width = layout();
+    const float x = ui.mouseX(), y = ui.mouseY();
+    const float edge = x < center ? bounds.x : bounds.x + bounds.w;
+    hover = y >= frame.y && y < frame.y + frame.h && std::abs(x - edge) <= handleRadius ? (x < center ? -1 : 1) : 0;
+    if (ui.mousePressed() && hover) {
+        dragging = hover;
+        grabOffset = x - edge;
+    }
+    const int step = ui.takeHorizontal();
+    if (dragging && (ui.mouseDown() || ui.clicked())) {
+        const float span = 2 * dragging * (x - grabOffset - center) / scale;
+        // Each handle travels half the width difference.
+        const int radius = int(std::lround(2 * 16 * unit / scale));
+        if (int(std::lround(span)) != width)
+            stops.choose(int(std::lround(span)), radius, aspect, ratio);
+    } else if (step) {
+        // Keyboard adjustment bypasses the magnetic stops for fine positioning.
+        stops.choose(width + 2 * step, 0, aspect, ratio);
+    }
+    if (!ui.mouseDown()) dragging = 0;
+    layout();
+    const auto action = drawHudEditor(ui, *this, frame, stops);
+    if (action == HudEditAction::Full) aspect = ratio = 0;
+    if (action == HudEditAction::Apply) {
+        s.hudAspect = aspect;
+        s.hudWidthRatio = ratio;
+    }
+    if (action == HudEditAction::Apply || action == HudEditAction::Cancel || ui.takeBack()) {
+        active = false;
+        ui.resetFocus(0);
+    }
+}
+
+namespace {
+SDL_FRect hudFrame(Ui& ui, const Settings& s, int w, int h, int& gameW, int& gameH) {
+    gameW = w;
+    gameH = h;
+    if (s.enhanced()) return {0, 0, float(w), float(h)};
+    const float ppp = pixelsPerPoint(ui.renderer());
+    Settings::gameResolution(s.resolution, int(std::lround(w / ppp)), int(std::lround(h / ppp)), gameW, gameH);
+    const float scale = std::min(float(w) / gameW, float(h) / gameH);
+    return {(w - gameW * scale) / 2, (h - gameH * scale) / 2, gameW * scale, gameH * scale};
+}
+}  // namespace
+
+void HudWidthEditor::drawInMenu(Ui& ui, Settings& s) {
+    int w = 0, h = 0, gameW, gameH;
+    scaledOutputSize(ui.renderer(), w, h);
+    const auto frame = hudFrame(ui, s, w, h, gameW, gameH);
+    draw(ui, s, w, h, frame, gameW, gameH);
+}
 // ---- single controls shared by the in-game rows and the Graphics page ----------------------
 
 namespace {
@@ -77,7 +295,7 @@ void models3dChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     // What draws units / buildings (docs/3d-models.md): the 3D art pack's models or the PS1 disc's (the types
     // the disc lacks: the original sprites, as in 2D Original).
     int m = static_cast<int>(s.models3d);
-    if (ui.choice(r, tr("3D models"), m, trList({"New (art pack)", s.ps1Image.empty() ? "PS1 (no disc)" : "PS1 (disc)"})))
+    if (ui.choice(r, tr("3D models"), m, trList({"New (art pack)", s.ps1ModelsReady ? "PS1 (disc)" : "PS1 (no disc)"})))
         s.models3d = static_cast<Settings::Models3D>(m);
 }
 
@@ -174,6 +392,12 @@ void effectsChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     int v = s.headlights == Settings::Headlights::Natural ? 1 : 0;
     if (ui.choice(r, tr("Headlights"), v, trList({"Warm", "Natural"})))
         s.headlights = v == 1 ? Settings::Headlights::Natural : Settings::Headlights::Warm;
+}
+
+void sandwormChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    int v = static_cast<int>(s.epicSandworm);
+    if (ui.choice(r, tr("Epic sandworm"), v, trList({"Off", "Round", "Three jaws"})))
+        s.epicSandworm = static_cast<Settings::Sandworm>(v);
 }
 
 // Optional 3D packs (the "Get all for 3D" extras, Options -> Art pack): is the one a row needs missing? Checked at most
@@ -303,6 +527,12 @@ void productionMenuChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
         s.productionMenu = static_cast<Settings::ProductionPopup>(index);
 }
 
+void iconStyleChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    int index = static_cast<int>(s.iconStyle);
+    if (ui.choice(r, tr("Build icons"), index, trList({"Redesign", "Original, sharp", "Original, pixel"})))
+        s.iconStyle = static_cast<Settings::IconStyle>(index);
+}
+
 void minimapLookChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     int index = s.detailedMinimap ? 1 : 0;
     if (ui.choice(r, tr("Minimap look"), index, trList({"Original", "Detailed"})))
@@ -348,11 +578,11 @@ void lightingChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
         s.lighting = l == 1 ? Settings::Lighting::Modern : Settings::Lighting::Classic;
 }
 
-// Quality (docs/enhanced-graphics.md "Quality"): the Low / Medium / High shortcut, HDR rendering,
+// Quality (docs/enhanced-graphics.md "Quality"): the Low / Medium / High / Ultra shortcut, HDR rendering,
 // MSAA and anisotropic filtering (3D), the HDR / EDR display output.
 void qualityChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     int q = static_cast<int>(s.quality());
-    if (ui.choice(r, tr("Quality"), q, trList({"Low", "Medium", "High", "Custom"})) && q < 3)
+    if (ui.choice(r, tr("Quality"), q, trList({"Low", "Medium", "High", "Ultra", "Custom"})) && q < 4)
         s.applyQuality(static_cast<Settings::Quality>(q));
 }
 void msaaChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
@@ -433,6 +663,11 @@ void touchLayoutChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     int tl = static_cast<int>(s.touchLayout);
     if (ui.choice(r, tr("Screen layout"), tl, trList({"Auto", "Phone", "Tablet", "TV"}))) s.touchLayout = static_cast<Settings::TouchLayout>(tl);
 }
+// Not original (GitHub #130): the on-screen touch buttons Auto / On / Off (Settings::touchButtons; touch devices only).
+[[maybe_unused]] void touchButtonsChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    int tb = static_cast<int>(s.touchButtons);
+    if (ui.choice(r, tr("Touch buttons"), tb, trList({"Auto", "On", "Off"}))) s.touchButtons = static_cast<Settings::TouchButtons>(tb);
+}
 void phoneUiSizeChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     int z = static_cast<int>(s.phoneUiSize);
     if (ui.choice(r, tr("HUD size"), z, trList({"Tiny", "Small", "Normal"}))) s.phoneUiSize = static_cast<Settings::PhoneUiSize>(z);
@@ -443,13 +678,6 @@ SDL_FRect leftHalf(const SDL_FRect& r) { return {r.x, r.y, std::floor(r.w / 2) -
 SDL_FRect rightHalf(const SDL_FRect& r) {
     const float half = std::floor(r.w / 2);
     return {r.x + half + 4, r.y, r.w - half - 4, r.h};
-}
-
-// A row split 56 / 44 (a long left label next to a short right one: Tactical pause | Drag keeps selection).
-SDL_FRect leftWide(const SDL_FRect& r) { return {r.x, r.y, std::floor(r.w * 0.56f) - 4, r.h}; }
-SDL_FRect rightNarrow(const SDL_FRect& r) {
-    const float l = std::floor(r.w * 0.56f);
-    return {r.x + l + 4, r.y, r.w - l - 4, r.h};
 }
 
 // Not original when Navigate (Settings::minimapNav): the radar box without a working radar stays black with
@@ -475,20 +703,32 @@ void announcerChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 // The running game's rules (set by the pause menu only; null in the main menu): rows whose value differs from it get a
 // "next game" tag, since a game's rules are fixed when it starts.
 const Settings* g_ruleRef = nullptr;
+// "Construction: On site": the building shows how far the work is, "Building animation" has no choice (and keeps its value).
+bool followsWork(Ui& ui, const SDL_FRect& r, const Settings& s) {
+    if (!(g_ruleRef ? g_ruleRef->onSite : s.onSite)) return false;
+    int only = 0;
+    ui.choice(r, tr("Building animation"), only, trList({"Follows the work"}));
+    return true;
+}
+// Building animation: Enhanced has two looks, 3D four.
+void buildingAnimationChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (followsWork(ui, r, s)) return;
+    if (s.threeD()) {
+        int bp = static_cast<int>(s.buildingPlacement);
+        if (ui.choice(r, tr("Building animation"), bp, trList({"Rise from rock", "Drop-in", "Assemble", "On site"})))
+            s.buildingPlacement = static_cast<Settings::BuildingPlacement>(bp);
+        return;
+    }
+    int look = s.buildingPlacement == Settings::BuildingPlacement::Site ? 1 : 0;
+    if (ui.choice(r, tr("Building animation"), look, trList({"Rise from rock", "On site"})))
+        s.buildingPlacement = look ? Settings::BuildingPlacement::Site : Settings::BuildingPlacement::Rise;
+}
+bool g_ruleSplit = false;  // the running game is a split screen game
 SDL_FRect ruleRow(Ui& ui, const SDL_FRect& r, bool differs) {
     if (!differs) return r;
     const float ts = ui.textScale * 0.75f;
     ui.text(tr("next game"), r.x + r.w * 0.47f, r.y + (r.h - ui.textHeight(ts)) / 2, theme::kAccent, ts, Align::Right);
     return r;
-}
-
-// Limits (not original when Unlimited; re/notes/limits.md): order limit (64 units per group
-// order, applies at once) and unit limit (1000 objects per side, used by the next new game).
-void limitChoices(Ui& ui, Settings& s, const SDL_FRect& orders, const SDL_FRect& units) {
-    int ol = s.unlimitedOrders ? 1 : 0;
-    if (ui.choice(ruleRow(ui, orders, g_ruleRef && s.unlimitedOrders != g_ruleRef->unlimitedOrders), tr("Order limit"), ol, trList({"Original", "Unlimited"}))) s.unlimitedOrders = ol == 1;
-    int ul = s.unlimitedUnits ? 1 : 0;
-    if (ui.choice(ruleRow(ui, units, g_ruleRef && s.unlimitedUnits != g_ruleRef->unlimitedUnits), tr("Unit limit (new games)"), ul, trList({"Original", "Unlimited"}))) s.unlimitedUnits = ul == 1;
 }
 
 void displayAdjustRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
@@ -523,16 +763,57 @@ void displayAdjustRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
         ui.fill(SDL_FRect{std::floor(pr.x + (i + 1 + int(std::size(kGrey))) * cw), pr.y, std::ceil(cw) - 1, pr.h}, kColours[i]);
 }
 
-// Not original, per-game rules (new games): the starport frigate retries a blocked delivery (PR #44; a carryall delivery
-// over a building's exit tile goes to the nearest free tile instead of hovering for ever) and buildings /
-// concrete may go on map row 0 (issue #28, as the community patch). Their hover descriptions come from the option
-// help table (render/ui_text_option_help.inc), like every row's.
-void ruleToggles(Ui& ui, Settings& s, const SDL_FRect& r0, const SDL_FRect& r1) {
-    ui.toggle(ruleRow(ui, r0, g_ruleRef && s.starportRetry != g_ruleRef->starportRetry), tr("Retry blocked deliveries"), s.starportRetry);
-    ui.toggle(ruleRow(ui, r1, g_ruleRef && s.buildTopRow != g_ruleRef->buildTopRow), tr("Build on the top row of the map"), s.buildTopRow);
+// The same first row on Graphics > Display and the pause menu's Graphics tab.
+void resolutionAndHud(Ui& ui, Settings& s, const SDL_FRect& r, HudWidthEditor* editor) {
+    if (!s.desktopSidebar() || !editor) {
+        resolutionOrScale(ui, s, r);
+        return;
+    }
+    resolutionOrScale(ui, s, leftHalf(r));
+    int w = 0, h = 0, gameW, gameH;
+    scaledOutputSize(ui.renderer(), w, h);
+    const auto frame = hudFrame(ui, s, w, h, gameW, gameH);
+    using Limits = render::HudBounds;
+    const auto limits = Limits::fits(w, h, s.hudAspect) ? Limits::centered(gameW, gameH, s.hudAspect, s.hudWidthRatio)
+                                                       : Limits{0, gameW};
+    const SDL_FRect field = rightHalf(r);
+    const float ts = ui.textScale, y = field.y + (field.h - ui.textHeight(ts)) / 2;
+    const bool adjustable = gameW > Limits::minimum(gameW, gameH);
+    std::string value = tr("Full");
+    const render::HudWidthStops stops{gameW, gameH, w, h};
+    if (stops.available(s.hudAspect))
+        value = std::to_string(s.hudAspect) + ":9";
+    else if (limits.width() < gameW)
+        value = std::to_string(int(std::lround(limits.width() * frame.w / gameW))) + " px";
+    const float buttonW = std::min(field.w * 0.4f, std::max(48 * ts, ui.textWidth(tr("Set..."), ts) + 18 * ts));
+    const SDL_FRect button{field.x + field.w - buttonW - 5 * ts, field.y + 2, buttonW, field.h - 4};
+    const float labelX = field.x + 8 * ts, valueX = button.x - 8 * ts;
+    const float room = valueX - labelX - ui.textWidth(value, ts) - 5 * ts;
+    ui.text(ui.ellipsize(tr("HUD width"), std::max(0.f, room), ts), labelX, y, theme::kText, ts);
+    ui.text(value, valueX, y, adjustable ? theme::kAccent : theme::kDim, ts, Align::Right);
+    if (ui.button(button, ui.ellipsize(tr("Set..."), buttonW - 4, ts), ButtonStyle::Normal, adjustable)) {
+        editor->open(s);
+        ui.resetFocus(0);
+    }
+    if (const auto* help = render::optionHelp("HUD width")) ui.describe(field, help->text);
 }
 
 }  // namespace
+
+bool chooseSubtitles(Ui& ui, const SDL_FRect& row, std::string& code) {
+    namespace lang = formats::lang;
+    std::vector<std::string> labels{tr("Off")}, codes{""};
+    int selected = 0;
+    for (auto id : lang::kAll) {
+        if (id == lang::Id::RussianPs1 || id == lang::Id::RussianPc) continue;
+        if (code == lang::code(id)) selected = int(labels.size());
+        codes.emplace_back(lang::code(id));
+        labels.emplace_back(lang::nativeName(id));
+    }
+    if (!ui.choice(row, tr("Subtitles"), selected, labels)) return false;
+    code = codes[selected];
+    return true;
+}
 
 // Shared by Options and Setup. No campaign or current game state is changed here.
 int soundOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
@@ -551,10 +832,15 @@ int soundOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& ro
         if (ui.choice(row(i++), tr("Skirmish music"), shuffle, {tr("Original (one track)"), tr("Shuffle")})) s.musicShuffle = shuffle == 1;
     }
     ui.slider(row(i++), tr("Sound volume"), s.soundVolume);
+    ui.toggle(row(i++), tr("Sandworm electricity"), s.wormElectricity);
+    chooseSubtitles(ui, row(i++), s.subtitleLanguage);
     return i;
 }
 
-void setRunningRules(const Settings* running) { g_ruleRef = running; }
+void setRunningRules(const Settings* running, bool splitScreen) {
+    g_ruleRef = running;
+    g_ruleSplit = running && splitScreen;
+}
 
 // Options -> General (the game rows; the page adds language, volumes, folders): game speed, announcer | frame time.
 int generalGameRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
@@ -578,104 +864,215 @@ int generalGameRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& ro
     return kGeneralGameRows;
 }
 
-// Options -> Controls.
-int controlsOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row, const std::function<void()>& openKeys) {
-    // Mouse controls | attack-move (not original; game/attack_move.cpp).
-    int controls = s.controls == Settings::Controls::Modern ? 1 : 0;
-    if (ui.choice(leftHalf(row(0)), tr("Mouse controls"), controls, trList({"Original", "Modern"}))) {
-        s.controls = controls == 1 ? Settings::Controls::Modern : Settings::Controls::Original;
-        s.controlsChosen = true;  // never ask the first-run controls question after this
-    }
-    ui.toggle(rightHalf(row(0)), tr("Attack-move (A)"), s.attackMove);
-    // ScrollRate 4..150 pixels per frame (default 20; the original stops at 40).
-    ui.slider(row(1), tr("Scroll speed"), s.scrollRate, Settings::kMinScrollRate, Settings::kMaxScrollRate, std::to_string(s.scrollRate));
-    scrollDeviceChoice(ui, s, row(2));
-    // Not original: the tactical pause (Space; platform/session.cpp).
-    if (s.controls == Settings::Controls::Original) {  // (the right button only deselects with Original controls)
-        ui.toggle(leftWide(row(3)), tr("Tactical pause (Space)"), s.tacticalPause);
-        ui.toggle(rightNarrow(row(3)), tr("Drag keeps selection"), s.rightDragKeepsSelection);
-    } else {
-        ui.toggle(leftHalf(row(3)), tr("Tactical pause (Space)"), s.tacticalPause);
-        // Not original (Slon, Discord 2026-12-18; Session::attackMoveOnRight): which button gives the armed attack-move.
-        int amc = s.attackMoveConfirm == Settings::AttackMoveConfirm::LeftClick ? 1 : 0;
-        if (ui.choice(rightHalf(row(3)), tr("Attack-move confirm"), amc, trList({"Right click", "Left click"})))
-            s.attackMoveConfirm = amc == 1 ? Settings::AttackMoveConfirm::LeftClick : Settings::AttackMoveConfirm::RightClick;
-    }
-    // Smooth motion (render-only interpolation) | camera inertia / eased zoom (not original; platform/camera_smooth.hpp).
-    ui.toggle(leftHalf(row(4)), tr("Smooth unit motion"), s.smoothMotion);
-    ui.toggle(rightHalf(row(4)), tr("Smooth camera"), s.smoothCamera);
-    // Not original: counted / infinite unit queues (re/notes/economy.md §10) | factory rally points (game/rally.cpp).
-    int pq = s.extendedQueue() ? 1 : 0;
-    if (ui.choice(leftHalf(row(5)), tr("Production queue"), pq, trList({"Original", "Extended"})))
-        s.productionQueue = pq == 1 ? Settings::ProductionQueue::Extended : Settings::ProductionQueue::Original;
-    ui.toggle(rightHalf(row(5)), tr("Factory rally points"), s.rallyPoints);
-    ui.toggle(leftHalf(row(6)), tr("Upgrade reminder"), s.upgradeReminder);  // not original: the UPGRADE button pulses
-    // Not original: the pointer size in Enhanced / 3D (GitHub #20; App::drawCursor).
-    {
-        static const char* const kSizes[] = {"auto", "100", "150", "200", "300"};
-        int c = 0;
-        for (int i = 0; i < 5; ++i)
-            if (s.cursorSize == kSizes[i]) c = i;
-        if (ui.choice(rightHalf(row(6)), tr("Cursor size"), c, trList({"Auto", "100%", "150%", "200%", "300%"}))) s.cursorSize = kSizes[c];
-    }
-    minimapNavChoice(ui, s, row(7));
-    // Not original: Shift + N adds control group N to the selection (GitHub #21; Modern controls only).
-    if (s.controls == Settings::Controls::Modern) ui.toggle(row(10), tr("Shift + group key adds the group"), s.shiftAddsGroup);
-    // Not original (Slovnoslon, YouTube 2026-12-08): the Modern double-click type selection with the Original controls.
-    else ui.toggle(row(10), tr("Double-click selects type"), s.doubleClickOriginal);
-    // Not original (0.0.6): double-click range (TAK02), box select without harvesters (l0cal, Deimos_Fresh), Push drag
-    // scrolling (a ModDB guest) - Settings::doubleClickRadius / boxSelectHarvesters / dragScroll.
-    {
-        static const int kRadius[] = {0, 5, 10, 15};
-        int d = 0;
-        for (int i = 0; i < 4; ++i)
-            if (kRadius[i] == s.doubleClickRadius) d = i;
-        if (ui.choice(row(8), tr("Double-click selects"), d, trList({"On screen", "Within 5 cells", "Within 10 cells", "Within 15 cells"})))
-            s.doubleClickRadius = kRadius[d];
-        ui.toggle(leftHalf(row(9)), tr("Box select harvesters"), s.boxSelectHarvesters);
-        int ds = s.dragScroll == Settings::DragScroll::Push ? 1 : s.dragScroll == Settings::DragScroll::Off ? 2 : 0;
-        if (ui.choice(rightHalf(row(9)), tr("Drag scrolling"), ds, trList({"Grab", "Push", "Off"})))
-            s.dragScroll = ds == 1 ? Settings::DragScroll::Push : ds == 2 ? Settings::DragScroll::Off : Settings::DragScroll::Grab;
-    }
-    // Not original (owner 2026-12-09; platform/last_enemies.*): the last few units of a computer side without buildings
-    // pulse on the minimap / radar, and markers at the screen edge point at them.
-    ui.toggle(leftHalf(row(12)), tr("Show last enemies"), s.showLastEnemies);
-    // Not original (rodion-dolin, GitHub #75 review; App::updateMouseConfine): the pointer kept in the window (stereo: in
-    // one eye's picture). Not on touch devices.
-    if constexpr (!kDevicePlatform) ui.toggle(rightHalf(row(12)), tr("Confine mouse"), s.mouseConfine);
-    // Not original (co-op awareness; strategyfun and MrChaser, YouTube co-op stream; the owner): an ally's placement
-    // footprint, pings and camera frame (presentation only).
-    ui.toggle(row(13), tr("Show partner's cursor / pings / camera"), s.showPartnerAwareness);
-    // Not original (Slovnoslon, YouTube 2026-12-08; Session::playSoundEvents): "unit ready" for every unit or only the
-    // last one of a factory's queue.
-    int ur = s.unitReadySpeech == Settings::UnitReadySpeech::OrderComplete ? 1 : 0;
-    if (ui.choice(row(14), tr("Unit ready announcement"), ur, trList({"Every unit", "When the order is complete"})))
-        s.unitReadySpeech = ur == 1 ? Settings::UnitReadySpeech::OrderComplete : Settings::UnitReadySpeech::EveryUnit;
-    // Not original (LongJohnNova / CTLN7, Discord; DaveKing12345, GitHub #97; game/order_queue.cpp): Shift + order appends
-    // to the units' order lists (Modern controls only) | target lines (Enhanced / 3D presentation).
-    if (s.controls == Settings::Controls::Modern) {
-        ui.toggle(leftHalf(row(15)), tr("Shift queues orders"), s.shiftQueue);
-        {
-            int tl = static_cast<int>(s.targetLines);
-            if (ui.choice(rightHalf(row(15)), tr("Target lines"), tl, trList({"Off", "Brief", "Always"}))) s.targetLines = static_cast<Settings::TargetLines>(tl);
-        }
-    } else {
-        {
-            int tl = static_cast<int>(s.targetLines);
-            if (ui.choice(row(15), tr("Target lines"), tl, trList({"Off", "Brief", "Always"}))) s.targetLines = static_cast<Settings::TargetLines>(tl);
-        }
-    }
-    ui.toggle(row(16), tr("Group repair buttons"), s.repairButtons);
-    // Not original: the key rebinding page (GitHub #41; platform/key_bindings_page.hpp).
-    if (openKeys) {
-        const KeyPreset kp = activeKeyPreset(s.keys);
-        static const char* const kPresetNames[] = {"Default", "Original", "Modern", "WASD", "Custom"};
-        const std::string label = std::string(tr(keyBindingsRowLabel())) + ":  " + tr(kPresetNames[static_cast<int>(kp)]) + "  >";
-        if (ui.button(row(11), label)) openKeys();
-        if (const render::OptionHelp* h = render::optionHelp(keyBindingsRowLabel())) ui.describe(row(11), h->text);
-    }
-    return kControlsOptionRows;
+// A touch screen: the iPad / Android, or a direct touch device elsewhere (D2K_TOUCH_BAR=1: screenshots on the Mac).
+static bool touchSettings() {
+    if (kTouchPlatform || std::getenv("D2K_TOUCH_BAR")) return true;
+    int n = 0;
+    SDL_TouchID* ids = SDL_GetTouchDevices(&n);
+    bool direct = false;
+    for (int i = 0; ids && i < n; ++i) direct = direct || SDL_GetTouchDeviceType(ids[i]) == SDL_TOUCH_DEVICE_DIRECT;
+    SDL_free(ids);
+    return direct;
 }
+
+namespace {
+// now: what the values are; mine: the last own mix. Returns the choice, or -1.
+int playPresetChoice(Ui& ui, const SDL_FRect& row, const char* label, Settings::PlayPreset now, bool haveMine) {
+    std::vector<std::string> names{tr("Original"), tr("Modern")};
+    if (haveMine) names.emplace_back(tr("Custom"));
+    int at = int(now);
+    return ui.choice(row, tr(label), at, names) ? at : -1;
+}
+}  // namespace
+
+void rulesPresetChoice(Ui& ui, Settings& s, const SDL_FRect& row) {
+    static std::optional<Settings> mine;
+    const auto now = s.rulesPreset();
+    if (now == Settings::PlayPreset::Custom) mine = s;
+    const int to = playPresetChoice(ui, row, "Rules preset", now, mine.has_value());
+    if (to == int(Settings::PlayPreset::Custom)) s.ruleValues() = mine->ruleValues();
+    else if (to >= 0) s.applyRules(Settings::PlayPreset(to));
+}
+
+void controlsPresetChoice(Ui& ui, Settings& s, const SDL_FRect& row) {
+    static std::optional<Settings> mine;
+    const auto now = s.controlsPreset();
+    if (now == Settings::PlayPreset::Custom) mine = s;
+    const int to = playPresetChoice(ui, row, "Controls preset", now, mine.has_value());
+    if (to < 0) return;
+    if (to == int(Settings::PlayPreset::Custom)) s.controlValues() = mine->controlValues();
+    else s.applyControls(Settings::PlayPreset(to));
+    s.controlsChosen = true;
+}
+
+// ---- topics (micach, GitHub #119): Controls and Game rules are short lists by topic, under their preset --------------
+namespace {
+using OptionRow = std::function<void(const SDL_FRect&)>;
+constexpr std::array<const char*, 5> kControlTopics{"Camera", "Selection", "Orders", "Production", "Alerts"};
+constexpr std::array<const char*, 4> kRuleTopics{"Units", "Buildings", "Economy", "Match"};
+int g_controlTopic = 0, g_ruleTopic = 0;  // the lists shown last, until the program ends (main and pause menu alike)
+
+// The preset, the topics, the rows of the chosen one. The topics look unlike the tabs above them: text with a line.
+int topicRows(Ui& ui, const std::function<SDL_FRect(int)>& row, const std::function<void(const SDL_FRect&)>& preset,
+              std::span<const char* const> names, int& topic, const std::function<std::vector<OptionRow>(int)>& list) {
+    preset(row(0));
+    const SDL_FRect strip = row(1);
+    const float gap = 2 * ui.textScale, w = (strip.w - gap * float(names.size() - 1)) / float(names.size());
+    ui.fill(SDL_FRect{strip.x, strip.y + strip.h - 1, strip.w, 1}, theme::kDisabled);
+    int next = topic;
+    for (int i = 0; i < int(names.size()); ++i) {
+        const SDL_FRect r{strip.x + float(i) * (w + gap), strip.y, w, strip.h};
+        Ui::BoldScope bold(ui, i == topic);
+        const char* label = tr(names[std::size_t(i)]);
+        const float size = std::min(1.f, .94f * r.w / std::max(1.f, ui.textWidth(label, ui.textScale)));
+        if (ui.button(r, label, ButtonStyle::Subtle, true, size)) next = i;
+        if (i == topic) ui.fill(SDL_FRect{r.x, r.y + r.h - 2 * ui.textScale, r.w, 2 * ui.textScale}, theme::kAccent);
+    }
+    topic = next;
+    const auto rows = list(topic);
+    for (int i = 0; i < int(rows.size()); ++i) rows[std::size_t(i)](row(i + 2));
+    return int(rows.size()) + 2;
+}
+
+bool openTopic(std::span<const char* const> names, int& topic, std::string_view slug) {
+    for (int i = 0; i < int(names.size()); ++i) {
+        std::string n = names[std::size_t(i)];
+        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (n == slug) return topic = i, true;
+    }
+    return false;
+}
+}  // namespace
+
+bool openControlsTopic(std::string_view slug) { return openTopic(kControlTopics, g_controlTopic, slug); }
+bool openRulesTopic(std::string_view slug) { return openTopic(kRuleTopics, g_ruleTopic, slug); }
+
+// Options -> Controls. `ui` is only used when a row is drawn (nullptr: the rows are counted).
+namespace {
+std::vector<OptionRow> controlRows(Ui* ui, Settings& s, int topic, const std::function<void()>& openKeys) {
+    std::vector<OptionRow> v;
+    const auto add = [&](OptionRow r) { v.push_back(std::move(r)); };
+    const auto toggle = [&](const char* label, bool Settings::* value) {
+        add([ui, &s, label, value](const SDL_FRect& r) { ui->toggle(r, tr(label), s.*value); });
+    };
+    const bool modern = s.controls == Settings::Controls::Modern;
+    switch (topic) {
+    case 0:  // Camera
+        add([ui, &s](const SDL_FRect& r) {
+            int controls = s.controls == Settings::Controls::Modern ? 1 : 0;
+            if (ui->choice(r, tr("Mouse controls"), controls, trList({"Original", "Modern"}))) {
+                s.controls = controls == 1 ? Settings::Controls::Modern : Settings::Controls::Original;
+                s.controlsChosen = true;  // never ask the first-run controls question after this
+            }
+        });
+        add([ui, &s](const SDL_FRect& r) { scrollDeviceChoice(*ui, s, r); });
+        toggle("Invert trackpad scroll", &Settings::invertTrackpadScroll);  // not original (GitHub #131)
+        // ScrollRate 4..150 pixels per frame (default 20; the original stops at 40).
+        add([ui, &s](const SDL_FRect& r) {
+            ui->slider(r, tr("Scroll speed"), s.scrollRate, Settings::kMinScrollRate, Settings::kMaxScrollRate, std::to_string(s.scrollRate));
+        });
+        add([ui, &s](const SDL_FRect& r) {  // not original: Push (a ModDB guest)
+            int ds = s.dragScroll == Settings::DragScroll::Push ? 1 : s.dragScroll == Settings::DragScroll::Off ? 2 : 0;
+            if (ui->choice(r, tr("Drag scrolling"), ds, trList({"Grab", "Push", "Off"})))
+                s.dragScroll = ds == 1 ? Settings::DragScroll::Push : ds == 2 ? Settings::DragScroll::Off : Settings::DragScroll::Grab;
+        });
+        toggle("Smooth unit motion", &Settings::smoothMotion);  // render-only interpolation
+        toggle("Smooth camera", &Settings::smoothCamera);  // not original: inertia / eased zoom (platform/camera_smooth.hpp)
+        add([ui, &s](const SDL_FRect& r) { minimapNavChoice(*ui, s, r); });
+        add([ui, &s](const SDL_FRect& r) {  // not original: the pointer size in Enhanced / 3D (GitHub #20; App::drawCursor)
+            static const char* const kSizes[] = {"auto", "100", "150", "200", "300"};
+            int c = 0;
+            for (int i = 0; i < 5; ++i)
+                if (s.cursorSize == kSizes[i]) c = i;
+            if (ui->choice(r, tr("Cursor size"), c, trList({"Auto", "100%", "150%", "200%", "300%"}))) s.cursorSize = kSizes[c];
+        });
+#if defined(_WIN32)  // (micach, GitHub #118; platform/spacemouse.hpp): a 3Dconnexion device moves the camera
+        toggle("SpaceMouse camera", &Settings::spaceMouse);
+        toggle("Invert zoom", &Settings::spaceMouseInvertZoom);
+        add([ui, &s](const SDL_FRect& r) {
+            ui->slider(r, tr("SpaceMouse speed"), s.spaceMouseSpeed, Settings::kMinSpaceMouseSpeed, Settings::kMaxSpaceMouseSpeed,
+                       std::to_string(s.spaceMouseSpeed) + "%");
+        });
+#endif
+        // Not original (rodion-dolin, GitHub #75 review; App::updateMouseConfine). Not on touch devices.
+        if constexpr (!kDevicePlatform) toggle("Confine mouse", &Settings::mouseConfine);
+        break;
+    case 1:  // Selection
+        add([ui, &s](const SDL_FRect& r) {  // not original (TAK02): Settings::doubleClickRadius
+            static const int kRadius[] = {0, 5, 10, 15};
+            int d = 0;
+            for (int i = 0; i < 4; ++i)
+                if (kRadius[i] == s.doubleClickRadius) d = i;
+            if (ui->choice(r, tr("Double-click selects"), d, trList({"On screen", "Within 5 cells", "Within 10 cells", "Within 15 cells"})))
+                s.doubleClickRadius = kRadius[d];
+        });
+        // Not original: Shift + N adds control group N (GitHub #21; Modern controls) | the Modern double-click type
+        // selection with the Original controls (Slovnoslon, YouTube 2026-12-08).
+        if (modern) toggle("Shift + group key adds the group", &Settings::shiftAddsGroup);
+        else toggle("Double-click selects type", &Settings::doubleClickOriginal);
+        toggle("Box select harvesters", &Settings::boxSelectHarvesters);  // not original (l0cal, Deimos_Fresh)
+        if (!modern) toggle("Drag keeps selection", &Settings::rightDragKeepsSelection);  // (the right button only deselects there)
+        break;
+    case 2:  // Orders
+        // Not original: the key rebinding page (GitHub #41; platform/key_bindings_page.hpp).
+        if (openKeys)
+            add([ui, &s, openKeys](const SDL_FRect& r) {
+                const KeyPreset kp = activeKeyPreset(s.keys);
+                static const char* const kPresetNames[] = {"Default", "Original", "Modern", "WASD", "Custom"};
+                const std::string label = std::string(tr(keyBindingsRowLabel())) + ":  " + tr(kPresetNames[static_cast<int>(kp)]) + "  >";
+                if (ui->button(r, label)) openKeys();
+                if (const render::OptionHelp* h = render::optionHelp(keyBindingsRowLabel())) ui->describe(r, h->text);
+            });
+        toggle("Attack-move (A)", &Settings::attackMove);  // not original (game/attack_move.cpp)
+        if (modern)  // not original (Slon, Discord 2026-12-18; Session::attackMoveOnRight): which button gives the armed attack-move
+            add([ui, &s](const SDL_FRect& r) {
+                int amc = s.attackMoveConfirm == Settings::AttackMoveConfirm::LeftClick ? 1 : 0;
+                if (ui->choice(r, tr("Attack-move confirm"), amc, trList({"Right click", "Left click"})))
+                    s.attackMoveConfirm = amc == 1 ? Settings::AttackMoveConfirm::LeftClick : Settings::AttackMoveConfirm::RightClick;
+            });
+        // Not original (Tempgame, Discord 2026-12-22; platform/touch_logic.hpp): touch screens only.
+        if (touchSettings()) toggle("Long press: Attack-move", &Settings::longPressAttackMove);
+        // Not original (LongJohnNova / CTLN7, Discord; DaveKing12345, GitHub #97; game/order_queue.cpp).
+        if (modern) toggle("Shift queues orders", &Settings::shiftQueue);
+        add([ui, &s](const SDL_FRect& r) {
+            int tl = static_cast<int>(s.targetLines);
+            if (ui->choice(r, tr("Target lines"), tl, trList({"Off", "Brief", "Always"}))) s.targetLines = static_cast<Settings::TargetLines>(tl);
+        });
+        toggle("Tactical pause (Space)", &Settings::tacticalPause);  // not original (platform/session.cpp)
+        toggle("Group repair buttons", &Settings::repairButtons);
+        break;
+    case 3:  // Production
+        add([ui, &s](const SDL_FRect& r) {  // not original: counted / infinite unit queues (re/notes/economy.md section 10)
+            int pq = s.extendedQueue() ? 1 : 0;
+            if (ui->choice(r, tr("Production queue"), pq, trList({"Original", "Extended"})))
+                s.productionQueue = pq == 1 ? Settings::ProductionQueue::Extended : Settings::ProductionQueue::Original;
+        });
+        toggle("Factory rally points", &Settings::rallyPoints);  // not original (game/rally.cpp)
+        toggle("Upgrade reminder", &Settings::upgradeReminder);  // not original: the UPGRADE button pulses
+        break;
+    default:  // Alerts
+        add([ui, &s](const SDL_FRect& r) {  // not original (Slovnoslon, YouTube 2026-12-08; Session::playSoundEvents)
+            int ur = s.unitReadySpeech == Settings::UnitReadySpeech::OrderComplete ? 1 : 0;
+            if (ui->choice(r, tr("Unit ready announcement"), ur, trList({"Every unit", "When the order is complete"})))
+                s.unitReadySpeech = ur == 1 ? Settings::UnitReadySpeech::OrderComplete : Settings::UnitReadySpeech::EveryUnit;
+        });
+        toggle("Show last enemies", &Settings::showLastEnemies);  // not original (owner 2026-12-09; platform/last_enemies.*)
+        // Not original (co-op awareness; strategyfun and MrChaser, YouTube co-op stream; the owner).
+        toggle("Show partner's cursor / pings / camera", &Settings::showPartnerAwareness);
+        // Not original (mrcalhoun, CTLN7 and X3M, Discord; render/shown_timer.hpp): the countdown of a skirmish.
+        toggle("Skirmish timer", &Settings::skirmishTimer);
+        break;
+    }
+    return v;
+}
+}  // namespace
+
+int controlsOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& rows, const std::function<void()>& openKeys) {
+    return topicRows(ui, rows, [&](const SDL_FRect& r) { controlsPresetChoice(ui, s, r); }, kControlTopics, g_controlTopic,
+                     [&](int t) { return controlRows(&ui, s, t, openKeys); });
+}
+
+int controlsOptionRowCount(Settings& s) { return 2 + int(controlRows(nullptr, s, g_controlTopic, [] {}).size()); }
 
 // Options -> Game rules: what a NEW game uses (the movement rule, the unit limit, the starport and top row rules, the
 // computer players' AI) plus the order limit and the cheat switch.
@@ -695,76 +1092,113 @@ void veterancyChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     if (ui.choice(ruleRow(ui, r, g_ruleRef && s.veterancy != g_ruleRef->veterancy), tr("Veterancy"), value, trList({"Off", "On"}))) s.veterancy = value == 1;
 }
 
-int rulesOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
-    // Not original: Modern movement (game/modern_move.cpp); a rule of the game, chosen when it starts.
-    int mv = s.modernMovement ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(0), g_ruleRef && s.modernMovement != g_ruleRef->modernMovement), tr("Unit movement (new games)"), mv, trList({"Original", "Modern"}))) s.modernMovement = mv == 1;
-    int next = 1;
-    if (s.graphics != Settings::Graphics::Original) {
-        infantryTurnsChoice(ui, s, row(next++));
-        veterancyChoice(ui, s, row(next++));
-    }
-    factoryQueuesChoice(ui, s, row(next++));
-    limitChoices(ui, s, row(next + 1), row(next));
-    ruleToggles(ui, s, row(next + 2), row(next + 3));
-    next += 4;
-    ui.toggle(ruleRow(ui, row(next++), g_ruleRef && s.cheats != g_ruleRef->cheats), tr("Cheats"), s.cheats);  // not original: the cheat menu (Ctrl+Shift+C)
-    // Not original: the computer players' attack logic (game/ai_modern.cpp); a rule of the game, chosen when it starts.
-    int ai = s.modernAi ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.modernAi != g_ruleRef->modernAi), tr("AI (new games)"), ai, trList({"Original", "Modern"}))) s.modernAi = ai == 1;
-    // Not original (GitHub #90; World::setModernAiScaling, with "AI: Modern" only): waves sized to the enemy's strength.
-    int as = s.aiScaleToPlayer ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.aiScaleToPlayer != g_ruleRef->aiScaleToPlayer), tr("AI strength"), as, trList({"Fixed", "Scale to player"}))) s.aiScaleToPlayer = as == 1;
-    ui.toggle(ruleRow(ui, row(next++), g_ruleRef && s.wallRepair != g_ruleRef->wallRepair), tr("Wall repair"), s.wallRepair);  // not original (Wolfblade / TAK02, Discord; World::wallRepair)
-    // Not original (Duke Falcon, forum.dune2k.com; World::starportOrderLimit): units per starport order.
-    int sl = starportLimitIndex(s.starportOrderLimit);
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.starportOrderLimit != g_ruleRef->starportOrderLimit), tr("Starport order limit"), sl, starportLimitNames())) s.starportOrderLimit = kStarportLimitChoices[sl];
-    // Not original (owner 2026-12-09; World::ignoreLastHarvesters): a computer side without buildings is not kept alive
-    // by its unarmed vehicles.
-    int le = s.ignoreLastHarvesters ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.ignoreLastHarvesters != g_ruleRef->ignoreLastHarvesters), tr("Last enemy units"), le, trList({"Original", "Ignore harvesters"}))) s.ignoreLastHarvesters = le == 1;
-    // Not original (X3M, Discord 2026-12-05; World::wormsEatThumpers): a worm that reaches a deployed thumper eats it.
-    int wt = s.wormsEatThumpers ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.wormsEatThumpers != g_ruleRef->wormsEatThumpers), tr("Worms eat thumpers"), wt, trList({"Original", "On"}))) s.wormsEatThumpers = wt == 1;
-    // Not original (Module and TAK02, Discord #suggestions; World::freeHarvester): a side with a refinery and no
-    // harvester left gets one by carryall.
-    int fh = s.freeHarvester ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.freeHarvester != g_ruleRef->freeHarvester), tr("Free harvester"), fh, trList({"Original", "On"}))) s.freeHarvester = fh == 1;
-    // Not original (Slon, Discord; World::noBuildingDecay / fireOnTheMove): concrete not needed (full health, no decay, no
-    // concrete offered); turrets fire while
-    // driving. Also used by the skirmish Rules tab.
-    int bd = s.noBuildingDecay ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.noBuildingDecay != g_ruleRef->noBuildingDecay), tr("Concrete"), bd, trList({"Original", "Not needed"}))) s.noBuildingDecay = bd == 1;
-    int fm = s.fireOnTheMove ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.fireOnTheMove != g_ruleRef->fireOnTheMove), tr("Firing on the move"), fm, trList({"Original", "On"}))) s.fireOnTheMove = fm == 1;
-    next += rules007Choices(ui, s, row, next);  // (0.0.7: Build speed, Multiplayer-only units, Idle harvesters, Start positions)
-    // Not original (the owner, after strategyfun and MrChaser's co-op stream; World::coopScaleEnemies): the co-op
-    // lobbies' default "Enemy strength".
-    int es = std::clamp(s.coopEnemyStrength, 0, 2);
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.coopEnemyStrength != g_ruleRef->coopEnemyStrength), tr("Co-op enemy strength"), es, trList({"Normal", "Co-op (scaled)", "Hard co-op"}))) s.coopEnemyStrength = es;
-    // Not original (Mihail, Discord; snowgoos and strategyfun, YouTube; game/fog.hpp): areas no own unit sees turn grey
-    // and hide the enemy. Single player and skirmish; a multiplayer game takes the lobby's rule.
-    int fw = s.fogOfWar ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.fogOfWar != g_ruleRef->fogOfWar), tr("Fog of war"), fw, trList({"Off", "On"}))) s.fogOfWar = fw == 1;
-    // Not original (disorderforever-cmd, GitHub #90; World::pushInfantry): a building placed over your own soldiers
-    // sends them off and goes up once they have left. New games; a multiplayer game takes the lobby's rule.
-    int pi = s.pushInfantry ? 1 : 0;
-    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.pushInfantry != g_ruleRef->pushInfantry), tr("Building placement"), pi, trList({"Original", "Push infantry"}))) s.pushInfantry = pi == 1;
-    // The 1998 CD's data only (docs/cd-vs-106.md): its own 1.00 rules or 1.06's (online play with 1.06 / Gruntmods).
-    if (formats::installedDataIsCd()) {
-        int r = static_cast<int>(s.cdRules);
-        if (ui.choice(row(next++), tr("Game rules (1998 CD data)"), r, trList({"Auto", "1.00 (as installed)", "1.06"}))) {
-            s.cdRules = static_cast<Settings::CdRules>(r);
-            formats::setCdRules106(s.cdRules != Settings::CdRules::Installed);
+// One rule with two values: its row, tagged when the running game has another one.
+namespace {
+std::vector<OptionRow> ruleRows(Ui* ui, Settings& s, int topic) {
+    std::vector<OptionRow> v;
+    const auto add = [&](OptionRow r) { v.push_back(std::move(r)); };
+    const auto tagged = [ui](const SDL_FRect& r, bool differs) { return ruleRow(*ui, r, g_ruleRef && differs); };
+    const auto toggle = [&](const char* label, bool Settings::* value) {
+        add([ui, &s, label, value, tagged](const SDL_FRect& r) {
+            ui->toggle(tagged(r, g_ruleRef && s.*value != g_ruleRef->*value), tr(label), s.*value);
+        });
+    };
+    const auto choice = [&](const char* label, bool Settings::* value, const char* off, const char* on) {
+        add([ui, &s, label, value, off, on, tagged](const SDL_FRect& r) {
+            int n = s.*value ? 1 : 0;
+            if (ui->choice(tagged(r, g_ruleRef && s.*value != g_ruleRef->*value), tr(label), n, trList({off, on}))) s.*value = n == 1;
+        });
+    };
+    switch (topic) {
+    case 0:  // Units
+        choice("Unit movement (new games)", &Settings::modernMovement, "Original", "Modern");  // game/modern_move.cpp
+        if (s.graphics != Settings::Graphics::Original) {
+            add([ui, &s](const SDL_FRect& r) { infantryTurnsChoice(*ui, s, r); });
+            add([ui, &s](const SDL_FRect& r) { veterancyChoice(*ui, s, r); });
         }
+        choice("Firing on the move", &Settings::fireOnTheMove, "Original", "On");  // (Slon, Discord; World::fireOnTheMove)
+        // Limits (re/notes/limits.md): 1000 objects per side, 64 units per group order.
+        choice("Unit limit (new games)", &Settings::unlimitedUnits, "Original", "Unlimited");
+        choice("Order limit", &Settings::unlimitedOrders, "Original", "Unlimited");
+        choice("Multiplayer-only units", &Settings::noMpOnlyUnits, "On", "Off");  // (DaveKing12345, GitHub #88)
+        toggle("Imperial Guard tank", &Settings::imperialGuard);
+        choice("Worms eat thumpers", &Settings::wormsEatThumpers, "Original", "On");  // (X3M, Discord 2026-12-05)
+        break;
+    case 1:  // Buildings
+        choice("Construction", &Settings::onSite, "Original", "On site");  // (the owner; docs/on-site-construction.md)
+        add([ui, &s, tagged](const SDL_FRect& r) {  // (DaveKing12345, GitHub #86; World::buildSpeedPercent)
+            int bs = buildSpeedIndex(s.buildSpeed);
+            if (ui->choice(tagged(r, g_ruleRef && s.buildSpeed != g_ruleRef->buildSpeed), tr("Build speed"), bs, buildSpeedNames())) s.buildSpeed = kBuildSpeedChoices[bs];
+        });
+        add([ui, &s](const SDL_FRect& r) { factoryQueuesChoice(*ui, s, r); });
+        choice("Concrete", &Settings::noBuildingDecay, "Original", "Not needed");  // (Slon, Discord; World::noBuildingDecay)
+        // (disorderforever-cmd, GitHub #90; World::pushInfantry): soldiers in the way of a new building leave.
+        choice("Building placement", &Settings::pushInfantry, "Original", "Push infantry");
+        toggle("Build on the top row of the map", &Settings::buildTopRow);  // (issue #28)
+        toggle("Wall repair", &Settings::wallRepair);  // (Wolfblade / TAK02, Discord; World::wallRepair)
+        toggle("Repair Pad airlift", &Settings::repairAirlift);
+        break;
+    case 2:  // Economy
+        // (Module and TAK02, Discord #suggestions; World::freeHarvester)
+        choice("Free harvester", &Settings::freeHarvester, "Original", "On");
+        choice("Idle harvesters", &Settings::idleHarvesters, "Original", "Back to work");  // (MrChaser and strategyfun, YouTube)
+        toggle("Smarter harvesters", &Settings::smarterHarvesters);
+        add([ui, &s, tagged](const SDL_FRect& r) {  // (Duke Falcon, forum.dune2k.com; World::starportOrderLimit)
+            int sl = starportLimitIndex(s.starportOrderLimit);
+            if (ui->choice(tagged(r, g_ruleRef && s.starportOrderLimit != g_ruleRef->starportOrderLimit), tr("Starport order limit"), sl, starportLimitNames())) s.starportOrderLimit = kStarportLimitChoices[sl];
+        });
+        toggle("Retry blocked deliveries", &Settings::starportRetry);  // (PR #44)
+        break;
+    default:  // Match
+        choice("AI (new games)", &Settings::modernAi, "Original", "Modern");  // game/ai_modern.cpp
+        // (GitHub #90; World::setModernAiScaling, with "AI: Modern" only): waves sized to the enemy's strength.
+        // Not in split screen games: no rule of the common game start carries it.
+        add([ui, &s, tagged](const SDL_FRect& r) {
+            if (g_ruleSplit) {
+                const float ty = r.y + (r.h - ui->textHeight(ui->textScale)) / 2;
+                ui->text(tr("AI strength"), r.x + 8 * ui->textScale, ty, theme::kDisabled, ui->textScale);
+                ui->text(tr("Not in split screen"), r.x + r.w - 8 * ui->textScale, ty, theme::kDisabled, ui->textScale, Align::Right);
+                ui->describe(r, tr("Split screen games always use the fixed wave size."));
+                return;
+            }
+            int as = s.aiScaleToPlayer ? 1 : 0;
+            if (!g_ruleRef && s.splitScreen && s.aiScaleToPlayer) {  // (the lobby's split screen is on)
+                const float ts = ui->textScale * 0.75f;
+                ui->text(tr("Not in split screen"), r.x + r.w * 0.47f, r.y + (r.h - ui->textHeight(ts)) / 2, theme::kAccent, ts, Align::Right);
+            }
+            if (ui->choice(tagged(r, g_ruleRef && s.aiScaleToPlayer != g_ruleRef->aiScaleToPlayer), tr("AI strength"), as, trList({"Fixed", "Scale to player"}))) s.aiScaleToPlayer = as == 1;
+        });
+        // (the owner, after strategyfun and MrChaser's co-op stream; World::coopScaleEnemies): the co-op lobbies' default.
+        add([ui, &s, tagged](const SDL_FRect& r) {
+            int es = std::clamp(s.coopEnemyStrength, 0, 2);
+            if (ui->choice(tagged(r, g_ruleRef && s.coopEnemyStrength != g_ruleRef->coopEnemyStrength), tr("Co-op enemy strength"), es, trList({"Normal", "Co-op (scaled)", "Hard co-op"}))) s.coopEnemyStrength = es;
+        });
+        // (Mihail, Discord; snowgoos and strategyfun, YouTube; game/fog.hpp). A multiplayer game takes the lobby's rule.
+        choice("Fog of war", &Settings::fogOfWar, "Off", "On");
+        choice("Last enemy units", &Settings::ignoreLastHarvesters, "Original", "Ignore harvesters");  // (owner 2026-12-09)
+        choice("Start positions", &Settings::sharedStarts, "Original", "Shared");  // (Pirate667, Discord; skirmish setup)
+        toggle("Cheats", &Settings::cheats);  // the cheat menu (Ctrl+Shift+C)
+        // The 1998 CD's data only (docs/cd-vs-106.md): its own 1.00 rules or 1.06's (online play with 1.06 / Gruntmods).
+        if (formats::installedDataIsCd())
+            add([ui, &s](const SDL_FRect& rect) {
+                int r = static_cast<int>(s.cdRules);
+                if (ui->choice(rect, tr("Game rules (1998 CD data)"), r, trList({"Auto", "1.00 (as installed)", "1.06"}))) {
+                    s.cdRules = static_cast<Settings::CdRules>(r);
+                    formats::setCdRules106(s.cdRules != Settings::CdRules::Installed);
+                }
+            });
+        break;
     }
-    return next;
+    return v;
+}
+}  // namespace
+
+int rulesOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& rows) {
+    return topicRows(ui, rows, [&](const SDL_FRect& r) { rulesPresetChoice(ui, s, r); }, kRuleTopics, g_ruleTopic,
+                     [&](int t) { return ruleRows(&ui, s, t); });
 }
 
-int rulesOptionRowCount(const Settings& s) {
-    // (+2: Slon's rules; + kRules007Rows: the 0.0.7 rules; +1: Fog of war; +1: AI strength; +1: Building placement)
-    return 19 + kRules007Rows + (s.graphics == Settings::Graphics::Original ? 0 : 2) + formats::installedDataIsCd();
-}
+int rulesOptionRowCount(Settings& s) { return 2 + int(ruleRows(nullptr, s, g_ruleTopic).size()); }
 
 // Not original, the 0.0.7 per-game rules: "Build speed" (DaveKing12345, GitHub #86; World::buildSpeedPercent),
 // "Multiplayer-only units" (DaveKing12345, GitHub #88; World::noMpOnlyUnits), "Idle harvesters" (MrChaser and
@@ -772,6 +1206,9 @@ int rulesOptionRowCount(const Settings& s) {
 // skirmish setup). Also used by the skirmish Rules tab.
 int rules007Choices(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row, int first) {
     int next = first;
+    // Not original (the owner; docs/on-site-construction.md; World::onSite): a building is placed first and built there.
+    int cs = s.onSite ? 1 : 0;
+    if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.onSite != g_ruleRef->onSite), tr("Construction"), cs, trList({"Original", "On site"}))) s.onSite = cs == 1;
     int bs = buildSpeedIndex(s.buildSpeed);
     if (ui.choice(ruleRow(ui, row(next++), g_ruleRef && s.buildSpeed != g_ruleRef->buildSpeed), tr("Build speed"), bs, buildSpeedNames())) s.buildSpeed = kBuildSpeedChoices[bs];
     int mu = s.noMpOnlyUnits ? 1 : 0;
@@ -862,20 +1299,58 @@ void stereoRows(Ui& ui, Settings& s, const std::function<void(const std::functio
     if (s.stereo == Settings::Stereo::Off) return;
     row([&](const SDL_FRect& r) { stereoSeparationSlider(ui, s, r); });
     row([&](const SDL_FRect& r) { stereoConvergenceSlider(ui, s, r); });
-    if (!native) row([&](const SDL_FRect& r) { ui.toggle(r, tr("Swap eyes"), s.stereoSwap); });
+    if (native) return;
+    row([&](const SDL_FRect& r) {
+        if constexpr (kDevicePlatform) {
+            ui.toggle(r, tr("Swap eyes"), s.stereoSwap);
+        } else {
+            ui.toggle(leftHalf(r), tr("Swap eyes"), s.stereoSwap);
+            ui.toggle(rightHalf(r), tr("Full-window pointer"), s.stereoWholePointer);
+        }
+    });
 }
 
-int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& rowIn) {
+int interfaceOptionRowCount(const Settings& s) { return 8 + int(s.desktopSidebar()) + int(!s.enhanced()); }
+
+int interfaceOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
+    const Settings::PresetValues before = s.presetValues();
+    int n = 0;
+    if (!s.enhanced()) {  // Original keeps the 1998 panel and marks
+        const SDL_FRect r = row(n++);
+        ui.text(tr("Enhanced / 3D only"), r.x + 5, r.y + (r.h - ui.textHeight(ui.textScale)) / 2, theme::kDim, ui.textScale);
+    }
+    if (s.desktopSidebar()) {
+        const SDL_FRect r = row(n++);
+        sidebarChoice(ui, s, leftHalf(r));
+        if (s.fieldOrders()) producerDockChoice(ui, s, rightHalf(r));
+        else productionMenuChoice(ui, s, rightHalf(r));
+    }
+    iconStyleChoice(ui, s, row(n++));
+    minimapLookChoice(ui, s, row(n++));
+    panelChoice(ui, s, row(n++));
+    healthChoice(ui, s, row(n++), "Health bars");
+    groupNumbersChoice(ui, s, row(n++));
+    const auto pair = [&](const char* a, bool& va, const char* b, bool& vb) {
+        const SDL_FRect r = row(n++);
+        ui.toggle(leftHalf(r), tr(a), va);
+        ui.toggle(rightHalf(r), tr(b), vb);
+    };
+    pair("Bold selection", s.boldSelection, "Infantry halo", s.infantryHalo);
+    pair("Unit names", s.unitNames, "Sandworm health bar", s.wormHealthBar);
+    pair("Unit silhouettes", s.unitSilhouettes, "Soft map edge", s.softMapEdge);
+    s.noteGraphicsEdit(before);
+    return n;
+}
+
+int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& position, HudWidthEditor& hudEditor) {
+    const Settings::PresetValues before = s.presetValues();
+    resolutionAndHud(ui, s, position(0), &hudEditor);
+    const int sidebarRows = s.enhanced() && s.desktopSidebar() ? 1 : 0;
+    if (sidebarRows) sidebarChoice(ui, s, position(1));
+    const auto rowIn = [&](int i) { return position(i + sidebarRows); };
     // The rows below keep the numbers they had when this list held every in-game option (14 and up: panel ...),
     // shifted down by the 10 rows that moved to the General / Controls / Rules tabs.
     const auto row = [&](int i) { return rowIn(i >= 14 ? i - 10 : i); };
-    const Settings::PresetValues before = s.presetValues();
-    if (s.enhanced() && s.desktopSidebar()) {
-        resolutionOrScale(ui, s, leftHalf(rowIn(0)));
-        sidebarChoice(ui, s, rightHalf(rowIn(0)));
-    } else {
-        resolutionOrScale(ui, s, rowIn(0));
-    }
     // Render resolution | (2D) the shroud's look / (3D) the sun shadow map.
     renderChoice(ui, s, leftHalf(rowIn(1)));
     if (s.threeD()) ui.toggle(rightHalf(rowIn(1)), tr("Sun shadows"), s.shadows3d);
@@ -943,16 +1418,18 @@ int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
             ui.toggle(rightHalf(row(25)), tr("Storm lightning"), s.stormLightning);
             ui.toggle(leftHalf(row(26)), tr("Tilt with zoom"), s.tiltWithZoom);  // docs/3d-mode.md "Tilt with zoom"
             zoomLimitChoice(ui, s, rightHalf(row(26)));  // Settings::zoomLimit (2D: row 21)
-            ui.toggle(leftHalf(row(27)), tr("Epic sandworm"), s.epicSandworm);
-            // Latest | Previous (lighter) models (Settings::modelVersion; owner, TAK02, Nixon, Discord).
-            modelVersionChoice(ui, s, rightHalf(row(27)));
+            sandwormChoice(ui, s, row(27));
             // 0.0.7 map drawing (docs/enhanced-graphics.md "Map readability"; owner 2026-12-18: reachable in 3D too):
             // silhouettes | bold selection - one row past the panel's height, so the 3D tab scrolls a little.
             ui.toggle(leftHalf(row(28)), tr("Unit silhouettes"), s.unitSilhouettes);
             ui.toggle(rightHalf(row(28)), tr("Bold selection"), s.boldSelection);
             // Decoration props (docs/decoration-props.md): our props where the original tiles paint wrecks / bones.
             ui.toggle(leftHalf(row(29)), tr("Decoration props"), s.decorProps);
-            r0 = 30;
+            // Latest | Previous (lighter) models (Settings::modelVersion; owner, TAK02, Nixon, Discord).
+            modelVersionChoice(ui, s, rightHalf(row(29)));
+            // The same choice as on the Graphics page (it says so when the rule "Construction: On site" decides).
+            buildingAnimationChoice(ui, s, row(30));
+            r0 = 31;
         } else {
             // Enhanced 2D: the wildlife (docs/enhanced-graphics.md "Wildlife"; render/wildlife.*) | infantry size.
             ui.toggle(leftHalf(row(20)), tr("Wildlife"), s.wildlife);
@@ -970,7 +1447,9 @@ int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
             modelVersionChoice(ui, s, leftHalf(row(24)));
             // Decoration props (docs/decoration-props.md): sprites of our props where the tiles paint wrecks / bones.
             ui.toggle(rightHalf(row(24)), tr("Decoration props"), s.decorProps);
-            r0 = 25;
+            buildingAnimationChoice(ui, s, row(25));
+            sandwormChoice(ui, s, row(26));
+            r0 = 27;
         }
         if (s.desktopSidebar()) {
             const auto r = row(r0++);
@@ -978,15 +1457,18 @@ int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
             if (s.fieldOrders()) producerDockChoice(ui, s, rightHalf(r));
             else productionMenuChoice(ui, s, rightHalf(r));
         } else minimapLookChoice(ui, s, row(r0++));
+        iconStyleChoice(ui, s, row(r0++));
         // Display adjustments: the battlefield behind the options shows them live.
         displayAdjustRows(ui, s, [&](int i) { return row(r0 + i); });
-        n = s.threeD() ? kInGameGraphicsRows + 1 : kInGameGraphicsRows - 3;  // (2D: no 3D-only rows; the map drawing rows)
+        n = r0 - 10 + kDisplayAdjustRows;  // Same shift as row(). Stereo starts below Reset in both modes.
     }
+    // Touch buttons (Settings::touchButtons, GitHub #130; touch devices), under every graphics mode.
+    if constexpr (kTouchPlatform) touchButtonsChoice(ui, s, rowIn(n++));
     // Stereo (platform/stereo.hpp), under every graphics mode (not part of a preset): as the Display group of the main
     // menu's Graphics page, after this mode's rows.
     stereoRows(ui, s, [&](const std::function<void(const SDL_FRect&)>& draw) { draw(rowIn(n++)); });
     s.noteGraphicsEdit(before);
-    return n;
+    return n + sidebarRows;
 }
 
 namespace {
@@ -1028,7 +1510,12 @@ void setActiveGpuDriver(const char* driver) { gActiveGpuDriver = driver ? driver
 
 float displayOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0, SDL_Window* window) {
     float y = y0;
-    resolutionOrScale(ui, s, L.rect(y, L.rowH));
+    // The quality level first, where a player with a slow computer looks (Custom has it among its own rows).
+    if (s.graphics != Settings::Graphics::Original && s.graphicsPreset != Settings::GraphicsPreset::Custom) {
+        qualityChoice(ui, s, L.rect(y, L.rowH));
+        y += L.rowH + L.gap;
+    }
+    resolutionAndHud(ui, s, L.rect(y, L.rowH), L.hudEditor);
     y += L.rowH + L.gap;
     const SDL_FRect r = L.rect(y, L.rowH);
     if (ui.toggle(leftHalf(r), tr("Fullscreen"), s.fullscreen) && window) window_mode::setFullscreen(window, s.fullscreen);
@@ -1042,9 +1529,17 @@ float displayOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0
     touchLayoutChoice(ui, s, leftHalf(r2));
     phoneUiSizeChoice(ui, s, rightHalf(r2));
     y += L.rowH + L.gap;
+    if constexpr (kTouchPlatform) {  // (in the place of the fullscreen resolution row above: the same row count)
+        touchButtonsChoice(ui, s, L.rect(y, L.rowH));
+        y += L.rowH + L.gap;
+    }
     const SDL_FRect r3 = L.rect(y, L.rowH);
-    vsyncChoice(ui, s, leftHalf(r3));
-    fpsLimitChoice(ui, s, rightHalf(r3));
+    if constexpr (kDevicePlatform) {  // (always VSync, never faster than the display: App::applySync)
+        fpsLimitChoice(ui, s, r3);
+    } else {
+        vsyncChoice(ui, s, leftHalf(r3));
+        fpsLimitChoice(ui, s, rightHalf(r3));
+    }
     y += L.rowH + L.gap;
     // HDR: rendering (Enhanced / 3D, Modern lighting) and the EDR / HDR display output, under every tab.
     const SDL_FRect r4 = L.rect(y, L.rowH);
@@ -1071,7 +1566,7 @@ float displayOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0
 }
 
 float graphicsOptionListHeight(const OptionListLayout& L, const Settings& s) {
-    return 11 * (L.headerH + L.gap) + (30 + int(s.desktopSidebar()) + kDisplayOptionRows + stereoRowCount(s)) * (L.rowH + L.gap);
+    return 11 * (L.headerH + L.gap) + (31 + int(s.desktopSidebar()) + kDisplayOptionRows + stereoRowCount(s)) * (L.rowH + L.gap);
 }
 
 float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0, SDL_Window* window, PictureProbe* probe) {
@@ -1118,6 +1613,11 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
             vehicleAnimationChoice(ui, s, leftHalf(r));
             // Vehicles drive round corners, turrets slew (render/smooth_drive.hpp; not part of the preset match).
             ui.toggle(rightHalf(r), tr("Smooth driving"), s.smoothDriving);
+        });
+        row([&](const SDL_FRect& r) { sandwormChoice(ui, s, r); });
+        // The redesign pack can show the same travelling crane without a 3D GPU.
+        if (s.graphics == Settings::Graphics::Enhanced) row([&](const SDL_FRect& r) {
+            buildingAnimationChoice(ui, s, r);
         });
         // Vehicle wrecks (with Modern effects): a destroyed vehicle stays a few seconds as a charred hulk - Enhanced 2D its
         // darkened sprite (docs/enhanced-graphics.md "Vehicle wrecks"), Reimagined 3D its burning model (docs/3d-mode.md
@@ -1170,6 +1670,7 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
                 else productionMenuChoice(ui, s, rightHalf(r));
             });
         row([&](const SDL_FRect& r) { minimapLookChoice(ui, s, r); });
+        row([&](const SDL_FRect& r) { iconStyleChoice(ui, s, r); });
         row([&](const SDL_FRect& r) { pic(PictureOption::Panel, [&] { panelChoice(ui, s, r); }); });
         row([&](const SDL_FRect& r) { pic(PictureOption::HealthBars, [&] { healthChoice(ui, s, r, "Health bars"); }); });
         row([&](const SDL_FRect& r) { groupNumbersChoice(ui, s, r); });
@@ -1213,7 +1714,7 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
         }
         // The infantry: the models or the original sprites standing in the 3D scene (GitHub issue #6).
         row([&](const SDL_FRect& r) { infantry3dChoice(ui, s, r); });
-        row([&](const SDL_FRect& r) { ui.toggle(r, tr("Epic sandworm"), s.epicSandworm); });
+        if (L.group == GraphicsGroup::ThreeD) row([&](const SDL_FRect& r) { sandwormChoice(ui, s, r); });
         // The "Reimagined" look (docs/3d-mode.md "Reimagined"): the 3D preset has it, 3D Classic not (part of their match).
         row([&](const SDL_FRect& r) {
             packToggleNote(ui, OptionalPack::ReimaginedModels);
@@ -1245,11 +1746,9 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
             packHint(ui, leftHalf(r), tr("Photo terrain"), OptionalPack::PhotoTerrain, true);
             ui.toggle(rightHalf(r), tr("Ambient occlusion"), s.ambientOcclusion);
         });
-        // How placed building models appear (render/building_dropin.hpp, render/building_assemble.hpp; not part of the preset match).
-        row([&](const SDL_FRect& r) {
-            int bp = static_cast<int>(s.buildingPlacement);
-            if (ui.choice(r, tr("Building animation"), bp, trList({"Rise from rock", "Drop-in", "Assemble"})))
-                s.buildingPlacement = static_cast<Settings::BuildingPlacement>(bp);
+        // Keep the 3D selector on its usual page. The 2D choice is under Effects.
+        if (s.graphics != Settings::Graphics::Enhanced || L.group == GraphicsGroup::ThreeD) row([&](const SDL_FRect& r) {
+            buildingAnimationChoice(ui, s, r);
         });
     }
     if (L.group == GraphicsGroup::All || L.group == GraphicsGroup::Display) {
@@ -1284,8 +1783,8 @@ bool stepPictureOption(Settings& s, PictureOption o, int dir) {
     case P::Lighting: s.lighting = s.lighting == Settings::Lighting::Modern ? Settings::Lighting::Classic : Settings::Lighting::Modern; return true;
     case P::Quality: {
         const int q = static_cast<int>(s.quality());
-        int n = cyc(q, 4);
-        if (n == 3) n = cyc(n, 4);  // "Custom" is not a step
+        int n = cyc(q, 5);
+        if (n == 4) n = cyc(n, 5);  // "Custom" is not a step
         s.applyQuality(static_cast<Settings::Quality>(n));
         return true;
     }
@@ -1324,6 +1823,12 @@ void setPictureOption(Settings& dst, const Settings& src, PictureOption o) {
         dst.hdr = src.hdr;
         dst.msaa = src.msaa;
         dst.aniso = src.aniso;
+        dst.detail = src.detail;
+        dst.ambientOcclusion = src.ambientOcclusion;
+        dst.aerialHaze = src.aerialHaze;
+        dst.dustHaze = src.dustHaze;
+        dst.sandDrift = src.sandDrift;
+        dst.groundDetail = src.groundDetail;
         break;
     case P::Hdr: dst.hdr = src.hdr; break;
     case P::Msaa: dst.msaa = src.msaa; break;
@@ -1359,7 +1864,7 @@ std::string pictureOptionValue(const Settings& s, PictureOption o) {
     case P::Effects: return pick(static_cast<int>(s.effects), {"Classic", "Modern"});
     case P::TimeOfDay: return pick(static_cast<int>(s.timeOfDay), {"Day", "Dawn", "Dusk", "Night", "Cycle"});
     case P::Lighting: return pick(static_cast<int>(s.lighting), {"Classic", "Modern"});
-    case P::Quality: return pick(static_cast<int>(s.quality()), {"Low", "Medium", "High", "Custom"});
+    case P::Quality: return pick(static_cast<int>(s.quality()), {"Low", "Medium", "High", "Ultra", "Custom"});
     case P::Hdr: return pick(s.hdr ? 1 : 0, {"Off", "On"});
     case P::Msaa: return pick(s.msaa >= 4 ? 2 : s.msaa >= 2 ? 1 : 0, {"Off", "2x", "4x"});
     case P::Aniso: return pick(s.aniso >= 16 ? 2 : s.aniso >= 4 ? 1 : 0, {"Off", "4x", "16x"});
@@ -1385,7 +1890,8 @@ int languageOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
     for (lang::Id id : lang::kAll) {
         if (!lang::availability(id, src).any() && selected != id) continue;
         ids.push_back(id);
-        labels.push_back(id == lang::Id::ChineseSimplified && !src.zhOwnText.empty()
+        labels.push_back((id == lang::Id::ChineseSimplified && !src.zhOwnText.empty()) ||
+                         (id == lang::Id::Korean && !src.koOwnText.empty())
                              ? lang::nativeName(id)
                              : lang::displayName(id, cp));
     }
@@ -1398,14 +1904,15 @@ int languageOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
         s.languageChosen = true;
     }
     // Advanced: each part from any language ("Same" = the language above).
-    static const char* const kShort[lang::kCount] = {"EN", "FR", "DE", "ES", "RU PS1", "RU PC", "RU", "UK", "简体中文", "NL"};
+    static const char* const kShort[lang::kCount] = {"EN", "FR", "DE", "ES", "RU PS1", "RU PC", "RU", "UK", "简体中文", "NL", "한국어", "PL"};
     auto part = [&](const SDL_FRect& r, const char* label, std::string& value, bool lang::Availability::*has) {
         std::vector<std::string> opts = {tr("Same")};
         std::vector<std::optional<lang::Id>> codes = {std::nullopt};
         const auto selectedPart = lang::fromCode(value);
         for (lang::Id id : lang::kAll) {
             if (!(lang::availability(id, src).*has) && selectedPart != id) continue;
-            opts.push_back(id == lang::Id::ChineseSimplified && src.zhOwnText.empty()
+            opts.push_back((id == lang::Id::ChineseSimplified && src.zhOwnText.empty()) ||
+                           (id == lang::Id::Korean && src.koOwnText.empty())
                                ? lang::englishName(id) : kShort[static_cast<int>(id)]);
             codes.push_back(id);
         }

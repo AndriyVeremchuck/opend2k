@@ -2,6 +2,7 @@
 #include "render/effects.hpp"
 #include "render/side_colour.hpp"
 #include "render/sprites.hpp"
+#include "render3d/ab_test.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +131,26 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
     using FX = render::Effects;
     using Grain = sandworm::Grain;
     auto* atlas = tex(o.effects->atlasTexture());
+    // The upper strip uses the same hide and shadow pass as the full breach.
+    // The displaced terrain hides the rest, including the edge of each row.
+    if (o.epicSandworm) o.effects->forWormSand([&](const render::wormsign::Sand& bank) {
+        const auto start = std::uint32_t(wormMesh_.v.size());
+        const auto row = std::uint32_t(bank.across);
+        for (std::uint32_t i = 0; i < bank.back.size(); ++i) {
+            const auto& p = bank.back[i];
+            const Vec3 at{p.x, terrain_.height(p.x, p.y) + p.z, p.y};
+            const Vec3 hide{0.73f, 0.51f, 0.323f}, grains{1.f, 0.76f, 0.475f};
+            const float dust = std::clamp(0.93f - 0.65f * p.depth, 0.f, 1.f);
+            const auto pigment = hide * (p.tone * (1 - dust)) + grains * dust;
+            wormMesh_.v.push_back({at, {p.nx, p.nz, p.ny}, pigment, p.u, p.v, 0.045f, true});
+            if (i < row || i % row == 0) continue;
+            if (std::max({p.depth, bank.back[i - 1].depth, bank.back[i - row].depth, bank.back[i - row - 1].depth}) <= -0.5f)
+                continue;
+            const auto b = start + i, a = b - row;
+            wormMesh_.idx.insert(wormMesh_.idx.end(), {a - 1, b - 1, b, a - 1, b, a});
+        }
+    });
+    wormLevels_.nextFrame();
     for (const auto& strike : breaches_.active()) {
         if (strike.age >= sandworm::kDuration) continue;
         const float x = float(strike.meal.x), z = float(strike.meal.y);
@@ -142,7 +163,11 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
         if (sx < -margin || sx > cam_.viewW() + margin || sy < -margin || sy > cam_.viewH() + margin) continue;
         const auto pose = sandworm::pose(strike, strike.age);
         const auto& budget = o.effects->budget();
-        const bool detail = ppu > 1.8f && o.effects->detail() >= 0.7f && breaches_.active().size() <= 2;
+        // The mesh for its size in real pixels (render3d/model_levels.hpp).
+        const LevelView view{cam_.viewW() > 0 && rw_ > 0 ? float(rw_) / float(cam_.viewW()) : 1.0f};
+        int level = wormLevels_.pick(strike.seed, LevelMemory::Picture, 2, [](int l) { return l ? 0.9f : 1.8f; }, view.of(ppu));
+        if (abTest("full")) level = ppu <= 1.8f;  // (as before 0.0.8)
+        if (level == 0 && (o.effects->detail() < 0.7f || breaches_.active().size() > 2)) level = 1;
         const float t = strike.age;
         const auto& u = strike.meal.victim;
         const auto& tp = w.unitTemplate(u);
@@ -154,7 +179,7 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
             const auto h = terrain_.height(v.x, v.z);
             v.y += std::min(h - root.y, 3.0f);
         }
-        if (t >= 0 && t < 3.05f) wormMesh_.breach(pose, root, detail);
+        if (t >= 0 && t < 3.05f) wormMesh_.breach(pose, root, level, o.sandwormJaws);
         if (strike.visibleVictim && !tp.isInfantry && t > 1 && t < 1.8f && !render::fxHideUnits()) {
             const int house = std::clamp(render::sideColour(w, u.side), 0, formats::kColourRows - 1);
             const auto c = sprites_.colours()[std::size_t(house)][8];
@@ -189,7 +214,7 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
             }
         }
         if (FX::hideParticles() || !atlas) continue;
-        wormSpray_.sample(strike, t, tp.isInfantry, detail && budget.level() < 0.5f);
+        wormSpray_.sample(strike, t, tp.isInfantry, level == 0 && budget.level() < 0.5f);
         for (auto channel : wormSpray_.arcs) {
             for (int j = 0; j <= channel.n; ++j) {
                 auto& v = channel.p[j];

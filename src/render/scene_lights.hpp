@@ -61,6 +61,9 @@ struct Lamp {
     // 2D: the soft cone texture); width = half the spacing of the vehicle's two lamps (world px).
     bool soft = false;
     float width = 0;
+    // The two beams of one vehicle, one per lamp, follow each other in the list: 1 the left, 2 the right one (0 = a
+    // single beam). LampBatch::joinTwins makes one of them again when a huge army is lit.
+    std::uint8_t twin = 0;
 };
 
 // The visible lamp itself: a small hot glow at (x, y - z) in 2D, a billboard in 3D.
@@ -132,6 +135,9 @@ protected:
     void pool(float x, float y, float z, float reach, std::uint32_t rgb, float a, float prio = 1);
     void cone(float x, float y, float z, float len, float dx, float dy, float spread, std::uint32_t rgb, float a,
               float prio = 2, float width = 0, float dz = 0);
+    // Two lamps: a narrower beam from each (MrChaser and strategyfun: the light came from the middle of the tank).
+    void twinCones(const float left[3], const float right[3], float len, float dx, float dy, std::uint32_t rgb, float a, float dz = 0);
+    void joinTwins(std::size_t most);
     void flare(float x, float y, float z, float size, std::uint32_t rgb, float a, float pull = 14,
                const EffectAnchor* lens = nullptr, float sign = 1);
 

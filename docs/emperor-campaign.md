@@ -1867,6 +1867,12 @@ heavy factory for both. (3) Messages carry `duration=`. No deviation in the side
 **captured** port (price 120, stock 3; `primaryBuilding[7]` is set for the captured port, so Starport Delivery works
 for it); Allegiance with `both` from condition 0 on a foreign building type. No fallback was needed.
 
+*The company's pay and the blooms (owner 2026-12-24, co-op play).* At the capture side 6 gets 1500 credits, UnitBuildRate 600
+and upgraded barracks, then 500 credits every 1500 ticks: about 14 infantry after 9000 ticks, all on the mesa (game_test
+(h), Original and Modern AI; `neverMarches` in ai_modern.cpp keeps a garrison with FirstAttackBuildingDelay >= 10^9 at
+home). Message 9613 only if its barracks stands. Five more blooms, 9-15 cells from each base; the idle probe is unchanged
+(lost at 15047 / 15175 / 15719, seeds 0 / 11 / 22).
+
 *Marches* (temporary log in `doAttackBuildings`, removed; idle, seeds 0/11/22): the forward base's first march at
 5940 is empty (nothing built yet), then 5-7 units every ~6000 (strength 4000-6100); the main base's first at 11000
 with 3-6 units, then 3-10 (up to strength 12900). The company never marches. Targets: side 3 until the player is

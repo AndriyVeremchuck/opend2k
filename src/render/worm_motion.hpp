@@ -17,6 +17,13 @@ struct Course {
 
     bool sameWorm(const game::Unit& u) const { return valid_ && born_ == u.bornTick; }
 
+    // A missed catch passes through Eating with a zero countdown for one tick.
+    // Preserve the established course over that reservation change. A meal or
+    // a wait for a thumper has a real countdown and resets the legs instead.
+    bool betweenTargets(const game::Unit& u) const {
+        return sameWorm(u) && (legX_ || legY_) && u.state == game::UnitState::Eating && !u.animDelay;
+    }
+
     // Returns the distance along the arc since the previous draw, zero across a discontinuity.
     float advance(const game::Unit& u, bool travelling, float dt) {
         const float px = float(u.posX) / 65536, py = float(u.posY) / 65536;

@@ -110,4 +110,12 @@ private:
     bool applied_ = false;
 };
 
+// Multiplayer: a sound of the world at a cell `viewer` cannot see (never uncovered, or in the fog of war when there is
+// one). The sandworm and the sounds of a mission's script are heard everywhere, as is everything without a place.
+inline bool soundOutOfSight(const World& w, const SoundEvent& ev, int viewer, const FogOfWar* fog) {
+    if (ev.everywhere || ev.side >= 0 || ev.tileX < 0 || !w.inBounds(ev.tileX, ev.tileY)) return false;
+    if ((w.shroudOf(viewer, ev.tileX, ev.tileY) & 0xF) == 1) return true;
+    return fog && fog->ready() && !fog->visible(ev.tileX, ev.tileY);
+}
+
 }  // namespace d2k::game

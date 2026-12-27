@@ -1,4 +1,5 @@
 #include "formats/language.hpp"
+#include "formats/mod_layer.hpp"
 
 #include "formats/io.hpp"
 
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace d2k::formats::lang {
@@ -38,6 +40,8 @@ constexpr Info kInfo[kCount] = {
     {Id::Ukrainian, "uk", "\xD0\xA3\xD0\xBA\xD1\x80\xD0\xB0\xD1\x97\xD0\xBD\xD1\x81\xD1\x8C\xD0\xBA\xD0\xB0", "Ukrainian", "Ukr", 'e'},
     {Id::ChineseSimplified, "zh-CN", "简体中文", "Simplified Chinese", "", 'e'},
     {Id::Dutch, "nl", "Nederlands", "Dutch", "", 'e'},
+    {Id::Korean, "ko-KR", "한국어", "Korean", "", 'e'},
+    {Id::Polish, "pl", "Polski", "Polish", "", 'e'},
 };
 const Info& info(Id id) { return kInfo[static_cast<int>(id)]; }
 
@@ -183,14 +187,14 @@ bool isDir(const std::string& p) {
 
 // A sub-folder of `dir`, any case ("" when missing).
 std::string subDir(const std::string& dir, const std::string& name) {
-    const std::string p = findFileNoCase(dir, name);
+    const std::string p = findGameFile(dir, name);
     return isDir(p) ? p : std::string();
 }
 
 bool hasFileWithExt(const std::string& dir, const std::string& ext) {
     std::error_code ec;
     bool found = false;
-    forEachDirEntry(dir, [&](const fs::directory_entry& e) {
+    forEachGameEntry(dir, [&](const fs::directory_entry& e) {
         if (e.is_regular_file(ec) && e.file_size(ec) > 0 && lowerStr(e.path().extension().string()) == ext) found = true;
         return found;
     });
@@ -203,7 +207,7 @@ bool hasMovies(const std::vector<std::string>& dirs, char letter) {
     for (const std::string& d : dirs) {
         std::error_code ec;
         bool found = false;
-        forEachDirEntry(d, [&](const fs::directory_entry& e) {
+        forEachGameEntry(d, [&](const fs::directory_entry& e) {
             if (!e.is_regular_file(ec) || e.file_size(ec) == 0) return false;
             const std::string n = lowerStr(e.path().filename().string());
             found = n.size() > tail.size() && n.compare(n.size() - tail.size(), tail.size(), tail) == 0;
@@ -216,7 +220,7 @@ bool hasMovies(const std::vector<std::string>& dirs, char letter) {
 
 std::string gruntmodsText(const std::string& dataDir, Id id) {
     const std::string ui = subDir(dataDir, "UI_DATA");
-    return ui.empty() ? std::string() : findFileNoCase(ui, std::string("Text") + info(id).suffix + ".UIB");
+    return ui.empty() ? std::string() : findGameFile(ui, std::string("Text") + info(id).suffix + ".UIB");
 }
 
 std::string gruntmodsVoices(const std::string& dataDir, Id id) { return subDir(dataDir, std::string("GAMESFX") + info(id).suffix); }
@@ -230,7 +234,8 @@ const char* englishName(Id id) { return info(id).english; }
 std::optional<Id> fromCode(const std::string& c) {
     // Aliases: "ua" (the country code) = Ukrainian; "ru-ai" (the Russian AI-voices entry before 0.0.6) = Russian.
     std::string l = lowerStr(c);
-    if (l == "ua") l = "uk";
+    if (l == "ko") l = "ko-kr";
+    else if (l == "ua") l = "uk";
     else if (l == "ru-ai") l = "ru";
     for (const Info& i : kInfo)
         if (l == lowerStr(i.code)) return i.id;  // ("zh-CN", "zh-cn")
@@ -244,6 +249,8 @@ const char* campaignSuffix(Id id) {
         case Id::French: return "fr";
         case Id::German: return "de";
         case Id::Spanish: return "es";
+        case Id::Korean:
+        case Id::Polish:
         case Id::ChineseSimplified: return code(id);
         case Id::English: return "";
         case Id::Ukrainian: return "uk";
@@ -253,7 +260,7 @@ const char* campaignSuffix(Id id) {
 }
 
 int codepageOf(Id id) {
-    if (id == Id::ChineseSimplified) return kUtf8;
+    if (id == Id::ChineseSimplified || id == Id::Korean || id == Id::Polish) return kUtf8;
     return isRussian(id) || id == Id::Ukrainian ? 1251 : 1252;
 }
 
@@ -303,6 +310,17 @@ std::string toUtf8(const std::string& bytes, int cp) {
 }
 
 std::string upper(std::string s, int cp) {
+    if (cp == kUtf8) {
+        // Each Polish letter and its capital take two bytes, so other UTF-8 sequences stay untouched.
+        constexpr std::string_view lower = "ąćęłńóśźż", capitals = "ĄĆĘŁŃÓŚŹŻ";
+        for (std::size_t i = 0; i + 1 < s.size(); ++i) {
+            const auto lead = static_cast<unsigned char>(s[i]);
+            if (lead < 0xC3 || lead > 0xC5) continue;
+            const auto j = lower.find(std::string_view(s).substr(i, 2));
+            if (j != lower.npos) s.replace(i, 2, capitals.substr(j, 2));
+            ++i;
+        }
+    }
     for (auto& ch : s) {
         const unsigned char c = static_cast<unsigned char>(ch);
         if (c >= 'a' && c <= 'z') ch = static_cast<char>(c - 32);
@@ -520,7 +538,7 @@ Id stockLanguage(const StringTable& stockText, const std::string& dataDir) {
     if (id != Id::French && id != Id::German && id != Id::Spanish) return Id::English;
     std::string lng = info(id).suffix;
     for (char& c : lng) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return findFileNoCase(dataDir, "ui_" + lng + ".r16").empty() ? Id::English : id;
+    return findGameFile(dataDir, "ui_" + lng + ".r16").empty() ? Id::English : id;
 }
 
 void recodeValues(StringTable& t, int from, int to) {
@@ -537,14 +555,14 @@ Translation scanTranslation(const std::string& root) {
         const std::string name = lowerStr(dir.filename().string());
         if (t.textDir.empty()) {
             const std::string ui = subDir(d, "Ui_data");
-            if (!ui.empty() && !findFileNoCase(ui, "Text.uib").empty() && !findFileNoCase(d, "font.fnt").empty()) t.textDir = d;
+            if (!ui.empty() && !findGameFile(ui, "Text.uib").empty() && !findGameFile(d, "font.fnt").empty()) t.textDir = d;
         }
         if (t.voicesDir.empty() && name == "gamesfx" && hasFileWithExt(d, ".aud")) t.voicesDir = d;
         if (t.moviesDir.empty() && name == "movies" && hasFileWithExt(d, ".vqa")) t.moviesDir = d;
         if (depth >= 4) return;
         std::error_code ec;
         std::vector<fs::path> subs;
-        forEachDirEntry(dir, [&](const fs::directory_entry& e) {
+        forEachGameEntry(dir, [&](const fs::directory_entry& e) {
             if (e.is_directory(ec)) subs.push_back(e.path());
         });
         std::sort(subs.begin(), subs.end());
@@ -618,6 +636,14 @@ Availability availability(Id id, const Sources& s) {
         // their folder and the download.)
         if (!a.text) a.needs = "no Russian text (assets/lang/ru/text_ru.tsv)";
         break;
+    case Id::Korean:
+        a.text = !s.koOwnText.empty();
+        if (!a.text) a.needs = "no Korean text or font (assets/lang/ko-KR)";
+        break;
+    case Id::Polish:
+        a.text = !s.plOwnText.empty();
+        if (!a.text) a.needs = "no Polish text (assets/lang/pl/text_pl.tsv)";
+        break;
     case Id::Dutch:
         // The bundled Dutch text enables the Emperor's Dutch speech. Stock lines use the optional AI pack.
         a.text = !s.nlOwnText.empty();
@@ -647,12 +673,12 @@ Resolved resolve(const Selection& sel, const Sources& s) {
     r.codepage = codepageOf(text);
     if (isRussian(text)) {
         const std::string& d = s.translation.textDir;
-        const std::string fargus = findFileNoCase(subDir(d, "Ui_data"), "Text.uib");
+        const std::string fargus = findGameFile(subDir(d, "Ui_data"), "Text.uib");
         // The game's fonts with Cyrillic glyphs exist only in the translation folder (Fargus); OpenD2K's text uses them
         // too when present.
-        r.fontFnt = findFileNoCase(d, "font.fnt");
-        r.fontColFnt = findFileNoCase(d, "fontcol.fnt");
-        r.fontBin = findFileNoCase(subDir(d, "Bin"), "Font.bin");
+        r.fontFnt = findGameFile(d, "font.fnt");
+        r.fontColFnt = findGameFile(d, "fontcol.fnt");
+        r.fontBin = findGameFile(subDir(d, "Bin"), "Font.bin");
         r.bitmapCyrillic = !r.fontFnt.empty() && !r.fontBin.empty();
         // Which text: the chosen one, else whichever exists (no Fargus folder -> OpenD2K's own).
         RuText rt = sel.ruText;
@@ -662,11 +688,11 @@ Resolved resolve(const Selection& sel, const Sources& s) {
         if (rt == RuText::OpenD2K) r.ownTextTsv = s.ruOwnText;
         else r.textUib = fargus;
         if (rt == RuText::Fixes && !r.textUib.empty() && !s.ruFixesDir.empty())
-            r.textOverlayUib = findFileNoCase(s.ruFixesDir, "Text.uib");
+            r.textOverlayUib = findGameFile(s.ruFixesDir, "Text.uib");
         // (Its UI_gfx has no Russian art — English Easy/Normal/Hard, the plain title without the
         // Gruntmods credit — so data/UI_GFX stays; uiGfxDir remains for translations that have some.)
         // The Gruntmods data has a Russian sidebar art file too (Setup__LoadUI_LanguageFile "ui_%s.r16").
-        r.uiR16 = findFileNoCase(s.dataDir, "UI_RUS.R16");
+        r.uiR16 = findGameFile(s.dataDir, "UI_RUS.R16");
         // Without the Fargus fonts the bitmap fonts (Graphics: Original) get OpenD2K's own Cyrillic glyphs
         // (formats/cyrillic_font.hpp, added by platform::loadGameFont), unless the data folder's own fonts are a
         // Russian repack's Cyrillic ones.
@@ -686,6 +712,10 @@ Resolved resolve(const Selection& sel, const Sources& s) {
         // English fonts and sidebar art; Graphics: Original draws the Ukrainian letters with OpenD2K's own Cyrillic
         // bitmap glyphs (formats/cyrillic_font.hpp).
         r.ownTextTsv = s.ukOwnText;
+    } else if (text == Id::Korean) {
+        r.ownTextTsv = s.koOwnText;
+    } else if (text == Id::Polish) {
+        r.ownTextTsv = s.plOwnText;
     } else if (text == Id::Dutch) {
         // CP1252 with the English fonts and sidebar art: the game's English FONT.BIN maps the Latin-1 accents (ë é ï ...)
         // to glyphs (the French / German / Spanish fonts are the same files), so Graphics: Original draws Dutch as is.
@@ -699,12 +729,12 @@ Resolved resolve(const Selection& sel, const Sources& s) {
         // Text.UIB and fonts, which are this language's: textUib / fonts stay "" = the data folder's own.
         const std::string suf = info(text).suffix;
         r.textUib = gruntmodsText(s.dataDir, text);
-        r.fontFnt = findFileNoCase(s.dataDir, "FONT" + suf + ".FNT");
-        r.fontColFnt = findFileNoCase(s.dataDir, "FONTCOL" + suf + ".FNT");
-        r.fontBin = findFileNoCase(subDir(s.dataDir, "bin"), "FONT" + suf + ".BIN");
+        r.fontFnt = findGameFile(s.dataDir, "FONT" + suf + ".FNT");
+        r.fontColFnt = findGameFile(s.dataDir, "FONTCOL" + suf + ".FNT");
+        r.fontBin = findGameFile(subDir(s.dataDir, "bin"), "FONT" + suf + ".BIN");
         std::string lng = suf;
         for (char& c : lng) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        r.uiR16 = findFileNoCase(s.dataDir, "ui_" + lng + ".r16");
+        r.uiR16 = findGameFile(s.dataDir, "ui_" + lng + ".r16");
     }
     // Speech.
     const Availability av = availability(sel.voices, s);
@@ -730,7 +760,8 @@ Resolved resolve(const Selection& sel, const Sources& s) {
         if (r.voicesDir.empty() && voices != Id::English && voices == s.stockLanguage) r.voicesDir = subDir(s.dataDir, "GAMESFX");
     }
     // Cutscenes.
-    const Id movies = sel.movies == Id::ChineseSimplified ? Id::English : sel.movies;
+    const Id movies = (sel.movies == Id::ChineseSimplified || sel.movies == Id::Korean || sel.movies == Id::Polish)
+                          ? Id::English : sel.movies;
     r.sel.movies = movies;
     r.movieLetter = info(movies).movie;
     if ((movies == Id::RussianPc || movies == Id::Russian) && !s.translation.moviesDir.empty())
@@ -799,7 +830,7 @@ std::string findRuFixes(const std::vector<std::string>& roots) {
     for (const auto& root : roots) {
         if (root.empty()) continue;
         for (const std::string& d : {subDir(subDir(root, "lang"), "ru-fixes"), subDir(root, "ru-fixes")})
-            if (!d.empty() && !findFileNoCase(d, "Text.uib").empty()) return d;
+            if (!d.empty() && !findGameFile(d, "Text.uib").empty()) return d;
     }
     return {};
 }

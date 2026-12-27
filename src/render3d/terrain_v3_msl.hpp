@@ -19,6 +19,10 @@
 // sampling, shadows, the organic spice) is shared with terrain2_fs: the source is the head of
 // msl::kTerrain2 + kTerrain3Body (render3d/shader_blobs.cpp), so the Designed shader's own
 // fragment function stays as it is.
+//
+// The fragment function exists three times (render3d/shader_blobs.cpp puts the #define in front; docs/3d-mode.md "Ground
+// cache"): terrain3_fs = all of it; GROUND_BAKE: groundbake_fs = its first half, the look of the ground at a place, into the
+// cache's tiles; GROUND_LIT: ground_fs = its second half, the light, over the look read from the tiles.
 
 namespace d2k::render3d::msl {
 
@@ -31,7 +35,7 @@ struct F3U {
     float4 guide;       // x cliff height (world px), y guide texels per world px, z 1 = baked from above, w tone relief (px)
     float4 level[5];    // rgb colour of the broken rock's tone level i; a = its upper tone edge (level 4: contour raggedness)
     float4 cragTex;     // x 1 / the crag texture's mean luminance, y contrast (gamma), z normal strength, w world px per repeat
-    float4 roughTex;    // x 1 / the rough texture's mean luminance, y contrast (gamma), z, w unused
+    float4 roughTex;    // x 1 / the rough texture's mean luminance, y contrast, z crossings present
     float4 shade;       // a face's tone: x against its top, y + the part by the side it looks to (towards the sun
                         // lighter); z the pale rim's strength, w the share of the original's fine light and dark
     float4 face;        // x gullies (strength), y ledge line, z darker foot (tone units), w contact shadow on the sand
@@ -51,6 +55,10 @@ struct F3U {
     float4 photo[9];    // "Photo terrain" (docs/3d-mode.md): [0] x on, y the scans' share in the colour, z normal strength,
                         // w sun sheen; [1] unused; [2 + layer] rgb = 1 / the scan's mean colour, a = world px per repeat
                         // (layers: 0 sand, 1 ripples, 2 gravel, 3 rock, 4 rough rock, 5 cliff, 6 concrete)
+    float4 tiles[2];    // the ground cache (render3d/ground_tiles.hpp). ground_fs: [0] view depth = dot(xyz, world) + w,
+                        // [1] x pixels per world px at depth 1 x the wanted sharpness, y the filter's footprint, z the code of 0 in
+                        // a tile's normal, w that of 1 above it;
+                        // groundbake_fs: [1] x a tile texel's size as the pixel size the detail fades by, y the scans' footprint
 };
 
 // Reimagined: the macro relief's height (in kCliffHeight units) for the guide's height gg - taller
@@ -674,7 +682,197 @@ float4 sandDrift(constant PointLights& L, float3 wpos, float3 gn, float3 eye, fl
 }
 )MSL" R"MSL(
 
+// Render/crossings.hpp cell codes. Along and across are world pixels, so boards,
+// grate bars and kerbs meet across cells and hold still under camera movement.
+float roadLine(float d, float halfWidth, float aa) {
+    return 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, abs(d));
+}
+float roadPhase(float x, float period) {
+    return (fract(x / period + 0.5) - 0.5) * period;
+}
+float4 crossingSurface(float2 p, int tag, float px) {
+    const float aa = clamp(0.53 * px, 0.15, 2.8);
+    const float fine = 1.0 - smoothstep(0.70, 2.45, px);
+    const float2 cell = fract(p / 32.0) * 32.0;
+    const bool stairs = tag < 10, metal = tag >= 32, vertical = stairs || tag >= 64;
+    const int side = tag % 4;
+    const int endCode = (tag % 32) / 4;
+    const float u = vertical ? p.y : p.x, v = vertical ? p.x : p.y;
+    const float grain = vnoise(float2(u * 1.9, v * 0.62)) - 0.5;
+    const float dust = vnoise(p * 0.095 + 7.0) + 0.33 * vnoise(p * 0.33) - 0.65;
+    float alpha = 1.0;
+    float3 col;
+    if (!metal) {
+        const int idx = stairs ? tag - 1 : tag - 10;
+        const float x = float(idx % (stairs ? 3 : 6)) * 32.0 + cell.x;
+        const float y = float(idx / (stairs ? 3 : 6)) * 32.0 + cell.y;
+        const float across = abs((stairs ? x : y) - 48.0);
+        const float along = stairs ? y : x;
+        const float lip = min(along, (stairs ? 96.0 : 192.0) - along);
+        const float width = stairs ? 24.7 : 26.0;
+        const float edge = width - across;
+        const float outer = min(lip - (stairs ? 5.0 : 15.0), edge);
+        alpha = smoothstep(-1.5 - aa, 1.15 + aa, outer + dust * 2.1);
+        const float seam = roadPhase(along, stairs ? 4.0 : 16.0);
+        const float plank = vnoise(float2(floor(along / (stairs ? 4.0 : 16.0)) * 2.7, v * 0.037)) - 0.5;
+        if (stairs) {
+            // Sun-bleached treads between dark stringers. The centre strap
+            // and the rails run the full flight, including the landings.
+            col = float3(0.542, 0.329, 0.161) * (1.0 + 0.53 * plank + 0.53 * grain * fine);
+            col *= 1.0 - 0.69 * roadLine(seam, 0.48, aa) + 0.42 * roadLine(seam + 0.87, 0.3, aa);
+            col *= 1.0 - 0.48 * roadLine(across, 1.1, aa);
+            col += float3(0.31, 0.23, 0.17) * roadLine(across, 0.37, aa);
+        } else {
+            // Sandstone slabs, fine central joint and two worn wheel tracks.
+            const float joint = min(abs(seam), across);
+            col = float3(0.655, 0.465, 0.298) * (1.0 + 0.21 * plank + 0.42 * grain * fine);
+            col *= 1.0 - 0.31 * roadLine(joint, 0.39, aa) - 0.16 * roadLine(across - 9.0, 2.2, aa);
+            col *= 1.0 + 0.18 * roadLine(seam + 0.86, 0.42, aa);
+        }
+        const float rail = roadLine(edge - 1.8, 2.75, aa);
+        const float post = roadLine(roadPhase(along - 8.0, 16.0), 1.26, aa);
+        col *= 1.0 - 0.47 * roadLine(edge - 4.5, 1.85, aa);
+        col = mix(col, float3(0.31, 0.216, 0.143) * (0.76 + 0.45 * post + 0.25 * grain), rail);
+        col += float3(0.49, 0.36, 0.24) * (roadLine(edge - 2.2, 0.63, aa) + post * rail * 0.32);
+        col = mix(col, float3(0.60, 0.40, 0.245), 0.76 * (1.0 - smoothstep(0.0, stairs ? 18.0 : 39.0, lip + dust * 22.0)));
+    } else {
+        const float local = vertical ? cell.x : cell.y;
+        const float row = vertical ? cell.y : cell.x;
+        const float toEnd = (endCode == 1 || endCode == 3) ? row : 32.0 - row;
+        const float lane = abs(local - 16.0);
+        const float iron = vnoise(float2(floor(u / 16.0), floor(v / 8.0)) * 1.57) - 0.5;
+        const float seam = roadPhase(u, 16.0);
+        const float pin = roadLine(abs(seam) - 5.9, 0.64, aa);
+        const float3 black = float3(0.127, 0.103, 0.086);
+        const float3 rust = float3(0.438, 0.296, 0.183);
+        const float3 brass = float3(0.773, 0.554, 0.306);
+        if (side == 0) {
+            // A pair of wide, worn tread plates on each cassette. Narrow
+            // openings between them reveal the darker transverse ties.
+            const float slot = roadPhase(u, 4.0);
+            const float echo = 1.0 - smoothstep(0.75, 2.2, px);
+            const float grate = roadLine(slot, 0.81, aa);
+            col = black * (1.19 + 0.31 * grain * fine)
+                + float3(0.22, 0.20, 0.17) * mix(0.47, grate, echo);
+            col += float3(0.17, 0.14, 0.11) * roadLine(slot + 0.49, 0.29, aa) * fine;
+            const float cover = roadLine(lane - 8.31, 5.23, aa);
+            const float shoulder = roadLine(lane - 8.31, 4.36, aa);
+            const float streak = vnoise(float2(u * 0.027, v * 0.95));
+            float3 plate = float3(0.389, 0.351, 0.293) *
+                (0.90 + 0.28 * iron + 0.27 * streak + 0.29 * grain * fine);
+            plate *= 1.0 - 0.49 * roadLine(seam, 0.74, aa) + 0.27 * roadLine(seam+1.04, 0.39, aa);
+            const float cleat = roadPhase(u - abs(lane - 8.31) * 0.38, 5.333333);
+            plate *= 1.0 + fine * (0.19 * roadLine(cleat - 0.57, 0.39, aa) - 0.24 * roadLine(cleat, 0.36, aa));
+            col = mix(col, black, cover);
+            col = mix(col, plate, shoulder);
+            col = mix(col, rust * (1.0 + iron * .22), roadLine(abs(lane - 8.31) - 5.02, .44, aa));
+            col += brass * 0.36 * pin * roadLine(abs(lane - 8.31) - 4.88, 0.74, aa);
+            // At each approach a chamfered threshold sinks into windblown sand.
+            if (endCode == 1 || endCode == 2) {
+                const float end = toEnd + .37 * min(6.0, 16.0 - lane);
+                float3 footing = float3(0.518, 0.414, 0.307) * (1.0 + dust * 0.53 + 0.20 * grain);
+                footing *= 1.0 - 0.31 * roadLine(roadPhase(v, 8.0), 0.55, aa);
+                col = mix(col, footing, 1.0 - smoothstep(10.5-aa, 10.5+aa, end));
+                col = mix(col, black, roadLine(end-11.2, 1.21, aa));
+                col += brass * roadLine(end-10.74, 0.48, aa);
+                const float paint = roadLine(roadPhase(v + end * 0.64, 6.4), 1.46, aa);
+                col = mix(col, mix(black, brass, paint), roadLine(end - 6.74, 1.81, aa) * (0.67+grain*.29));
+                alpha = smoothstep(-aa, 6.0 + aa, toEnd + dust * 7.0);
+            } else if (endCode >= 3) {
+                // Four fractured plates, with a pair of damaged girders in
+                // the gaps. A scorched edge survives at low resolution.
+                const bool reverse = (int(floor(v / 32.0)) % 2) != 0;
+                const float f = vertical != reverse ? 32.0-local : local;
+                const float t = f - 8.0*floor(f/8.0);
+                const float4 edge = endCode == 3 ? float4(12,10,8,15) : float4(7,10,14,6);
+                const float4 rake = endCode == 3 ? float4(2,-6,3,-2) : float4(-3,1,-6,3);
+                const int k = clamp(int(f/8.0), 0, 3);
+                const float torn = edge[k] + rake[k]*t/8.0;
+                const float rib = endCode == 3 ?
+                    max(max(roadLine(f-3.4, 2.2, aa), roadLine(f-6.8, .8, aa)), roadLine(f-25.6, 2.6, aa)) :
+                    max(max(roadLine(f-10.1, 1.1, aa), roadLine(f-17.4, 3.2, aa)), roadLine(f-28.9, .8, aa));
+                const float exposed = 1.0 - smoothstep(torn-aa, torn+aa, toEnd);
+                const float depth = endCode == 3 ? (f < 6.0 ? 4.3-.43*(f-1.0) :
+                    f < 9.0 ? 1.2+.48*(f-6.0) : 2.5+.72*(f-23.0)) :
+                    (f < 14.0 ? 2.4+.22*(f-9.0) : f < 24.0 ? 5.6-.61*(f-14.0) : 1.1+.44*(f-28.0));
+                const float stub = rib*smoothstep(depth-aa, depth+aa, toEnd);
+                alpha = max(1.0-exposed, max(stub, .29 * smoothstep(-1.0, 4.0, toEnd)));
+                col = mix(col, mix(black, rust, stub), exposed);
+                col *= 0.47 + 0.53 * smoothstep(6.0, 25.0, toEnd + dust*8.0);
+                col += brass * 0.46 * roadLine(toEnd-torn, 0.58, aa);
+            }
+        } else {
+            const float across = side == 1 ? 32.0 - local : local;
+            const float d = across - 10.0; // 10 px service strip (SpanBuilder::ledge).
+            // Boxed side beams. Keep braces inside the rail to avoid a saw
+            // edge where it meets open sand. Simulate the lip shadow in 2D.
+            const float post = roadLine(roadPhase(u - 5.0, 32.0), 2.57, aa);
+            const float truss = roadLine(roadPhase(u + abs(d - 4.0), 8.0), 1.05, aa);
+            col = black * (1.16 + 0.68 * truss + 0.14 * grain);
+            col = mix(col, rust, roadLine(d - 2.64, 2.04, aa));
+            col += brass * .58 * roadLine(d - 2.07, .73, aa);
+            col += rust * .78 * roadLine(d - 7.29, .79, aa);
+            const float pad = roadLine(d - 3.86, 4.45, aa) * post;
+            col = mix(col, float3(.46, .357, .231), pad);
+            col += float3(.56, .397, .17) * pad * roadLine(d - 2.83, 1.31, aa);
+            alpha = 1.0 - smoothstep(8.35-aa, 10.4+aa, d - post * 1.12);
+            // Solid side plates carry the outside wheels of a Harvester.
+            const float joint = roadLine(seam, .76, aa);
+            const float inset = roadLine(across - 4.8, 3.51, aa);
+            const float hatch = roadLine(across - 4.8, 2.91, aa);
+            const float drain = roadLine(roadPhase(u, 5.333333), .61, aa) * hatch;
+            float3 strip = mix(rust, float3(.337,.293,.239), inset);
+            strip += float3(.064,.061,.045) * hatch;
+            strip *= 1.0 + .22 * iron + .19 * grain * fine - .29 * drain - .64 * joint;
+            strip += .39 * brass * pin * roadLine(across-1.6, .72, aa);
+            col = mix(strip, col, smoothstep(-aa, aa, d));
+            if (endCode >= 3) col *= .52 + .48 * smoothstep(3.0, 25.0, toEnd + dust*8.0);
+            // The shallow penumbra is visible from overhead. The 3D
+            // girders cast a real shadow and skip this branch entirely.
+            const float shade = 0.36 * (1.0 - smoothstep(6.0, side == 1 ? 14.0 : 20.0, d));
+            col = mix(black, col, alpha);
+            alpha = max(alpha, shade);
+            if (endCode > 0) {
+                const float trim = endCode >= 3 ? (side == 1 ? 6.0 : 11.0) : 3.8;
+                alpha *= smoothstep(trim-aa, trim+aa, toEnd);
+                col = mix(col, brass, roadLine(toEnd - trim - 1.8, 1.25, aa) * roadLine(d - 3.3, 2.3, aa));
+            }
+        }
+    }
+    // Wind streaks and small piles of sand soften the joints and the landings.
+    const float worn = vnoise(float2(u * 0.032, v * 0.57));
+    const float grit = vnoise(p * 1.09);
+    const float veil = smoothstep(0.08, 0.74, dust + 0.26 * (worn - 0.5) + 0.14 * grit);
+    col *= 0.88 + 0.32 * worn + 0.26 * dust + (grit - 0.5) * 0.34 * fine;
+    col = mix(col, float3(0.69, 0.474, 0.258) * (0.82 + 0.28 * grit), 0.66 * veil);
+    return float4(col, alpha);
+}
+)MSL" R"MSL(
+// What is baked for a tile (render3d/ground_cache.*; kGroundPack below packs it). a: rgb = the colour x its cavity light, a =
+// open sand (the sand drift). b: xy = the normal's x and z, z = the gloss, w = the spice's glow (positive) or, on slopes the
+// sandstone cliffs cover, how dark the cavity is (negative: the cliff has a colour of its own).
+struct TileOut {
+    float4 a [[color(0)]];
+    float4 b [[color(1)]];
+};
+#ifdef GROUND_LIT
+fragment float4 ground_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], constant PointLights& pl [[buffer(1)]],
+                          constant F3U& u3 [[buffer(2)]], const device uint4* plg [[buffer(3)]],
+                          texture2d_array<float> tileA [[texture(0)]], texture2d_array<float> tileB [[texture(1)]],
+                          texture2d<float> splatA [[texture(2)]], texture2d<float> splatB [[texture(3)]],
+                          texture2d<float> tilePage [[texture(4)]], texture2d<float> shroud [[texture(5)]],
+                          depth2d<float> shadowMap [[texture(6)]], texture2d_array<float> phAlb [[texture(9)]],
+                          texture2d_array<float> phNor [[texture(10)]], texture2d_array<float> phOrh [[texture(11)]],
+                          texture2d<float> ssaoTex [[texture(12)]],
+                          sampler tileSamp [[sampler(0)]], sampler splatSamp [[sampler(2)]], sampler splatSamp2 [[sampler(3)]],
+                          sampler shroudSamp [[sampler(5)]], sampler shadowSamp [[sampler(6)]], sampler phSamp [[sampler(9)]],
+                          sampler ssaoSamp [[sampler(12)]]) {
+#else
+#ifdef GROUND_BAKE
+fragment TileOut groundbake_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], constant PointLights& pl [[buffer(1)]],
+#else
 fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], constant PointLights& pl [[buffer(1)]],
+#endif
                             constant F3U& u3 [[buffer(2)]], const device uint4* plg [[buffer(3)]],
                             texture2d_array<float> alb [[texture(0)]], texture2d_array<float> nor [[texture(1)]],
                             texture2d<float> splatA [[texture(2)]], texture2d<float> splatB [[texture(3)]],
@@ -689,6 +887,7 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
                             sampler shadowSamp [[sampler(6)]], sampler guideSamp [[sampler(7)]],
                             sampler farSamp [[sampler(8)]], sampler phSamp [[sampler(9)]], sampler phSamp2 [[sampler(10)]],
                             sampler phSamp3 [[sampler(11)]], sampler ssaoSamp [[sampler(12)]]) {
+#endif
     const float2 p = in.wpos.xz;
     const float2 mapSize = u.fog2.yz;
     // The world beyond the map (docs/3d-mode.md): sk = its margin (px), the mode (2 = this draw is the land
@@ -696,14 +895,19 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     // procedural desert by its weight wF). fog2.w 3 = shroud without the edge fade (2: neither).
     float4 sk = float4(u3.reim[2].yw, 0.5, 0.0);
     const bool ring = sk.y > 1.5;
+#ifndef GROUND_LIT
     // (The procedural rock's tone and ruggedness: mottled like the map's own broken rock, in patches.)
     if (ring) sk.zw = float2(0.5 + (vnoise(p / 15.0 + 3.0) * 0.6 + vnoise(p / 4.5 + 9.0) * 0.4 - 0.5) * 0.55,
                              smoothstep(0.38, 0.7, vnoise(p / 70.0 + 17.0)) * 0.75);
+#endif
     const float2 outXZ = max(max(-p, p - mapSize), float2(0.0));
     const float dOut = length(outXZ);
+#ifndef GROUND_LIT
     float4 fr = float4(0.0);
     if (ring) fr = farMap.sample(farSamp, (p + sk.x + 4.0) / (mapSize + 2.0 * sk.x + 8.0), level(0.0));
     const float wF = fr.b;
+#endif
+#ifndef GROUND_BAKE
     // Shroud / the map's edge (fog2.w: 0 no shroud, 1 shroud, 2 baked for the Enhanced 2D view: no
     // shroud, no edge fade). Black under full shroud: a whole SIMD group of such pixels leaves here
     // (the result is the same: the end multiplies by 1 - s; the others' derivatives stay intact).
@@ -719,14 +923,66 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
 #endif
     // (D2K_LITE, older GPUs without SIMD-group functions - the A10X: no early-out, the same picture: the end
     // multiplies by 1 - s.)
+#endif
     // Per cell (DesignedTerrain::buildSpiceTex): b > 0 = spice within reach of spiceField, a > 0 =
     // relief (guide height) within reach of the slope / rim taps below. Without them those reads
     // are all zeros: they are skipped (the same result, a fraction of the work on open sand).
+#ifndef GROUND_LIT
     const float4 near = spiceMap.sample(spiceSamp, p / mapSize);
+#endif
+#ifdef GROUND_BAKE
+    const float3 dpx = dfdx(in.wpos) * u3.tiles[1].y, dpy = dfdy(in.wpos) * u3.tiles[1].y;
+#else
     const float3 dpx = dfdx(in.wpos), dpy = dfdy(in.wpos);
+#endif
     const float3 gn = normalize(in.nrm);
     const bool bake = u3.guide.z > 0.5;
 
+#ifdef GROUND_LIT
+    float4 b = splatB.sample(splatSamp2, p / mapSize);
+    if (ring) b.y = 0.0;
+    const float cfw = max(fwidth(b.y), 1e-3);
+    const float cw = smoothstep(0.5 - cfw, 0.5 + cfw, b.y);
+    const float pxWorld = max(length(dpx.xz), length(dpy.xz));
+    const bool reim = true;
+    const float slopeW = 0.0, rockW = 0.0, reliefW = 0.0;  // (all rock is lit alike in the Reimagined picture)
+    // The tile this pixel reads: its level by the view depth (GroundTiles::levelFor), one coarser or finer where it is not there yet,
+    // then the base (GroundTiles::baseLevel).
+    float4 ta = float4(0.3, u3.tiles[1].z, u3.tiles[1].z, 1.0), tb = float4(0.45, 128.0 / 255.0, 0.0, 128.0 / 255.0);
+    {
+        const float z = dot(u3.tiles[0].xyz, in.wpos) + u3.tiles[0].w;
+        const int want = int(clamp(ceil(2.0 * log2(u3.tiles[1].x / max(z, 1.0))), -6.0, 8.0));
+        for (int k = 0; k < 5; ++k) {
+            const int l = k == 4 ? (want < -4 ? -6 : (want + 4) / 4 * 4 - 6) : want + (k == 1 ? -1 : k == 2 ? 1 : k == 3 ? 2 : 0);
+            if (l < -6 || l > 8) continue;
+            const float d = exp2(0.5 * float(l));  // texels per world px
+            const float2 q = p * (d / 256.0), t = floor(q);
+            const int2 ti = int2(t) & 63;
+            const float4 e = tilePage.read(uint2(uint(ti.x), uint(ti.y + 64 * (l + 6))));
+            if (e.a < 0.5) continue;
+            const uint slot = uint(e.r * 255.0 + 0.5) + 256u * uint(e.g * 255.0 + 0.5);
+            const float2 uv = ((q - t) * 256.0 + 8.0) / 272.0;
+            const float g = d / 272.0 * u3.tiles[1].y;
+            ta = tileA.sample(tileSamp, uv, slot, gradient2d(dpx.xz * g, dpy.xz * g));
+            tb = tileB.sample(tileSamp, uv, slot, gradient2d(dpx.xz * g, dpy.xz * g));
+            break;
+        }
+    }
+    const float co = tb.x * 1.6 - 0.25, cg = (tb.y * 255.0 - 128.0) / 255.0;
+    float3 albedo = max(float3(1.0 - cg + co, 1.0 + cg, 1.0 - cg - co), 0.0) * (ta.r * 2.0);  // (its cavity light is in it)
+    float3 n;
+    n.xz = (ta.gb - u3.tiles[1].z) / u3.tiles[1].w;
+    n.y = sqrt(max(1.0 - dot(n.xz, n.xz), 0.0));
+    const float gloss = tb.z, tw = (tb.w * 255.0 - 128.0) / 127.0, glow = max(tw, 0.0) * 0.6, sandDry = ta.a;
+    float ao = 1.0;
+    // The mesh's steep faces in sandstone, with every pixel's own detail (terrain3_fs, below).
+    const float cliffGeo = (1.0 - smoothstep(0.42, 0.78, gn.y)) * (1.0 - cw) * u3.reim[3].z;
+    if (cliffGeo > 0.004) {
+        ao = max(1.0 + min(tw, 0.0), 0.1);
+        albedo /= ao;
+        reimCliff(in.wpos, gn, pxWorld, cliffGeo, u3.reim[3].w > 0.5, albedo, n, ao, u3, phAlb, phNor, phOrh, phSamp, dpx, dpy);
+    }
+#else
     float4 a = splatA.sample(splatSamp, p / mapSize);
     float4 b = splatB.sample(splatSamp2, p / mapSize);
     if (ring) {  // beyond the map: dunes and the far texture's cliff mask further out; no concrete
@@ -735,12 +991,16 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     }
     const float cfw = max(fwidth(b.y), 1e-3);
     const float cw = smoothstep(0.5 - cfw, 0.5 + cfw, b.y);
+#ifdef GROUND_BAKE
+    const float pxWorld = u3.tiles[1].x * length(dfdx(in.wpos).xz);
+#else
     const float pxWorld = max(length(dpx.xz), length(dpy.xz));
+#endif
     // The cells no vehicle can use (splat A.a: binary per cell, crisp at the cell borders): the
     // only place for the raised cliff look. Rock vehicles can use is always drawn low and light.
     const float cliffM = smoothstep(0.3, 0.7, a.w);
 
-    // ---- the guide: rock outline, relief, tone ---------------------------------------------
+)MSL" R"MSL(    // ---- the guide: rock outline, relief, tone ---------------------------------------------
     const float lod = max(0.0, log2(pxWorld * u3.guide.y));
     const float tpp = u3.guide.y;
     // A slight warp (under half a guide texel, at about 3 texels) bends the original's pixel
@@ -1023,10 +1283,72 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         }
         n = normalize(n);
         // Round 2: the mesh's steep faces in world-space sandstone, lit by their own relief.
+#ifndef GROUND_BAKE
         const float cliffGeo = (1.0 - smoothstep(0.42, 0.78, gn.y)) * (1.0 - cw) * u3.reim[3].z;
         reimCliff(in.wpos, gn, pxWorld, cliffGeo, u3.reim[3].w > 0.5, albedo, n, ao, u3, phAlb, phNor, phOrh, phSamp, dpx, dpy);
         reliefW = mix(reliefW, 1.0, cliffGeo);
+#endif
     }
+
+    // A linear sample only gates the lookup. Fetch the exact code at the cell centre.
+    if (u3.roughTex.z > 0.5 && !ring && near.a > 0.0 && near.a < 1.0) {
+        const float2 centerUV = (floor(p / 32.0) + 0.5) * (32.0 / mapSize);
+        const int tag = int(spiceMap.sample(spiceSamp, centerUV, level(0.0)).a * 255.0 + 0.5);
+        if (tag > 0 && tag < 96) {
+            const float4 road = crossingSurface(p, tag, pxWorld);
+            const float coat = road.a * (1.0 - cw) * (1.0 - spice);
+            albedo = mix(albedo, road.rgb, coat);
+            n = normalize(mix(n, bake ? float3(0.0, 1.0, 0.0) : gn, coat));
+            reliefW = mix(reliefW, 0.0, coat);
+            ao = mix(ao, 1.0, coat);
+            gloss = mix(gloss, 0.0, coat);
+        }
+    }
+
+#ifdef GROUND_BAKE
+    TileOut o;
+    o.a = float4(albedo * ao, (1.0 - rockW) * (1.0 - cw) * (1.0 - spice));
+    o.b = float4(n.x, n.z, gloss, glow > 0.0 ? glow / 0.6 : gn.y < 0.8 ? ao - 1.0 : 0.0);
+    return o;
+}
+#else
+
+    // The bridge shares the terrain and shadow passes. All vertices on
+    // one face carry the same negative tag in the visibility channel.
+    if (in.sun < -0.5) {
+        const int part = int(-in.sun + 0.5);
+        const float2 q = p + in.wpos.y * float2(.56, .91);
+        const float stain = vnoise(q * .115);
+        const float mark = vnoise(q * 1.05);
+        if (part >= 10) {
+            albedo = crossingSurface(p, part, pxWorld).rgb;
+        } else if (part == 8 || part == 9) {
+            const float3 body = float3(.474,.297,.176);
+            const float3 cap = float3(.765,.568,.336);
+            const float bed = in.wpos.y + .17*mark;
+            const float offset = floor(bed/6.0);
+            const float chip = vnoise(float2(floor((p.x+p.y+6.0*offset)/12.0),offset)*.83);
+            const float cut = min(abs(roadPhase(bed,6.0)),abs(roadPhase(p.x+p.y+6.0*offset,12.0)));
+            albedo = part == 8 ? body*(1.0-.47*roadLine(cut,.35,.3)) : cap;
+            albedo *= .62 + .27*stain + .28*mark + .26*chip;
+        } else {
+            albedo = part == 1 ? float3(.18,.152,.133) :
+                     part == 2 ? float3(.33,.31,.277) :
+                     part == 3 ? float3(.51,.315,.171) :
+                     part == 4 ? float3(.72,.55,.31) :
+                     part == 5 ? float3(.63,.458,.313) :
+                     part == 6 ? float3(.93,.58,.21) : float3(.17,.124,.087);
+            albedo *= .73 + stain * .37 + mark * .23;
+        }
+        n = gn;
+        reliefW = 1.0;
+        ao = part == 1 ? .84 : .98;
+        gloss = part == 4 ? .35 : .14;
+        glow = part == 6 ? .42 : 0.0;
+    }
+#endif
+#endif  // GROUND_LIT
+#ifndef GROUND_BAKE
 
     // Light. Level ground: the fine detail under detailSun (sand and plain rock exactly as the
     // Designed terrain shows them), darkened by the sun shadow map. Broken rock: its small relief
@@ -1037,7 +1359,7 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     // shadow then starts at the rock, not a ramp's width away from it.)
     float3 sp = in.wpos;
     if (bake && rockW < 0.5 && gn.y < 0.85 && dot(gn.xz, u.sunDir.xz) < 0.0) sp.y = 0.0;
-    float sm = in.sun;
+    float sm = in.sun < 0.0 ? 1.0 : in.sun;
     if (u.shadow.x > 0.5) {
         const float3 lp = (u.lightVP * float4(sp, 1.0)).xyz;
         sm = reim && u3.reim[3].y > 0.0 ? shadowSoft(shadowMap, shadowSamp, lp, u.shadow, u3.reim[3].x, u3.reim[3].y, in.pos.xy)
@@ -1068,8 +1390,12 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         }
     }
     rgb = moonSilver(pl, rgb);  // night: pale ground moonlit silver, not lilac (lights_msl.hpp)
-    if (pl.drift.w > 0.0) {  // Reimagined: sand drift (docs/3d-mode.md "Sand drift"; 0 strength = off)
-        const float4 dr = sandDrift(pl, in.wpos, gn, u.fog.xyz, (1.0 - rockW) * (1.0 - cw) * (1.0 - spice), pxWorld);
+    // Drift samples the ground beneath a bridge. Do not project it up the piers or onto the vault.
+    if (in.sun >= 0.0 && pl.drift.w > 0.0) {  // Reimagined: sand drift (docs/3d-mode.md "Sand drift"; 0 strength = off)
+#ifndef GROUND_LIT
+        const float sandDry = (1.0 - rockW) * (1.0 - cw) * (1.0 - spice);
+#endif
+        const float4 dr = sandDrift(pl, in.wpos, gn, u.fog.xyz, sandDry, pxWorld);
         // Lit as grains in the air: the sun from above (not the slope's), the sky, the ground's shadow.
         const float3 lit = sunAmb(pl, u.light.x, u.light.y * max(u3.detailSun.y, 0.0) * visAll) * u3.detailSun.w;
         if (dr.y > 0.0) {
@@ -1078,7 +1404,12 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
             const float2 fq = driftFlowAt(pl, in.wpos, u.fog.xyz), fq2 = fq - pl.drift.xy * 3.0;
             float dA;
             if (reim && u3.photo[0].x > 0.5) {
+#ifdef GROUND_LIT
+                const float2 sd = splatA.sample(splatSamp, p / mapSize, level(0.0)).xy;
+                const uint li = !ring && sd.y <= sd.x ? 0u : 1u;
+#else
                 const uint li = dunes > 0.5 ? 1u : 0u;
+#endif
                 const float sc = 1.0 / u3.photo[2 + li].a;
                 const float3 c = (phAlb.sample(phSamp, fq * sc, li, gradient2d(dpx.xz * sc, dpy.xz * sc)).rgb +
                                   phAlb.sample(phSamp, fq2 * sc, li, gradient2d(dpx.xz * sc, dpy.xz * sc)).rgb) * u3.photo[2 + li].rgb;
@@ -1109,6 +1440,47 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     if (sk.y > 0.5) f = max(f, edgeHazeK(pl, p, mapSize));  // (beyond the map: into the haze with distance from it)
     rgb = mix(rgb, u.fogColor.rgb, f) * (1.0 - s);
     return float4(rgb, 1.0);
+}
+#endif
+)MSL";
+
+// groundpack_fs (with fxc_vs): a baked tile into the two textures the cache keeps, five bytes a texel. k.y = 0: brightness / 2 in
+// red, the normal's x and z in green and blue, open sand in alpha - at full size, a little sharpened, because the picture reads
+// them through a filter once more (k.x on sand, k2.x on rock and concrete, spice between them). k.y = 1, at half size: the colour as two ratios to the brightness (YCoCg), gloss, and
+// glow / cavity. k.zw = the codes of 0 and 1 in the normal (F3U::tiles[1]). HLSL twin: groundpack_fs in render3d/shaders.hlsl.
+inline constexpr const char* kGroundPack = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct PackIn {
+    float4 pos [[position]];
+};
+struct PackU {
+    float4 k, k2;
+};
+float3 packFine(texture2d<float> a, texture2d<float> b, int2 p) {
+    const uint2 q = uint2(clamp(p, int2(0), int2(a.get_width(), a.get_height()) - 1));
+    return float3(dot(a.read(q).rgb, float3(0.25, 0.5, 0.25)), b.read(q).xy);
+}
+fragment float4 groundpack_fs(PackIn in [[stage_in]], constant PackU& u [[buffer(0)]], texture2d<float> a [[texture(0)]],
+                              texture2d<float> b [[texture(1)]]) {
+    const int2 p = int2(in.pos.xy);
+    if (u.k.y < 0.5) {
+        const float3 c = packFine(a, b, p);
+        const float3 r = packFine(a, b, p + int2(1, 0)) + packFine(a, b, p - int2(1, 0)) + packFine(a, b, p + int2(0, 1)) + packFine(a, b, p - int2(0, 1));
+        const float sand = a.read(uint2(p)).a, spice = step(0.001, b.read(uint2(p)).w);
+        const float3 s = c + (c - 0.25 * r) * mix(u.k2.x, u.k.x, max(sand, 0.6 * spice));
+        return float4(s.x * 0.5, clamp(s.yz, -1.0, 1.0) * u.k.w + u.k.z, sand);
+    }
+    float3 rgb = float3(0.0);
+    float2 e = float2(0.0);
+    for (int i = 0; i < 4; ++i) {
+        const uint2 q = uint2(p * 2 + int2(i & 1, i >> 1));
+        rgb += a.read(q).rgb;
+        e += b.read(q).zw * 0.25;
+    }
+    const float y = max(dot(rgb, float3(0.25, 0.5, 0.25)), 1e-3);
+    const float co = 0.5 * (rgb.r - rgb.b) / y, cg = 0.25 * (2.0 * rgb.g - rgb.r - rgb.b) / y;
+    return float4((co + 0.25) / 1.6, cg + 128.0 / 255.0, e.x, clamp(e.y, -1.0, 1.0) * (127.0 / 255.0) + 128.0 / 255.0);
 }
 )MSL";
 

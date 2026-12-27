@@ -54,6 +54,9 @@ struct NetConfig {
     std::uint32_t startTimeoutMs = 90000;  // before a peer's first packet (it is still loading)
     std::uint32_t waitNoticeMs = 1000;     // "waiting for ..." shows after this long
     std::uint32_t ticksPerSecond = 60;     // the game's tick rate (pacing, the adaptive delay; equal on every peer)
+    // Both peers live in this process and share one clock (split screen, net/local_pair.hpp). The input delay may be 0,
+    // silence never drops a player, nobody is "waited for", leaving is done at once. Never on the wire.
+    bool sameProcess = false;
 };
 
 struct NetEvent {
@@ -110,6 +113,9 @@ public:
     // shared commander that have already reached this client.
     std::vector<int> pendingRepairs(int side, game::RepairGroup group) const;
     bool canTick(const game::World& w) const;
+    // Collects the World's orders and closes this player's batch for tick gameTicks()+1+delay. step() calls it too; a second
+    // call before the tick adds nothing.
+    void closeTick(game::World& w);
     void step(game::World& w);  // only when canTick
     void flush(std::uint64_t nowMs);
 
@@ -216,7 +222,7 @@ private:
         std::vector<std::uint32_t> leftEcho; // its view of leftAt (to know our leave arrived)
         std::map<std::uint32_t, std::uint64_t> hashes;  // its sync hashes not yet compared
         std::uint32_t comparedUpTo = 0;
-        std::uint64_t lastHeard = 0, lastSent = 0;
+        std::uint64_t lastHeard = 0, lastSent = 0, lastBurst = 0;
         bool dirty = false;
         bool heard = false;
         // Round trip: its last time stamp (echoed back), when it came; the smoothed round trip and its
@@ -233,7 +239,8 @@ private:
     void enterDesync(std::uint32_t tick, const std::string& detail, int peerPlayer, std::optional<std::uint64_t> peerHash = {});
     void end(const std::string& reason);
     void compare(LinkState& l, std::uint32_t tick, std::uint64_t theirs);
-    std::vector<std::uint8_t> buildPacket(const LinkState& l, std::uint64_t now, bool periodic) const;
+    std::vector<std::uint8_t> buildPacket(const LinkState& l, std::uint64_t now, bool periodic, std::vector<std::uint32_t>& from,
+                                          bool& more) const;  // batches after `from` (moved on); more = some did not fit
     bool humanActive(int p) const;
     bool activeAt(int p, std::uint32_t tick) const;  // a human still playing in that tick
     bool canPause(int p) const;
