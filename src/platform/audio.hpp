@@ -4,6 +4,7 @@
 // streamed music track. Each channel is an SDL_AudioStream bound to the default device.
 
 #include "formats/aud.hpp"
+#include "platform/score_mix.hpp"
 #include "game/audio_watchdog.hpp"
 
 #include <array>
@@ -44,6 +45,8 @@ public:
 
     // Background music: one stream at a time; volume 0..1.
     void playMusic(const formats::AudClip& clip, float volume);
+    bool playScore(std::shared_ptr<const ScoreClips> clips, float volume);
+    void setCombat(bool combat) { if (mix_) mix_->combat = combat; }
     bool musicPlaying() const;
     void setMusicVolume(float volume);
     void stopMusic();
@@ -70,6 +73,7 @@ private:
     bool recheck_ = false;
     game::AudioStallWatch stall_;
     std::array<Channel, kChannels> ch_{};
+    std::unique_ptr<ScoreMix> mix_;
     SDL_AudioStream* music_ = nullptr;
     SDL_AudioStream* movie_ = nullptr;
 };

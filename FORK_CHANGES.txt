@@ -202,3 +202,5 @@ A fork-models/F041_HARVESTER_0.glb
 A fork-models/F041_HARVESTER_1.glb
 A fork-models/F041_HARVESTER_2.glb
 A fork-models/F041_HARVESTER_3.glb
+A MUSIC_CREDITS.md
+A src/platform/score_mix.hpp

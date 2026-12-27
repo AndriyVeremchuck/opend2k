@@ -149,6 +149,7 @@ class Session {
 public:
     // Play Music event (community extended events): track to switch to, consumed by the app.
     bool scoreDanger() const;
+    bool takeMusicReset() { return std::exchange(musicReset_, false); }
     std::string takeMusicRequest() { std::string m; m.swap(musicRequest_); return m; }
     // "Next music track" (key / pause menu button; not original): true once per request, consumed by the app.
     bool takeNextTrack() { return std::exchange(nextTrack_, false); }
@@ -1074,6 +1075,7 @@ private:
     SessionResult result_ = SessionResult::None;
     std::string musicRequest_;
     bool nextTrack_ = false;
+    bool musicReset_ = false;
 };
 
 // UI_ENG.R16 banner frames ("MISSION ACCOMPLISHED" 133x31, "MISSION FAILED" 67x31).

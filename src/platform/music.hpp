@@ -6,7 +6,7 @@
 // FUN_00481460 picks a random other one of the house's list (FUN_00481490 / FUN_00481700).
 
 #include <cstdint>
-#include "formats/aud.hpp"
+#include "platform/score_mix.hpp"
 #include <array>
 #include <map>
 #include <string>
@@ -25,7 +25,8 @@ public:
     void play(const std::string& track, int house = -1);
     void stop();
     void beginCampaignScore(int house);
-    bool dynamicScore() const { return score_; }
+    bool beginMenuScore();
+    bool dynamicScore() const { return bool(cues_); }
     void tension(bool danger);
     // The "movie playing" guard (App::updateSound calls it every frame while any cutscene is
     // active, so no movie path can forget it): stops the music AT ONCE, destroying the stream
@@ -54,9 +55,9 @@ private:
     std::string pickRandom();  // FUN_00481490 (not the game RNG: the original's rand() here is CRT-shared)
 
     std::map<std::string, std::string> files_;  // lowercase file name -> path
-    std::array<formats::AudClip,2> cues_;
-    bool score_ = false, battle_ = false, wanted_ = false;
-    std::uint64_t lastThreat_ = 0, changeAt_ = 0, fadeInAt_ = 0;
+    std::shared_ptr<const ScoreClips> cues_;
+    bool battle_ = false;
+    std::uint64_t lastThreat_ = 0, manualUntil_ = 0;
     std::string current_;                       // lowercase stem playing ("" = silence)
     int house_ = -1;
     bool restart_ = false;

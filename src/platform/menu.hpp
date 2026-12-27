@@ -118,6 +118,7 @@ public:
     bool campaignMapShown() const { return page_ == MenuPage::Campaign && campaign_->onGlobe(); }
     bool saveCampaignMap(int slot, std::string& error) { return campaign_->saveToSlot(slot, std::string(), error); }
     // Front-end music for the current page ("options", "score", "" = silence).
+    bool previewingTrack() const;
     bool pumpSiegeAudio(unsigned device, bool music);
     std::string musicTrack() const;
     int cursorId() const;  // MOUSE.R16 cursor for the current page

@@ -1778,6 +1778,7 @@ bool App::startGame(const GameStart& startIn) {
     // A game still running (a load from the game): gone before the new one loads, and its GPU memory
     // with it - SDL_gpu frees released resources only once the GPU is done with them, which without a
     // frame in between kept the old game's models alive during the new load (docs/memory.md).
+    musicSession_ = nullptr;  // A load or restart may reuse the same Session address.
     session_.reset();
     SDL_FlushRenderer(renderer_);  // (texture destructions are commands too)
     if (SDL_GPUDevice* dev = render3d::gpuDeviceOf(renderer_)) SDL_WaitForGPUIdle(dev);
@@ -1946,7 +1947,8 @@ void App::updateSound() {
         ui_->takeClickSounds();
         return;
     }
-    if (session_.get() != musicSession_) {
+    const bool restarted = session_ && session_->takeMusicReset();
+    if (restarted || session_.get() != musicSession_) {
         musicSession_ = session_.get();
         musicMenuPage_ = -1;
         if (session_) {
@@ -1973,15 +1975,19 @@ void App::updateSound() {
     }
     if (!session_) {
         // A new page (or a new track on the campaign pages, e.g. the score page's score.aud).
-        // A silent legacy reel or a failed stream keeps the normal page theme.
-        const bool film = menu_->pumpSiegeAudio(audio_->playbackDevice(), !opt_.noMusic);
-        const std::string track = film ? std::string{} : menu_->musicTrack();
-        // Keep the theme playing as the player opens Options in either front end.
-        const int key = track == "options" ? -2
+        const std::string track = menu_->musicTrack();
+        const bool theme = track == "options" && !menu_->previewingTrack();
+        // -2 is the theme shared across pages, -3 the built-in reel score.
+        // Only the music stem is muted when a replacement is active. Keep the synced effects.
+        if (theme && musicMenuPage_ != -2 && musicMenuPage_ != -3 && !opt_.noMusic && music_.beginMenuScore())
+            musicMenuPage_ = -2;
+        const bool custom = theme && musicMenuPage_ == -2 && music_.dynamicScore();
+        const bool film = menu_->pumpSiegeAudio(audio_->playbackDevice(), !opt_.noMusic && !custom);
+        const int key = film && !custom ? -3 : theme ? -2
                         : int(menu_->page()) * 65536 + int(std::hash<std::string>{}(track) & 0xffff);
         if (key != musicMenuPage_) {
             musicMenuPage_ = key;
-            if (!track.empty()) music_.play(track);
+            if (key != -3 && !track.empty()) music_.play(track);
             else music_.stop();
         }
         // Campaign pages: speech (territory announcements, S_SCORETICK) through QueueAudioToPlay

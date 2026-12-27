@@ -19,7 +19,7 @@ Audio::Audio() {
 Audio::~Audio() {
     stopAll();
     stopMovieAudio();
-    if (music_) SDL_DestroyAudioStream(music_);
+    stopMusic();
     if (device_) SDL_CloseAudioDevice(device_);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
@@ -89,12 +89,38 @@ void Audio::stopAll() {
 
 void Audio::playMusic(const formats::AudClip& clip, float volume) {
     if (!device_ || clip.samples.empty()) return;
-    if (music_) SDL_DestroyAudioStream(music_);
+    stopMusic();
     const SDL_AudioSpec spec{SDL_AUDIO_S16LE, clip.channels, clip.sampleRate};
     music_ = makeStream(device_, spec, clip.samples.data(), int(clip.samples.size() * sizeof(std::int16_t)), volume);
 }
 
-bool Audio::musicPlaying() const { return music_ && SDL_GetAudioStreamQueued(music_) > 0; }
+static void SDLCALL supplyScore(void* context, SDL_AudioStream* stream, int bytes, int) {
+    auto& mix = *static_cast<ScoreMix*>(context);
+    std::array<float, 1024> buffer;
+    constexpr int frameBytes = 2 * sizeof(float);
+    while (bytes > 0) {
+        const int frames = std::min(512, 1 + (bytes - 1) / frameBytes);
+        mix.render(buffer.data(), frames);
+        if (!SDL_PutAudioStreamData(stream, buffer.data(), frames * frameBytes)) return;
+        bytes -= frames * frameBytes;
+    }
+}
+
+bool Audio::playScore(std::shared_ptr<const ScoreClips> clips, float volume) {
+    stopMusic();
+    mix_ = std::make_unique<ScoreMix>(std::move(clips));
+    const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, mix_->rate};
+    music_ = SDL_CreateAudioStream(&spec, nullptr);
+    if (!music_ || !SDL_SetAudioStreamGain(music_, volume) ||
+        !SDL_SetAudioStreamGetCallback(music_, supplyScore, mix_.get()) || !SDL_BindAudioStream(device_, music_)) {
+        SDL_Log("Score stream: %s", SDL_GetError());
+        stopMusic();
+        return false;
+    }
+    return true;
+}
+
+bool Audio::musicPlaying() const { return music_ && (mix_ || SDL_GetAudioStreamQueued(music_) > 0); }
 
 void Audio::setMusicVolume(float volume) {
     if (music_) SDL_SetAudioStreamGain(music_, volume);
@@ -103,6 +129,7 @@ void Audio::setMusicVolume(float volume) {
 void Audio::stopMusic() {
     if (music_) SDL_DestroyAudioStream(music_);
     music_ = nullptr;
+    mix_.reset();
 }
 
 bool Audio::startMovieAudio(int sampleRate, int channels, float volume) {
@@ -184,7 +211,8 @@ void Audio::update() {
         std::int64_t queued = 0;
         for (const auto& c : ch_)
             if (c.stream) queued += std::max(0, SDL_GetAudioStreamQueued(c.stream));
-        if (music_) queued += std::max(0, SDL_GetAudioStreamQueued(music_));
+        // The pull stream has no persistent queue. Its resampler can retain a constant tail.
+        if (music_ && !mix_) queued += std::max(0, SDL_GetAudioStreamQueued(music_));
         if (stall_.update(SDL_GetTicks(), queued, paused_ || SDL_AudioDevicePaused(device_)))
             reopen("the device stopped playing (audio focus lost?)");
     }

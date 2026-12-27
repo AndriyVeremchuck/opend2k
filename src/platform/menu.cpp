@@ -586,6 +586,10 @@ bool Menu::pumpSiegeAudio(unsigned device, bool music) {
         siege_->sound(device, settings_.soundVolume, music ? settings_.musicVolume : 0.f);
 }
 
+bool Menu::previewingTrack() const {
+    return page_ == MenuPage::Options && optionsTab_ == static_cast<int>(OptionsTab::General) && musicPreview_ >= 2;
+}
+
 std::string Menu::musicTrack() const {
     if (page_ == MenuPage::Options && optionsTab_ == static_cast<int>(OptionsTab::General)) {
         if (musicPreview_ == 1) return {};

@@ -901,6 +901,9 @@ void Session::requestRestart() { restartPending_ = true; }
 
 void Session::restart() {
     restartPending_ = false;
+    musicReset_ = true;
+    musicRequest_.clear();
+    nextTrack_ = false;
     SDL_Log("Restarting %s", data_->start.map.c_str());
     // Not a multiplayer game, a replay or a loaded save: the restart takes the current Options -> Game rules.
     if (!data_->start.mp && !replay_ && !loadedFromSave_) data_->start.takeRulesFromSettings();
