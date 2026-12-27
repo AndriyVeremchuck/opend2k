@@ -2,6 +2,8 @@
 // Shared radar visibility, and the optional rendering treatment. No SDL or
 // simulation writes here. See Minimap::rebuild for the 1998 radar rules.
 #include "game/world.hpp"
+#include "game/detection.hpp"
+#include <vector>
 
 #include <algorithm>
 #include <array>
@@ -50,13 +52,82 @@ private:
 
 enum class Mark { None, Infantry, Vehicle, Worm };
 
+// A separate mask keeps permanent exploration and building / allied vision
+// from revealing live enemy radar contacts after our scouts leave.
+class UnitSight {
+public:
+    void update(const game::World& w, int side) {
+        if (side == viewer_ && tick_ == w.gameTicks() && width_ == w.width() && height_ == w.height()) return;
+        viewer_ = side;
+        tick_ = w.gameTicks();
+        width_ = w.width();
+        height_ = w.height();
+        seen_.assign(std::size_t(width_) * height_, 0);
+        if (side < 0 || side >= game::kMaxSides) return;
+        const auto& own = w.sides()[side];
+        for (int i = own.firstUnit; i >= 0; i = own.nextObject(i)) {
+            const auto& u = own.units[i];
+            if (game::detection::scout(w,u)) {
+                if (w.inBounds(u.tileX(),u.tileY()))
+                    game::detection::stampSight(w,u.tileX(),u.tileY(),0,[&](std::size_t start,int count) {
+                        std::fill_n(seen_.begin()+start,count,1);
+                    },true);
+                continue;
+            }
+            if (!u.alive || u.health <= 0 || u.state == game::UnitState::Dead ||
+                (u.flags & (game::unit_flags::kGone | game::unit_flags::kCarried | game::unit_flags::kNotDrawn)) ||
+                !game::detection::boosted(w, u)) continue;
+            const int radius = w.unitSightRadius(u);
+            const int x = w.coords().off8(u.blockToX), y = w.coords().off8(u.blockToY);
+            if (radius <= 0 || !w.inBounds(x, y)) continue;
+            game::detection::stampSight(w, x, y, radius, [&](std::size_t start, int count) {
+                std::fill_n(seen_.begin() + start, count, 1);
+            });
+        }
+    }
+    bool sees(int x, int y) const {
+        return x >= 0 && y >= 0 && x < width_ && y < height_ && seen_[std::size_t(y) * width_ + x];
+    }
+private:
+    int viewer_ = -1, width_ = 0, height_ = 0;
+    std::uint32_t tick_ = 0;
+    std::vector<std::uint8_t> seen_;
+};
+
+// Like FogScope, expose this frame's viewer only while drawing the world.
+class SightScope {
+public:
+    explicit SightScope(const UnitSight* sight) : previous_(current_) { current_ = sight; }
+    ~SightScope() { current_ = previous_; }
+    SightScope(const SightScope&) = delete;
+    SightScope& operator=(const SightScope&) = delete;
+    static bool sees(int x, int y) { return !current_ || current_->sees(x, y); }
+private:
+    const UnitSight* previous_;
+    inline static thread_local const UnitSight* current_ = nullptr;
+};
+
+// Multiplayer retains its usual visibility rules and house colours.
+inline constexpr std::uint32_t kEnemyRed = 0xff2010ffu;  // ABGR8888
+inline bool enemyContact(const game::World& w, int viewer, int side) {
+    return !w.multiplayer() && side != viewer && w.diplomacy(viewer, side) == 1;
+}
+
 inline bool visible(int shroud) { return (shroud & 15) != 1; }
 
-inline Mark mark(int shroud, std::uint32_t flags, int behaviour, bool infantry, bool mine) {
+inline bool absent(const game::Unit& u) {
+    using namespace game::unit_flags;
+    // On a transport the carried bit means it has cargo. Hide the cargo only.
+    return u.health<=0 || u.state==game::UnitState::Dead || (u.flags & (kGone|kNotDrawn)) ||
+           ((u.flags & kCarried) && !(u.flags & kFlying));
+}
+
+inline Mark mark(int shroud, std::uint32_t flags, int behaviour, bool infantry, bool mine, bool tracked=false) {
     // A unit needs the entire shroud byte clear, even if its tile is visible.
     if (shroud != 0 || (!mine && (flags & game::unit_flags::kCloaked))) return Mark::None;
     if (behaviour == game::behaviour::kSandworm) return Mark::Worm;
-    if ((flags & game::unit_flags::kFlying) && behaviour != game::behaviour::kOrnithopter) return Mark::None;
+    if ((flags & game::unit_flags::kFlying) && behaviour != game::behaviour::kOrnithopter &&
+        !(tracked && (behaviour==game::behaviour::kCarryall || behaviour==game::behaviour::kFrigate))) return Mark::None;
     return infantry ? Mark::Infantry : Mark::Vehicle;
 }
 

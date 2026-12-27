@@ -1,3 +1,4 @@
+#include "game/specialists.hpp"
 // Combat: targeting, firing, attack states, damage and death (re/notes/combat.md).
 // References: UnitAutoTarget 0x496480, FindNearestEnemy 0x4a4900, FindNearestEnemyBuilding
 // 0x4a4fd0, CanUnitAttackTile 0x497270, CanBuildingAttackTile 0x497140, InRange 0x4970f0,
@@ -7,9 +8,14 @@
 // Arithmetic follows the original: positions are truncated toward zero when converted to
 // pixels/tiles (Ghidra's `(v + (v >> 31 & 0xffff)) >> 16` idiom), u16 pixel coordinates wrap.
 
+#include "game/captured_barracks.hpp"
 #include "game/geometry.hpp"
+#include "game/ballistics.hpp"
+#include "game/stealth_sight.hpp"
 #include "game/tables.hpp"
+#include "game/air_defence.hpp"
 #include "game/world.hpp"
+#include "game/mortar.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -201,6 +207,13 @@ bool World::unitTileOccupiedByBuilding(const Unit& u) const {  // 0x49d280
 bool World::findNearestEnemy(int px, int py, int side, std::uint32_t fixedRange, int& ox, int& oy, int& oSide,
                              int& oIndex, int primary, int secondary, bool includeCloaked, bool air,
                              bool worms, int rangeBonus) const {
+    return findNearestEnemyFor(nullptr, px, py, side, fixedRange, ox, oy, oSide, oIndex, primary, secondary,
+                               includeCloaked, air, worms, rangeBonus);
+}
+
+bool World::findNearestEnemyFor(const Unit* gun, int px, int py, int side, std::uint32_t fixedRange, int& ox, int& oy,
+                                int& oSide, int& oIndex, int primary, int secondary, bool includeCloaked, bool air,
+                                bool worms, int rangeBonus) const {
     const auto& W = rules_.templates->bin.weapons;
     const auto reach = [&](int type) { return veterancy::reach(W[type].range, rangeBonus); };
     oIndex = kNoIndex;
@@ -211,6 +224,27 @@ bool World::findNearestEnemy(int px, int py, int side, std::uint32_t fixedRange,
         if (secondary != -1 && range < reach(secondary)) range = reach(secondary);
     }
     const int sx = div32(px), sy = div32(py);
+    // Automatic weapon acquisition only. Harkonnen guns prioritise armour
+    // among the first six valid contacts. Keep the nearest as a fallback.
+    // Explicit orders, patrol scans, weapon range and stealth rules stay intact.
+    const bool localGun = gun && tactics::local(*this,*gun);
+    const bool heavyFirst = (fixedRange == 0 && opponentHouse(side) == 1) ||
+                            (localGun && tactics::role(*this,*gun) == tactics::Role::Armour);
+    const bool clusterFirst = localGun && mortar::armed(rules_.templates->bin,unitTemplate(*gun));
+    auto cluster = [&](const Unit& centre) {
+        if (!unitTemplate(centre).isInfantry) return false;
+        for (int y = centre.tileY()-1; y <= centre.tileY()+1; ++y)
+            for (int x = centre.tileX()-1; x <= centre.tileX()+1; ++x) {
+                if (!inBounds(x,y) || !(cell(x,y).flags & kInfantryMask)) continue;
+                int s = 0, i = 0;
+                const auto* e = getUnitOnTile(x*32+16,y*32+16,s,i,true);
+                if (e && e != &centre && diplomacy(side,s) == 1 && unitTemplate(*e).isInfantry &&
+                    e->alive && e->state != UnitState::Dead && !(e->flags & kNotDrawn) && !unitIsHiddenStealth(*e))
+                    return true;
+            }
+        return false;
+    };
+    int contacts = 0;
     int legs = spiralLegs(range);
     if (legs > 1) {
         Spiral sp(sx, sy, !coords().large());
@@ -222,17 +256,26 @@ bool World::findNearestEnemy(int px, int py, int side, std::uint32_t fixedRange,
                     const int cx = sp.x * 32 + 16, cy = sp.y * 32 + 16;
                     int us = 0, ui = 0;
                     const Unit* e = getUnitOnTile(cx, cy, us, ui, !includeCloaked);
-                    if (e && e->state != UnitState::Dead && inRange(px, py, cx, cy, range)) {
-                        ox = px16(e->posX);
-                        oy = px16(e->posY);
-                        oIndex = ui;
-                        oSide = us;
-                        return true;
+                    if (e && e->state != UnitState::Dead && inRange(px, py, cx, cy, range) &&
+                        (multiplayer() || side != mySide() || includeCloaked ||
+                         (!(e->flags & kNotDrawn) && !unitIsHiddenStealth(*e)))) {
+                        const auto role = heavyFirst ? tactics::role(*this, *e) : tactics::Role::Other;
+                        const bool priority = role == tactics::Role::Armour || role == tactics::Role::Artillery ||
+                            (heavyFirst && unitTemplate(*e).specialBehavior == behaviour::kDevastator) ||
+                            (clusterFirst && cluster(*e));
+                        if (!contacts || priority) {
+                            ox = px16(e->posX);
+                            oy = px16(e->posY);
+                            oIndex = ui;
+                            oSide = us;
+                        }
+                        if ((!heavyFirst && !clusterFirst) || priority || ++contacts >= 6) return true;
                     }
                 }
             }
         } while (sp.leg < legs);
     }
+    if (contacts) return true;
     if (fixedRange != 0) return false;
     if (air) {
         const bool pAA = W[primary].antiAircraft != 0;
@@ -403,10 +446,11 @@ bool World::unitCloak(Unit& u) {
 }
 
 // FUN_0049f750: is there an object of another side within `r` tiles that would reveal a
-// stealth unit? Only infantry (cell spot bits) and armed buildings on wall-flagged cells count
+// stealth unit? In multiplayer only infantry (cell spot bits) and armed buildings on wall-flagged cells count
 // (vehicles do not). The scan covers [x-r, min(x+r+1, W-1)) x [y-r, min(y+r+1, H-1)): the
 // last row/column of the map is never scanned (original bounds).
 bool World::enemyNearStealth(int x, int y, int side, int r) const {
+    if (!multiplayer()) return detection::nearDetector(*this, x, y, side);
     const int x0 = std::max(x - r, 0), y0 = std::max(y - r, 0);
     const int x1 = std::min(x + 1 + r, width_ - 1), y1 = std::min(y + 1 + r, height_ - 1);
     for (int cy = y0; cy < y1; ++cy)
@@ -434,10 +478,19 @@ void World::updateStealth(Unit& u) {
         u.flags = f & ~kCloaked;
         return;
     }
+    if (!multiplayer() && (detection::firingWindow(*this, u) ||
+                           u.health < int(unitTemplate(u).hitPoints / 3))) {
+        u.flags &= ~kCloaked;
+        u.stealthTimer = 0;
+        return;
+    }
     // (Selection is per viewer: a cloaked unit drops out of the viewer's selection unless it is
     // the viewer's own. Presentation state - excluded from the multiplayer sync hash.)
     if ((f & kCloaked) && u.side != viewSide()) u.selected = false;
     if (u.stealthTimer != 0) --u.stealthTimer;
+    // A nearby detector interrupts the fade into camouflage immediately.
+    if (!multiplayer() && (f & kCloaked) && u.stealthTimer && enemyNearStealth(u.blockFromX, u.blockFromY, u.side, 1))
+        u.stealthTimer = 0;
     if (u.stealthTimer != 0) return;
     const auto& t = unitTemplate(u);
     bool revealed = false;
@@ -450,13 +503,18 @@ void World::updateStealth(Unit& u) {
         unitDecloak(u);
         revealed = true;
     }
+    if (revealed && !multiplayer() && diplomacy(mySide(), u.side) == 1 && inBounds(u.tileX(), u.tileY()) &&
+        (shroudOf(mySide(), u.tileX(), u.tileY()) & 15) == 1 &&
+        detection::nearDetector(*this, u.blockFromX, u.blockFromY, u.side, mySide()))
+        revealCircleOf(mySide(), u.tileX(), u.tileY(), 1);
     if (u.health < static_cast<std::int32_t>(t.hitPoints / 3) && unitIsHiddenStealth(u)) {
         unitDecloak(u);
         return;
     }
     if (!revealed && !(u.flags & kCloaked)) {
         const bool busy = u.lastAttacked < 5 || u.state == UnitState::Thumpering || u.state == UnitState::Selfdestruct;
-        if (!busy && static_cast<std::uint8_t>((t.primaryWeaponLongDelay >> 3) + 1) < u.lastFired &&
+        if (!busy &&
+            static_cast<std::uint8_t>((t.primaryWeaponLongDelay >> 3) + 1) < u.lastFired &&
             u.state != UnitState::AwaitingAirlift && u.state != UnitState::Airlifted)
             unitCloak(u);
     }
@@ -480,6 +538,16 @@ void World::fireAt(Unit& u, int tx, int ty, int targetSide, int targetIndex, int
     if (cur != want) {
         if (!t.primaryWeaponUseBarrel) {
             rotateBody(u, want);
+            // Up to one infantry animation direction per tick for a passing aircraft.
+            if (t.isInfantry && modernMovement_ && targetKind == 1 && tactics::airDefender(*this,u)) {
+                const auto* air = unit(targetSide, targetIndex);
+                if (air && (air->flags & kFlying)) {
+                    for (int step = 1; step < 4 && u.facing != want; ++step) {
+                        u.turnDelay = 0;
+                        rotateBody(u, want);
+                    }
+                }
+            }
         } else {
             rotateTurret(u, want);
             if (u.flags & kFixedBarrel) {
@@ -489,7 +557,11 @@ void World::fireAt(Unit& u, int tx, int ty, int targetSide, int targetIndex, int
         }
         return;
     }
-    if (unitIsHiddenStealth(u)) {
+    // Do not start a fade until the weapon is actually aimed and firing.
+    if (!multiplayer() && (u.flags & kStealth)) {
+        u.flags &= ~kCloaked;
+        u.stealthTimer = 0;
+    } else if (unitIsHiddenStealth(u)) {
         unitDecloak(u);
         return;
     }
@@ -507,10 +579,15 @@ void World::fireAt(Unit& u, int tx, int ty, int targetSide, int targetIndex, int
     const std::uint16_t dist = static_cast<std::uint16_t>(static_cast<std::int64_t>(std::sqrt(static_cast<double>(d2))));
     const std::uint32_t distSq = static_cast<std::uint32_t>(dist) * dist;
     const auto bonus = veteranBonuses(u);
-    const int w = newBestBullet(t.primaryWeapon, t.secondaryWeapon, distSq, targetSide, targetIndex, targetKind, bonus.range);
+    const auto& templates = rules_.templates->bin;
+    const bool volley = mortar::armed(templates,t);
+    // Inside the blast radius switch to the stock rifle, with a slower cadence.
+    // No splash at the gunner's feet, but close combat favours regular riflemen.
+    const bool close = volley && dist < 64 && std::memcmp(templates.weaponNames[0],"LMG",4) == 0;
+    const int w = close ? 0 : newBestBullet(t.primaryWeapon, t.secondaryWeapon, distSq, targetSide, targetIndex, targetKind, bonus.range);
     u.lastFired = 0;
-    const std::uint32_t n = dist >> 5;
-    if (n != 0) {
+    const std::uint32_t n = (dist >> 5) + (dustStorm() && dist>=64 ? 2u : 0u);
+    if (!volley && n != 0) {
         utx = utx + static_cast<std::uint32_t>(rng_.next()) % (n * 8) - n * 4;
         uty = uty + static_cast<std::uint32_t>(rng_.next()) % (n * 8) - n * 4;
     }
@@ -522,14 +599,50 @@ void World::fireAt(Unit& u, int tx, int ty, int targetSide, int targetIndex, int
         if (sh && inBounds(u.blockToX, u.blockToY)) sh.at(static_cast<std::size_t>(u.blockToY) * width_ + u.blockToX) = 0;
         updateShroudInRegionOf(targetSide, u.blockToX - 2, u.blockToY - 2, u.blockToX + 2, u.blockToY + 2);
     }
-    if (targetKind != 1) {
-        targetSide = -1;
-        targetIndex = kNoIndex;
+    if (!multiplayer() && targetSide == mySide() && diplomacy(targetSide, u.side) == 1 &&
+        inBounds(u.tileX(), u.tileY()) && (shroudOf(targetSide, u.tileX(), u.tileY()) & 15) == 1)
+        revealCircleOf(targetSide, u.tileX(), u.tileY(), 1);
+    // Do not leave a black shroud cell over an actual ranged hit.
+    if (!multiplayer() && u.side == mySide() && (targetKind == 1 || targetKind == 2) &&
+        inBounds(tx >> 5, ty >> 5) && (shroudOf(mySide(), tx >> 5, ty >> 5) & 15) == 1)
+        revealCircleOf(mySide(), tx >> 5, ty >> 5, 1);
+    // Buildings do not home. Retain their identity separately so the
+    // defenders can respond at launch instead of waiting for damage.
+    const int shot = addBullet(u.side, w, 0, u.index, static_cast<int>(mx & 0xffff), static_cast<int>(my & 0xffff),
+                               static_cast<int>(utx & 0xffff), static_cast<int>(uty & 0xffff),
+                               targetKind == 1 ? targetIndex : kNoIndex, targetKind == 1 ? targetSide : -1);
+    if (volley && shot >= 0 && dist >= 64) {
+        // Walk the second round onto a neighbouring tile within actual reach.
+        const int reach = std::min(32767u, veterancy::reach(weapon(w).range, bonus.range));
+        const int band = std::max(64, reach - 32);
+        constexpr int offsets[8][2] = {{1,0},{-1,1},{0,-1},{1,1},{-1,0},{1,-1},{0,1},{-1,-1}};
+        const int start = (gameTicks_ / 160 + u.index * 3) & 7;
+        const int sx = px16(u.posX), sy = px16(u.posY);
+        int x = tx, y = ty, best = -1;
+        for (int i = 0; i < 8; ++i) {
+            const auto& step = offsets[(start + i) & 7];
+            const int nx = (tx / 32 + step[0]) * 32 + 16;
+            const int ny = (ty / 32 + step[1]) * 32 + 16;
+            if (!inBounds(nx >> 5, ny >> 5)) continue;
+            const int r2 = (nx-sx)*(nx-sx) + (ny-sy)*(ny-sy);
+            if (r2 < 64*64 || r2 > reach*reach) continue;
+            const int rank = dist < band || r2 >= band*band ? 1 : 0;
+            if (rank > best) { x = nx; y = ny; best = rank; }
+            if (rank == 1) break;
+        }
+        if (best >= 0)
+            addBullet(u.side, w, 6, u.index, int(mx & 0xffff), int(my & 0xffff), x, y, kNoIndex, -1);
     }
-    addBullet(u.side, w, 0, u.index, static_cast<int>(mx & 0xffff), static_cast<int>(my & 0xffff),
-              static_cast<int>(utx & 0xffff), static_cast<int>(uty & 0xffff), targetIndex, targetSide);
+    if (shot >= 0 && targetKind == 2) alertBuildingUnderFire(targetSide, targetIndex, tx, ty, u.side, u.index);
     u.flags |= kFired;
-    u.reloadDelay = static_cast<std::uint8_t>(veterancy::adjust(t.primaryWeaponLongDelay, -bonus.recovery));
+    u.reloadDelay = static_cast<std::uint8_t>(veterancy::adjust(close ? 50 : t.primaryWeaponLongDelay, -bonus.recovery));
+    specialists::reload(*this,u);
+    // Only an enemy firing in the first three local missions on Normal.
+    // Do not rewrite templates, ammo, or cooldowns already in a saved game.
+    if (rulesExt().openingMission && !multiplayer() && !skirmish && !isHuman(u.side) &&
+        u.side != mySide_ && diplomacy(u.side, mySide_) == 1 &&
+        (gameTicks_ >= 7200 || sides_[mySide_].spiceHarvested > 0))
+        u.reloadDelay = static_cast<std::uint8_t>(rulesExt().openingReload(u.reloadDelay, difficulty));
     if (t.isInfantry) setInfantryAnim(u, 2);
 }
 
@@ -540,6 +653,17 @@ bool World::unitAutoTarget(Unit& u) {
     if (u.reloadDelay != 0) return true;
     const auto& t = unitTemplate(u);
     if (t.primaryWeapon == -1 && t.secondaryWeapon == -1) return false;
+    const bool defender = tactics::airDefender(*this, u);
+    if (defender) {
+        if (const auto* air = tactics::intercept(*this, u)) {
+            u.enemySide = air->side;
+            u.enemyIndex = air->index;
+            fireAt(u, px16(air->posX), px16(air->posY), air->side, air->index, 1);
+            return true;
+        }
+        if (const auto* old = unit(u.enemySide, u.enemyIndex); old && (old->flags & kFlying))
+            u.enemyIndex = kNoIndex;
+    }
     if (u.enemyIndex != kNoIndex && u.enemySide != u.side && u.enemySide >= 0 && u.enemySide < kMaxSides) {
         const int es = u.enemySide, ei = u.enemyIndex;
         Side& s = sides_[es];
@@ -563,7 +687,7 @@ bool World::unitAutoTarget(Unit& u) {
     const int cx = u.blockFromX * 32 + 16, cy = u.blockFromY * 32 + 16;
     int x = 0, y = 0, fs = 0, fi = kNoIndex;
     const int rangeBonus = veteranBonuses(u).range;
-    if (findNearestEnemy(cx, cy, u.side, 0, x, y, fs, fi, t.primaryWeapon, t.secondaryWeapon, false, true, true,
+    if (findNearestEnemyFor(&u, cx, cy, u.side, 0, x, y, fs, fi, t.primaryWeapon, t.secondaryWeapon, false, !defender, true,
                          rangeBonus)) {
         u.enemySide = fs;
         u.enemyIndex = fi;
@@ -595,6 +719,15 @@ bool World::attackUnit(Unit& u) {
         Unit& e = s.units[u.enemyIndex];
         if (s.links[u.enemyIndex].kind == SlotKind::Unit && e.state != UnitState::Dead && e.blockToX < width_ &&
             e.blockToY < height_) {
+            if ((e.flags & kFlying) && !multiplayer() && (u.side == mySide() || tactics::airDefender(*this, u))) {
+                if (u.posSteps) { moveUnit(u); return true; }
+                u.targetX = u.blockFromX;
+                u.targetY = u.blockFromY;
+                if (!tactics::airDefender(*this, u) || !tactics::hostileAircraft(*this, u.side, e) ||
+                    !tactics::airReach(*this, u, e)) return false;
+                if (!u.reloadDelay) fireAt(u, px16(e.posX), px16(e.posY), e.side, e.index, 1);
+                return true;
+            }
             if (canUnitAttackTile(u, e.blockFromX, e.blockFromY, false) && u.posSteps == 0) {
                 if (u.reloadDelay == 0) {
                     u.targetX = u.blockFromX;
@@ -785,6 +918,7 @@ Unit* World::changeUnitOwner(int fromSide, int toSide, int index, bool keepState
     n.alive = alive;
     n.index = nidx;
     n.side = nside;
+    rescaleVehicle(n, hostileArmour(fromSide));
     n.bornTick = nborn;
     n.selected = false;
     n.attackerSide = 0xff;
@@ -818,7 +952,7 @@ bool World::captureBuilding(int fromSide, int toSide, int index) {
     const auto& bt = buildingTemplate(b);
     const int x = b.posX / 65536 / 32, y = (b.posY / 65536 - bt.artHeight) / 32;
     removeBuildingFromMap(b);
-    const int ni = addBuilding(toSide & 7, b.type, x, y, false, true, true);
+    const int ni = addBuilding(toSide & 7, b.type, x, y, false, true, true, b.turns);
     if (ni < 0) return false;
     Building& n = Tt.buildings[static_cast<std::size_t>(ni)];
     const bool alive = n.alive;
@@ -826,6 +960,9 @@ bool World::captureBuilding(int fromSide, int toSide, int index) {
     n.alive = alive;
     n.index = ni;
     n.side = toSide & 7;
+    const auto newMax = buildingTemplate(n).hitPoints;
+    if (bt.hitPoints && bt.hitPoints != newMax && n.health > 0)
+        n.health = std::max(1, int((std::int64_t(n.health) * newMax + bt.hitPoints / 2) / bt.hitPoints));
     n.attackerSide = 0xff;
     n.attackerIndex = kNoIndex;
     if (n.selected) {  // DeselectAllForAllSides
@@ -858,6 +995,9 @@ bool World::captureBuilding(int fromSide, int toSide, int index) {
         i = next;
     }
     if (n.state != 17) n.state = 2;
+    if (!multiplayer()) dropFactory(fromSide & 7, index);
+    if (trophyBarracks(*this, toSide & 7, ni)) updateIcons(toSide & 7);
+    if (localTraining(*this, fromSide & 7) && (b.flags & 0x02000000u)) updateIcons(fromSide & 7);
     return true;
 }
 
@@ -904,7 +1044,22 @@ void World::breakAlliance(int victimSide, int attackerSide) {  // 0x49f870
 // DamageTiles 0x49d2e0. Damage = trunc(base * (R - d) / R) with base = warhead% * damage / 100
 // and d the pixel distance (from the closest solid tile centre for buildings). Bullets above
 // 6 px (z > 0x60000) only hit flyers. Sides 0..7 in order, buildings before units.
-void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int firer, bool deviate, int damageBonus) {
+void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int firer, bool deviate, int damageBonus, Blast blast) {
+    resolveImpact(px, py, z, w, side, firer, deviate, damageBonus, blast, nullptr);
+}
+
+void World::resolveImpact(int px, int py, std::int32_t z, int w, int side, int firer, bool deviate,
+                          int damageBonus, Blast blast, const Bullet* raid) {
+    const bool palace = blast == Blast::DeathHand && !multiplayer();
+    PalaceSalvo salvo;
+    if (palace && w >= 0 && w < formats::kMaxWeapons && (weapon(w).flags & weapon_flags::kFalling)) {
+        // Reuse the unmodified missile projection. Each bomb replays a
+        // private copy of the formation seed, never the live simulation RNG.
+        Random pattern(raid ? raid->speed : 0);
+        salvo = projectPalaceSalvo(weapon(w), raid ? pattern : rng_, px, py, width_, height_);
+        px = (px & ~31) + 16;
+        py = (py & ~31) + 16;
+    }
     const bool high = static_cast<std::uint32_t>(z) > 0x60000;
     if (!high) {  // a low hit on a growing spice bloom (stage 8..10) bursts it, no damage
         const int cx = static_cast<int>(static_cast<std::uint32_t>(px) >> 5), cy = static_cast<int>(static_cast<std::uint32_t>(py) >> 5);
@@ -913,17 +1068,33 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
         if (ct == 8 || ct == 9 || ct == 10) {
             spiceMound(cx, cy, ct - 4);
             recycleCrate(ci);
-            return;
+            if (!palace) return;  // a spice bloom cannot absorb the entire palace strike
         }
     }
     if (w < 0 || w >= formats::kMaxWeapons) return;  // DebugFatal "Invalid bulletType"
     const auto& T = rules_.templates->bin;
     const int spiceWeapon = T.groupIds[50];
-    const std::uint32_t R = warheadRadius(w);
+    // Identify the bomb by the air-strike template, not the pilot's pool
+    // slot: a plane can be shot down before its last bomb hits the ground.
+    const int bomber = T.groupIds[18];
+    const bool atreidesBomb = !multiplayer() && !high && side >= 0 && side < kMaxSides &&
+        sides_[side].house == 0 && (weapon(w).flags & weapon_flags::kFalling) &&
+        bomber >= 0 && bomber < T.unitCount && T.units[bomber].specialBehavior == behaviour::kOrnithopter &&
+        T.units[bomber].primaryWeapon == w;
+    // The stock DHBOMB falls from 60 px, travelling at most 30 steps of
+    // 6 px before landing, with another 64 px of splash. Scale area, not radius.
+    constexpr int oldReach = 30 * 6 + 64;
+    constexpr int areaLimit = oldReach * oldReach * 3 / 2;
+    constexpr int outer = 299; // ceil(sqrt(areaLimit)), broad phase only
+    static_assert(outer * outer >= areaLimit && (outer - 1) * (outer - 1) < areaLimit);
+    const std::uint32_t R = palace ? outer : veterancy::adjust(warheadRadius(w), atreidesBomb ? 30 : 0);
+    const auto power = veterancy::adjust(weapon(w).damage, atreidesBomb ? 30 : 0);
     const int tx = static_cast<int>(static_cast<std::uint32_t>(px) >> 5), ty = static_cast<int>(static_cast<std::uint32_t>(py) >> 5);
     if (!inBounds(tx, ty)) return;  // DebugFatal "out of range"; the original carries on
     const int attacker = static_cast<std::int8_t>(side);
     const int sideByte = side & 0xff;
+    if (!high && w != spiceWeapon && !deviate && !(weapon(w).flags & weapon_flags::kRangeLimited))
+        alertImpact(px, py, int(R), attacker, firer);
     const auto credit = veterancy_ && w != spiceWeapon ? veteranSource(attacker, firer) : VeteranSource{};
     // Resolve direct hits once. The first casualty in a group can promote
     // the source, but that must not change the rest of the same impact.
@@ -933,14 +1104,65 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
         damageBonus = source ? veteranBonuses(*source).damage : 0;
     }
     const double r = static_cast<double>(R);
-    auto amount = [&](int armour, int dx, int dy, std::uint32_t& out) {
+    auto amount = [&](int armour, int dx, int dy, std::uint32_t& out, const Building* building = nullptr) {
         if (std::abs(dx) >= static_cast<int>(R) || std::abs(dy) >= static_cast<int>(R)) return false;
+        if (palace) {
+            // One hit per object, including buildings spanning several rings.
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > areaLimit) return false;
+            constexpr int core = 6 * 32, next = core + 2 * 32;
+            const int quarters = d2 <= core * core ? 4 : d2 <= next * next ? 3 : 2;
+            // Preserve overlapping hits on large structures. Guarantee at least
+            // one full charge in gaps, then apply the ring multiplier once.
+            const auto raw = std::uint64_t(weapon(w).damage) * warheadVersus(w, armour);
+            const double splash = warheadRadius(w);
+            std::uint64_t cluster = 0;
+            for (int n = 0; n < salvo.count; ++n) {
+                const auto [sx, sy] = salvo.hits[n];
+                int vx = px - dx, vy = py - dy;
+                if (building) {
+                    int col, row;
+                    closestBuildingTileManhattan(*building, sx / 32, sy / 32, col, row);
+                    vx = col * 32 + 16;
+                    vy = row * 32 + 16;
+                }
+                const double dist = std::hypot(double(vx - sx), double(vy - sy));
+                if (dist < splash)
+                    cluster += std::uint64_t(double(raw / 100) * ((splash - dist) / splash));
+            }
+            const auto total = std::max(raw, cluster * 100);
+            out = static_cast<std::uint32_t>(std::min<std::uint64_t>(INT32_MAX, (total * 3 * quarters + 400) / 800));
+            return out != 0;
+        }
         const double d = std::sqrt(static_cast<double>(dx * dx) + static_cast<double>(dy * dy));
         if (!(d < r)) return false;
-        const std::uint32_t base = static_cast<std::uint32_t>(warheadVersus(w, armour)) * weapon(w).damage / 100;
+        const std::uint32_t base = static_cast<std::uint32_t>(warheadVersus(w, armour)) * power / 100;
         out = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::trunc(static_cast<double>(base) * ((r - d) / r))));
         if (damageBonus) out = veterancy::adjust(out, damageBonus);
         return true;
+    };
+    // Friendly splash on our side must not occupy the retaliation slot.
+    // Preserve player attacks against allies: missions use them as triggers.
+    auto hostileSource = [&](int victim) {
+        return sideByte != victim && (multiplayer() || victim != mySide() || sideByte >= kMaxSides ||
+            diplomacy(victim, sideByte) != 0 || diplomacy(sideByte, victim) != 0);
+    };
+    // One adjustment per victim after armour. Cumulative integer shares
+    // telescope to the exact reference HP, including indivisible damage.
+    // An intercepted aircraft forfeits only its unreleased share.
+    auto applied = [&](std::uint32_t damage, int victim, int vx, int vy) {
+        if (shieldLeft_ && victim == mySide() && attacker >= 0 && attacker < kMaxSides &&
+            diplomacy(victim, attacker) == 1 && (palace || raid || R >= 32) && w != spiceWeapon && !deviate) {
+            int dx = vx - shieldX_, dy = vy - shieldY_;
+            if (dx*dx + dy*dy <= 9) damage = veterancy::adjust(damage, -25);
+        }
+        if (!multiplayer() && attacker == victim && w != spiceWeapon)
+            damage = veterancy::adjust(damage, -75);
+        if (!raid) return damage;
+        const bool four = raid->byte1B >= 64;
+        const std::uint64_t i = raid->byte1B - (four ? 64 : 0);
+        const auto shares = four ? 72u : 54u;
+        return static_cast<std::uint32_t>((damage * (i + 1)) / shares - (damage * i) / shares);
     };
     const int rInt = static_cast<int>(R);
     for (int vs = 0; vs < kMaxSides; ++vs) {
@@ -959,14 +1181,18 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
                 int cx = 0, cy = 0;
                 closestBuildingTileManhattan(b, tx, ty, cx, cy);
                 std::uint32_t dmg = 0;
-                if (!amount(bt.armorType, px - cx * 32 - 16, py - cy * 32 - 16, dmg)) continue;
-                if (b.side != attacker && !(b.flags & 6)) {
+                if (!amount(bt.armorType, px - cx * 32 - 16, py - cy * 32 - 16, dmg, &b)) continue;
+                dmg = applied(dmg, vs, cx, cy);
+                if (raid && !dmg) continue;
+                if (dmg && w != spiceWeapon && !deviate)
+                    alertBuildingUnderFire(vs, i, cx * 32 + 16, cy * 32 + 16, attacker, firer);
+                if (hostileSource(vs) && !(b.flags & 6)) {
                     b.flags |= building_flags::kWasAttacked;
                     mentat(vs, "UNDERATTACK", true, 300);
                 }
                 if (dmg < static_cast<std::uint32_t>(b.health) || b.deadTimer != 0) {
                     if (attacker != -1 && w != spiceWeapon && diplomacy(vs, sideByte) == 2) breakAlliance(vs, sideByte);
-                    if (b.attackerIndex == kNoIndex && w != spiceWeapon && sideByte != vs) {
+                    if (b.attackerIndex == kNoIndex && w != spiceWeapon && hostileSource(vs)) {
                         b.attackerSide = static_cast<std::uint8_t>(attacker);
                         b.attackerIndex = firer;
                     }
@@ -998,7 +1224,12 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
             const auto& ut = unitTemplate(u);
             const bool notWorm = ut.specialBehavior != behaviour::kSandworm;
             bool ok = (uf & kFlying) ? high : !high;
-            if ((uf & kInvulnerable) || (uf & kCarried)) ok = false;
+            // A loaded carryall uses the same bit as its passenger. Only
+            // the airborne carrier can take a local high-altitude hit.
+            const bool carrier = high && !multiplayer() && attacker >= 0 && attacker < kMaxSides &&
+                                 diplomacy(attacker, vs) == 1 && tactics::transport(*this, u);
+            if (((uf & kInvulnerable) && !(carrier && tactics::deliveryFlight(*this, u))) ||
+                ((uf & kCarried) && !carrier)) ok = false;
             if (u.state == UnitState::Dead || u.state == UnitState::Infiltrating) ok = false;
             // The original skips every LEAVING_BUILDING unit (0x49d815). A survivor whose exit cell gets taken by an
             // enemy vehicle (driving in to crush it) waits in state 8 forever and can never be hurt. The community
@@ -1009,9 +1240,19 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
             if (!ok) continue;
             std::uint32_t udmg = 0;
             if (!amount(ut.armorType, px - px16(u.posX), py - px16(u.posY), udmg)) continue;
+            // Fragment vest. Keep infantry vulnerabilities to crushing and heavy direct hits.
+            if (mortar::armed(T, ut) && (weapon(w).warhead == 5 || weapon(w).warhead == 13))
+                udmg = veterancy::adjust(udmg, -20);
             if (u.experience) udmg = veterancy::adjust(udmg, -veteranBonuses(u).armour);
-            const std::int32_t dmg = static_cast<std::int32_t>(udmg);
+            auto dealt=applied(udmg, vs, u.blockFromX, u.blockFromY);
+            if (vs==mySide() && attacker>=0 && attacker<kMaxSides && diplomacy(vs,attacker)==1 &&
+                w!=spiceWeapon && !deviate && !multiplayer() && !skirmish)
+                dealt=specialists::cover(*this,u,dealt);
+            const std::int32_t dmg = static_cast<std::int32_t>(dealt);
+            if (raid && !dmg) continue;
             u.flags = uf | kAttacked;
+            // Include collateral damage and fire aimed at a ground tile.
+            if (dmg > 0 && w != spiceWeapon && !deviate) alertUnderFire(vs, u.index, attacker, firer);
             if (dmg < u.health) {
                 u.health -= dmg;
                 if (attacker != -1 && w != spiceWeapon && diplomacy(vs, sideByte) == 2) breakAlliance(vs, sideByte);
@@ -1023,7 +1264,7 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
                 }
                 if (notWorm && u.health < static_cast<std::int32_t>(ut.hitPoints >> 1))
                     u.smokeTimer = static_cast<std::uint8_t>((rng_.next() & 0x7f) + 0x40);
-                if (u.attackerIndex == kNoIndex && w != spiceWeapon && sideByte != vs) {
+                if (u.attackerIndex == kNoIndex && w != spiceWeapon && hostileSource(vs)) {
                     u.attackerSide = static_cast<std::uint8_t>(attacker);
                     u.attackerIndex = firer;
                 }
@@ -1063,6 +1304,8 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
             }
         }
     }
+    // One ground scar per formation, not 54 superimposed craters.
+    if (raid && raid->byte1B != 0 && raid->byte1B != 64) return;
     // Terrain damage: walkable cells without spice or buildings collect damage (cell +9);
     // concrete above 16 turns into a damaged-concrete tile and stops being concrete.
     Cell& c = cell(tx, ty);
@@ -1093,13 +1336,35 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
 // explode (weapon groupIds[24] "SARDDEATH").
 void World::destroyUnit(Unit& u) {
     const auto& t = unitTemplate(u);
+    if (towerBonus_ && !multiplayer() && u.state!=UnitState::Dead && !t.isInfantry &&
+        !(u.flags & (kFlying | kCarried)) && t.specialBehavior!=behaviour::kSandworm && t.cost>=100 &&
+        inBounds(u.blockFromX,u.blockFromY)) {
+        if (salvage_.size()>=1024) salvage_.erase(salvage_.begin(),salvage_.begin()+4);
+        salvage_.insert(salvage_.end(),{u.blockFromX,u.blockFromY,std::min(250,int(t.cost/5)),int(gameTicks_+2400u)});
+    }
     std::uint32_t drift = 0;
     if (!(u.flags & kFlying)) {
         if (u.flags & kCarried) u.flags |= kGone;
     } else {
         drift = explosion_flags::kDrift;
     }
-    if ((u.flags & (kFlying | kCarried)) == (kFlying | kCarried) && t.specialBehavior == behaviour::kCarryall &&
+    // Delivery passengers are queued types, not a unit in enemyIndex.
+    // Do not touch a slot reused after an earlier flight unloaded and left.
+    if (tactics::deliveryFlight(*this, u) && (u.flags & kCarried) && !(u.flags & 0x4000) &&
+        u.lastMoved < sides_[u.side].deliveries.size()) {
+        Side& owner = sides_[u.side];
+        auto& load = owner.deliveries[u.lastMoved];
+        const bool port = t.specialBehavior == behaviour::kFrigate;
+        if (load.active && load.started && load.type == (port ? 2 : 1)) {
+            load.active = false;
+            if (port && std::none_of(owner.deliveries.begin(), owner.deliveries.end(),
+                                      [](const Delivery& d) { return d.active && d.type == 2; })) {
+                owner.starportFrigateBusy = false;
+                if (!independentPorts()) owner.starportSpent = 0;
+            }
+            if (ai_[u.side].enabled()) aiDeliveryDone(u.side, u.lastMoved);
+        }
+    } else if ((u.flags & (kFlying | kCarried)) == (kFlying | kCarried) && t.specialBehavior == behaviour::kCarryall &&
         u.enemyIndex != kNoIndex)
         if (Unit* carried = unit(u.side, u.enemyIndex)) destroyUnit(*carried);
     if (t.isInfantry && (u.animType < 9 || u.animType > 13))
@@ -1139,6 +1404,15 @@ void World::destroyUnit(Unit& u) {
 // tiles (hidden for 0/1 tick), debris bullets thrown from the art centre, state DEAD with a
 // 30 tick timer (UpdateBuilding state 17 releases survivors at 25 and removes it at 0).
 void World::destroyBuilding(Building& b, bool noSurvivors) {
+    if (!multiplayer() && (modernAi_ || towerBonus_) && !isHuman(b.side) &&
+        ai_[b.side].enabled() && diplomacy(b.side, mySide()) == 1 && b.state != 17 &&
+        !(b.flags & (building_flags::kSelling | building_flags::kSold)) && inBounds(b.tileX,b.tileY)) {
+        auto& sites=ruins_[b.side];
+        if (sites.size()<3*65536) {
+            if (sites.empty() && !rebuildWait_[b.side]) rebuildWait_[b.side]=180000;
+            sites.insert(sites.end(), {b.type,b.tileX,b.tileY});
+        }
+    }
     dropFactory(b.side, b.index);
     b.selected = false;
     const auto& t = buildingTemplate(b);
@@ -1186,6 +1460,7 @@ void World::destroyBuilding(Building& b, bool noSurvivors) {
     b.deadTimer = 0x1e;
     if (noSurvivors) b.flags |= building_flags::kNoSurvivors;
     if (b.state != 17) b.state = 17;  // 0x49e120
+    if (localTraining(*this, b.side) && (b.flags & 0x02000000u)) updateIcons(b.side);
 }
 
 // GetRandomAdjacentTile 0x4979a0: scans the 3x3 block around (x, y) (clipped one short of

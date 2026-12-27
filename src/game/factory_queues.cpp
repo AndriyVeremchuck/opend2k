@@ -1,5 +1,6 @@
 // Independent unit production. Selection is local UI state. Only the producer
 // carried by an order, the shared primary, or an AI's idle choice affects play.
+#include "game/captured_barracks.hpp"
 #include "game/world.hpp"
 
 #include <algorithm>
@@ -42,7 +43,15 @@ bool World::canProduceAt(int side, int type, int factory) const {
     if (type < 0 || type >= t.unitCount || !productionBuilding(side, factory)) return false;
     const auto& u = t.units[type];
     const auto& b = buildingTemplate(sides_[side].buildings[factory]);
-    if (isPalacePower(u.specialBehavior) || !(b.ownerHouse & u.prereq1OwnerHouse)) return false;
+    if (isPalacePower(u.specialBehavior)) return false;
+    if (trophyTrainer(*this, side, type) != kNoIndex) return trophyRecruit(*this, side, type, factory);
+    const auto& icons = sides_[side].unitIcons;
+    if (!(b.ownerHouse & u.prereq1OwnerHouse) &&
+        (multiplayer() || std::find(icons.begin(), icons.end(), type) == icons.end())) return false;
+    auto infantry = [&](int g) {
+        return g >= 0 && g != 255 && (g == t.groupIds[group_ids::kWorQueue] || g == t.groupIds[group_ids::kBarracksQueue]);
+    };
+    if (!multiplayer() && infantry(u.prereq1BuildingGroup) && infantry(b.buildingGroup)) return true;
     const auto hiTech = [&](int id) {
         return id >= 0 && id != 255 && (id == t.groupIds[group_ids::kHiTechQueue] || id == t.groupIds[group_ids::kAtHiTechQueue]);
     };
@@ -76,11 +85,13 @@ int World::primaryProducer(int side, int type) const {
 }
 
 int World::selectedProducer(int side, int type) const {
-    if (!separateUnit(type) || side < 0 || side >= kMaxSides) return kNoIndex;
+    if (side < 0 || side >= kMaxSides || (!separateUnit(type) && !localTraining(*this, side))) return kNoIndex;
     const auto& s = sides_[side];
     for (int i = s.firstBuilding; i != -1; i = s.nextObject(i))
-        if (s.buildings[i].selected && canProduceAt(side, type, i)) return i;
-    return primaryProducer(side, type);
+        if (s.buildings[i].selected && privateLine(*this, side, i) && canProduceAt(side, type, i)) return i;
+    if (separateUnit(type)) return primaryProducer(side, type);
+    const int id = producerForOrder(side, type, kNoIndex);
+    return id < 0 ? kNoIndex : id;
 }
 
 int World::idleProducer(int side, int type) const {
@@ -102,7 +113,20 @@ int World::idleProducer(int side, int type) const {
 // -1 rejects a stale or incompatible explicit target. Never fall through
 // from a lost producer to another queue, including on a delayed cancel.
 int World::producerForOrder(int side, int type, int factory) const {
-    if (!separateUnit(type)) return factory == kNoIndex ? kNoIndex : -1;
+    if (!separateUnit(type)) {
+        if (factory != kNoIndex)
+            return trophyBarracks(*this, side, factory) && canProduceAt(side, type, factory) ? factory : -1;
+        if (!localTraining(*this, side) || type < 0 || type >= rules_.templates->bin.unitCount) return kNoIndex;
+        const auto& t = rules_.templates->bin;
+        const int group = t.units[type].prereq1BuildingGroup;
+        if (group != t.groupIds[group_ids::kBarracksQueue] && group != t.groupIds[group_ids::kWorQueue]) return kNoIndex;
+        const int trainer = trophyTrainer(*this, side, type);
+        if (trainer != kNoIndex) return trainer;
+        // With no home barracks left, the sidebar uses the remaining
+        // captured line too. Never start a second line at the same site.
+        const int id = primaryProducer(side, type);
+        return trophyBarracks(*this, side, id) ? id : kNoIndex;
+    }
     if (factory != kNoIndex) return canProduceAt(side, type, factory) ? factory : -1;
     const int id = primaryProducer(side, type);
     if (id == kNoIndex && unitOverride(side, type) != BuildOverride::Allowed) return -1;
@@ -113,7 +137,7 @@ void World::processProductionOrder(const Order& o) {
     if (o.x < 0 || o.x >= formats::kMaxUnitTypes) return;
     if ((o.kind == Order::AutoInfinite || o.kind == Order::AutoRemove) && o.y != 0 && o.y != 1) return;
     FactoryQueue* line = nullptr;
-    if (factoryQueues_) {
+    if (factoryQueues_ || (localTraining(*this, o.side) && o.unitIndex != kNoIndex)) {
         const int id = producerForOrder(o.side, o.x, o.unitIndex);
         if (id < 0) return;
         if (id != kNoIndex) {
@@ -139,7 +163,6 @@ void World::processProductionOrder(const Order& o) {
 }
 
 void World::dropFactory(int side, int factory) {
-    if (!factoryQueues_) return;
     auto& lines = factoryLines_[side];
     const auto it = linePosition(lines, factory);
     if (it == lines.end() || it->factory != factory) return;

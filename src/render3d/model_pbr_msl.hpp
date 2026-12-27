@@ -91,7 +91,16 @@ fragment float4 model_pbr_fs(VOut in [[stage_in]], bool front [[front_facing]], 
     } else {
         hm = max(in.params.x, orm.a);
         const float l = dot(c.rgb, float3(0.299, 0.587, 0.114)) / gk;
-        c.rgb = mix(c.rgb, clamp(u.house.rgb * l * 1.8, 0.0, 1.0), hm);
+        // Existing team paint becomes red enamel with a metallic gold highlight.
+        if (u.infantry.w > .5) {
+            const float trim = smoothstep(.42, .71, l);
+            const float3 enamel = float3(.92, .042, .073) * (.24 + l * 1.22);
+            const float3 brass = float3(1., .63, .14) * (.50 + l * .76);
+            const float3 finishColor = mix(enamel, brass, trim);
+            c.rgb = mix(c.rgb, finishColor, clamp(hm, 0.0, 1.0));
+        } else {
+            c.rgb = mix(c.rgb, clamp(u.house.rgb * l * 1.8, 0.0, 1.0), hm);
+        }
     }
     float ember = 0.0;  // vehicle wrecks: a hulk is burnt black-brown, embers glow in its seams (the baked occlusion)
     if (u.dust.z > 0.0) {
@@ -125,6 +134,13 @@ fragment float4 model_pbr_fs(VOut in [[stage_in]], bool front [[front_facing]], 
             rough = mix(rough, 0.92, u.dust.z);
             metal *= 1.0 - 0.9 * u.dust.z;
         }
+        // Some packs cap metal at 0.30 through the glTF factor.
+        // A soft shoulder keeps dusty paint and grazing highlights readable.
+        const float steel = smoothstep(0.025, 0.22, metal) * (1.0 - smoothstep(0.76, 0.95, rough));
+        // Polished plate gets a broad sun reflection and a smaller hot spot.
+        // Keep cloth, char, settled sand and nonmetallic paint matte.
+        const float polish = u.infantry.x < .5 && u.dust.z <= 0.0 ? (1.0 - dk) * (1.0 - rockK) : 0.0;
+        rough = max(0.06, rough * (1.0 - (0.22 + 0.095 * polish) * steel));
         const float3 base = c.rgb;
         c.rgb = satur(pl, c.rgb);
         const float3 fillDir = normalize(float3(-L.x, 0.25, -L.z));
@@ -147,9 +163,30 @@ fragment float4 model_pbr_fs(VOut in [[stage_in]], bool front [[front_facing]], 
         const float3 sky = pl.ambColor.rgb * mix(float3(0.62, 0.55, 0.46), float3(0.80, 0.86, 0.95), saturate(R.y * 0.6 + 0.5));
         const float3 fe = f0 + (max(float3(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
         c.rgb += sky * fe * (ao * u.light.x * u.light.z * q.k.w * (1.0 - 0.6 * rough));
+        const float rim = 1.0 - min(ndv, 1.0);
+        const float glint = (0.26 + 0.65 * rim * rim + polish * (0.21 + 0.38 * rim * rim)) * steel * ao * (1.0 - rough);
+        c.rgb += sky * (glint * u.light.x * u.light.z * q.k.w);
+        c.rgb += pl.sunColor.rgb * (steel * (0.32 + 0.41 * polish) * lit * u.light.y * u.light.z * q.k.z * pl.info.y * pow(ndh, 24.0));
+        // A subtle sky band moves across bevels with the camera.
+        const float horizon = saturate(1.0 - abs(R.y - 0.12) * 3.5);
+        c.rgb += sky * (0.28 * horizon * horizon * steel * polish * ao * sao.x * (1.0 - rough) * u.light.x * u.light.z * q.k.w);
         c.rgb += base * (1.0 - 0.75 * metal) * pointLights(pl, plg, in.wpos, n, 0.25);
     } else if (in.params.y > 0.2) {  // pre-lit parts: the occlusion's sun share (their texture holds the sun)
         c.rgb = satur(pl, c.rgb) * pl.spriteTint.rgb * sao.y + c.rgb * pointLights(pl, plg, in.wpos, float3(0.0, 1.0, 0.0), 0.8);
+        // Some building skins bake diffuse light into the texture. Only
+        // add the missing view-dependent reflection on their metal parts.
+        if (in.params.z > 0.5) {
+            const float3 n = pbrNormal(normalize(front ? in.nrm : -in.nrm), in.wpos, in.uv, tn, q);
+            const float3 V = normalize(u.fog.xyz - in.wpos);
+            const float3 L = u.sunDir.xyz;
+            const float ndh = saturate(dot(n, normalize(L + V)));
+            const float rim = 1.0 - saturate(dot(n, V));
+            const float polish = u.infantry.x < .5 && u.dust.z <= 0.0 ? (1.0 - rockK) : 0.0;
+            const float coat = smoothstep(0.035, 0.34, orm.b) * (1.0 + 0.80 * polish) * (1.0 - 0.82 * orm.g) * orm.r * u.light.z;
+            const float sun = pow(ndh, 24.0) * saturate(dot(n, L)) * sao.y;
+            c.rgb += coat * (pl.ambColor.rgb * ((0.24 + 0.48 * rim * rim) * u.light.x * q.k.w * sao.x)
+                           + pl.sunColor.rgb * ((0.52 + 0.20 * polish) * sun * u.light.y * q.k.z * pl.info.y));
+        }
     }
     c.rgb *= dustHaze(pl, in.wpos);  // Reimagined: drifting dust veils
     if (u.house.a > 0.0) c.rgb = min(c.rgb + u.house.a, 1.0);  // the attack flash
@@ -168,6 +205,7 @@ fragment float4 model_pbr_fs(VOut in [[stage_in]], bool front [[front_facing]], 
         float2 sp = in.wpos.xz;
         const float dy = u.fog.y - in.wpos.y;
         if (u.light.w > 1.5 && dy > 1.0) sp += (in.wpos.xz - u.fog.xz) * (max(in.wpos.y - u.gplane.w, 0.0) / dy);
+        c.rgb = baseFill(c.rgb, shroud.sample(shroudSamp, sp / u.map.xy).g);
         c.rgb *= 1.0 - shroudAt(pl, shroud, shroudSamp, sp, u.map.xy);
     }
     return float4(c.rgb, u.sunDir.w * saturate(2.2 * liftLight));

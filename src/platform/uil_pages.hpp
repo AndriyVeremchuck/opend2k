@@ -15,6 +15,7 @@
 
 #include "platform/campaign_screens.hpp"
 #include "platform/uil_view.hpp"
+#include "platform/saves.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -85,6 +86,8 @@ protected:
     Settings& settings_;
     mutable OriginalUi res_;
     UilView view_;
+    std::vector<SaveSlot> slots_;
+    SaveDelete saveDelete_;
     std::vector<std::string> stack_;
     std::map<std::string, UilState> states_;
     std::vector<MenuSound> sounds_;

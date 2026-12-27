@@ -134,11 +134,12 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
         if (strike.age >= sandworm::kDuration) continue;
         const float x = float(strike.meal.x), z = float(strike.meal.y);
         const Vec3 root{x, terrain_.height(x, z), z};
-        const Vec3 centre = root + Vec3{0, 40, 0} + strike.dir * 36;
+        const float scale = strike.feedingScale;
+        const Vec3 centre = root + (Vec3{0, 40, 0} + strike.dir * 36) * scale;
         float sx, sy;
         if (!cam_.project(centre, sx, sy)) continue;
         const float ppu = cam_.pixelsPerUnit(std::max(1.0f, cam_.depthOf(centre) - 80));
-        const float margin = 180 * ppu + cullMarginPx_;
+        const float margin = (180 + 104*scale) * ppu + cullMarginPx_;
         if (sx < -margin || sx > cam_.viewW() + margin || sy < -margin || sy > cam_.viewH() + margin) continue;
         const auto pose = sandworm::pose(strike, strike.age);
         const auto& budget = o.effects->budget();
@@ -151,15 +152,23 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
         wormMesh_.rupture(strike, t, root);
         for (auto k = start; k < wormMesh_.v.size(); ++k) {
             auto& v = wormMesh_.v[k].p;
+            v = root + (v - root) * scale;
             const auto h = terrain_.height(v.x, v.z);
             v.y += std::min(h - root.y, 3.0f);
         }
+        const auto firstBody = wormMesh_.v.size();
         if (t >= 0 && t < 3.05f) wormMesh_.breach(pose, root, detail);
         if (strike.visibleVictim && !tp.isInfantry && t > 1 && t < 1.8f && !render::fxHideUnits()) {
             const int house = std::clamp(render::sideColour(w, u.side), 0, formats::kColourRows - 1);
             const auto c = sprites_.colours()[std::size_t(house)][8];
             const Vec3 paint{float(c & 255) / 255, float((c >> 8) & 255) / 255, float((c >> 16) & 255) / 255};
             wormMesh_.wreckage(strike, t, root, paint, tp.isInfantry);
+        }
+        if (scale != 1.f) {
+            for (auto k = firstBody; k < wormMesh_.v.size(); ++k) {
+                auto& v = wormMesh_.v[k].p;
+                v = root + (v - root) * scale;
+            }
         }
         // Fallback when no 3D model is installed for the victim, including
         // players who selected sprite infantry in the 3D view.
@@ -179,13 +188,13 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
         if (t <= 0) continue;
         if (blob_) {
             const float weight = std::min({1.0f, t * 5, (sandworm::kDuration - t) * 0.9f});
-            groundQuad(blob_, x, z, 63, 63, 0, kAlpha, 0.18f, 0.068f, 0.021f, 0.82f * weight, 0, 0, 1, 1);
+            groundQuad(blob_, x, z, 63 * scale, 63 * scale, 0, kAlpha, 0.18f, 0.068f, 0.021f, 0.82f * weight, 0, 0, 1, 1);
             // Without a shadow map, keep the head grounded too.
             if (!o.shadowMap) {
-                const auto h = pose.section(0).p;
+                const auto h = pose.section(0).p * scale;
                 const Vec3 q = root + h - sun_ * (h.y / std::max(sun_.y, 0.55f));
                 if (h.y > 0 && !pointHidden(q.x, q.z))
-                    groundQuad(blob_, q.x, q.z, 67, 55, 0, kAlpha, 0.085f, 0.042f, 0.028f, 0.62f * weight, 0, 0, 1, 1);
+                    groundQuad(blob_, q.x, q.z, 67 * scale, 55 * scale, 0, kAlpha, 0.085f, 0.042f, 0.028f, 0.62f * weight, 0, 0, 1, 1);
             }
         }
         if (FX::hideParticles() || !atlas) continue;
@@ -193,25 +202,26 @@ void Renderer3D::addSandworms(const game::World& w, const Options& o) {
         for (auto channel : wormSpray_.arcs) {
             for (int j = 0; j <= channel.n; ++j) {
                 auto& v = channel.p[j];
-                v.x += x;
-                v.y += z;
+                v.x = x + v.x * scale;
+                v.y = z + v.y * scale;
+                v.z *= scale;
                 v.z += root.y - terrain_.height(v.x, v.y);
             }
             breachArcs_.push_back(channel);
         }
         for (const auto& light : wormSpray_.lights) {
-            const auto v = root + light.p;
+            const auto v = root + light.p * scale;
             const auto c = light.colour;
-            breachLights_.push_back({v.x, v.z, v.y - terrain_.height(v.x, v.z), light.reach, c.x, c.y, c.z});
+            breachLights_.push_back({v.x, v.z, v.y - terrain_.height(v.x, v.z), light.reach * scale, c.x, c.y, c.z});
         }
         for (const auto& g : wormSpray_.grains) {
-            Vec3 q = root + g.p;
+            Vec3 q = root + g.p * scale;
             if (pointHidden(q.x, q.z)) continue;
             const float h = terrain_.height(q.x, q.z);
             const bool dust = g.kind == Grain::Dust || g.kind == Grain::Mist || g.kind == Grain::Puff;
             if (dust) q.y += (h - root.y) * std::clamp(1 - g.p.y / 35, 0.f, 1.f);
             else if (q.y < h) continue;
-            const float height = dust ? g.size * budget.sizeMul() : g.size;
+            const float height = g.size * scale * (dust ? budget.sizeMul() : 1.f);
             const float alpha = dust ? g.alpha * budget.alphaMul() : g.alpha;
             float width = height, rot = degrees(g.angle);
             Pipe mode = kAlpha;

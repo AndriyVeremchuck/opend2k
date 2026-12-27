@@ -1,3 +1,4 @@
+#include "platform/battlefield_keys.hpp"
 #include "platform/game_options.hpp"
 #include "formats/content_manifest.hpp"
 #include "platform/key_bindings_page.hpp"
@@ -60,7 +61,19 @@ int optionsTabStrip(Ui& ui, int current, const std::function<SDL_FRect(int)>& re
 
 namespace {
 
+// Read-only rows occupy the same layout as other options, without widget ids,
+// focus targets, arrows or clickable "next value" previews.
+void fixedRow(Ui& ui, const SDL_FRect& r, const char* label, const char* value) {
+    const float scale = ui.textScale * 0.9f, pad = 8 * scale;
+    const float y = r.y + (r.h - ui.textHeight(scale)) * 0.5f;
+    const auto right = ui.ellipsize(tr(value), r.w * 0.48f, scale);
+    ui.text(ui.ellipsize(tr(label), std::max(0.f, r.w - 3 * pad - ui.textWidth(right, scale)), scale),
+            r.x + pad, y, theme::kDim, scale);
+    ui.text(right, r.x + r.w - pad, y, theme::kAccent, scale, Align::Right);
+}
+
 void modeChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Graphics mode", "3D");
     // Original: the 1998 look; Enhanced: the modern 2D presentation; 3D: the Enhanced UI over a
     // 2.5D battlefield (docs/3d-mode.md). Main menu only: a running game keeps its mode.
     // 3D only with an OpenD2K 3D art pack installed (Settings::modelPackInstalled); otherwise the
@@ -74,6 +87,7 @@ void modeChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 constexpr const char* kPs1FixedCameraNote = "PS1 models: fixed camera, no turning (made for one view)";
 
 void models3dChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "3D models", "Reimagined");
     // What draws units / buildings (docs/3d-models.md): the 3D art pack's models or the PS1 disc's (the types
     // the disc lacks: the original sprites, as in 2D Original).
     int m = static_cast<int>(s.models3d);
@@ -85,6 +99,7 @@ void models3dChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 // billboards of the original sprites (as the PS1 models draw them). With the PS1 models the soldiers are sprites
 // anyway (the disc has no infantry): the row shows that and has nothing to switch.
 void infantry3dChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Infantry", "Models");
     if (s.models3d == Settings::Models3D::Ps1) {
         int one = 0;
         ui.choice(r, tr("Infantry"), one, trList({"Sprites (PS1)"}));
@@ -128,6 +143,7 @@ void renderChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 
 // Art: original pixels, the built-in upscale or an installed art pack (docs/enhanced-graphics.md).
 void artChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Art", "Original");
     // Refreshed when a pack is installed while running (platform/artpack_download.hpp).
     static std::vector<std::string> packs;
     static int packsGen = -1;
@@ -162,6 +178,7 @@ void fullscreenScaleChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 }
 
 void effectsChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Effects", "Modern");
     int fx = s.effects == Settings::Effects::Modern ? 1 : 0;
     if (ui.choice(r, tr("Effects"), fx, trList({"Classic", "Modern"})))
         s.effects = fx == 1 ? Settings::Effects::Modern : Settings::Effects::Classic;
@@ -211,6 +228,7 @@ void packHint(Ui& ui, const SDL_FRect& r, const std::string& label, OptionalPack
 // Which version of the OpenD2K models (Settings::modelVersion; docs/3d-models.md "Previous models"): Previous needs the
 // optional models-previous pack (the row says so without it; the choice waits for the pack).
 void modelVersionChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Model version", "Latest");
     int v = static_cast<int>(s.modelVersion);
     if (ui.choice(r, tr("Model version"), v, trList({"Latest", "Previous (lighter)"})))
         s.modelVersion = static_cast<Settings::ModelVersion>(v);
@@ -231,6 +249,7 @@ void dustRows(Ui& ui, Settings& s, const SDL_FRect& haze, const SDL_FRect& dust)
 }
 
 void effectsIntensityChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "Intensity", "Clean");
     int v = static_cast<int>(s.effectsIntensity);
     if (ui.choice(r, tr("Intensity"), v, trList({"Clean", "Balanced", "Cinematic"})))
         s.effectsIntensity = static_cast<Settings::EffectsIntensity>(v);
@@ -331,6 +350,7 @@ void surroundChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
 }
 
 void terrain3dChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
+    if (s.lookLocked) return fixedRow(ui, r, "3D terrain", "Faithful");
     int tt = static_cast<int>(s.terrain3d);
     if (ui.choice(r, tr("3D terrain"), tt, trList({"Original tiles", "Designed", "Faithful"})))
         s.terrain3d = static_cast<Settings::Terrain3D>(tt);
@@ -423,6 +443,7 @@ constexpr int kDisplayAdjustRows = 5;
 void displayAdjustRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row);
 void classicViewChoice(Ui& ui, Settings& s, const SDL_FRect& r) {
     // Tab (touch: the "1998" button) shows the battlefield in the original 1998 graphics.
+    if (s.lookLocked) return fixedRow(ui, r, "Classic view key (Tab)", "Off");
     int cv = static_cast<int>(s.classicView);
     if (ui.choice(r, tr(kTouchPlatform ? "Classic view (1998 button)" : "Classic view key (Tab)"), cv, trList({"Off", "Hold", "Toggle"})))
         s.classicView = static_cast<Settings::ClassicView>(cv);
@@ -560,7 +581,7 @@ void setRunningRules(const Settings* running) { g_ruleRef = running; }
 int generalGameRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& row) {
     // Retain a legacy slider value until the player actually changes the rate.
     int speed = Settings::speedStep(s.gameSpeed);
-    if (ui.choice(row(0), render::trf("Game speed (%d ticks/s)", s.ticksPerSecond()), speed, Settings::speedLabels()))
+    if (ui.choice(row(0), render::trf("Game speed (%d ticks/s)", s.ticksPerSecond()), speed, Settings::speedLabels(), false))
         s.gameSpeed = Settings::speedValues[speed];
     announcerChoice(ui, s, leftHalf(row(1)));
     ui.toggle(rightHalf(row(1)), tr("Frame time"), s.perfOverlay);  // the frame-time overlay (App::drawPerfOverlay)
@@ -668,7 +689,7 @@ int controlsOptionRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
     ui.toggle(row(16), tr("Group repair buttons"), s.repairButtons);
     // Not original: the key rebinding page (GitHub #41; platform/key_bindings_page.hpp).
     if (openKeys) {
-        const KeyPreset kp = activeKeyPreset(s.keys);
+        const KeyPreset kp = activeKeyPreset(battlefieldKeys(s.keys, s.controls == Settings::Controls::Modern, s.threeD()));
         static const char* const kPresetNames[] = {"Default", "Original", "Modern", "WASD", "Custom"};
         const std::string label = std::string(tr(keyBindingsRowLabel())) + ":  " + tr(kPresetNames[static_cast<int>(kp)]) + "  >";
         if (ui.button(row(11), label)) openKeys();
@@ -865,10 +886,18 @@ void stereoRows(Ui& ui, Settings& s, const std::function<void(const std::functio
     if (!native) row([&](const SDL_FRect& r) { ui.toggle(r, tr("Swap eyes"), s.stereoSwap); });
 }
 
+static void detailRows(Ui& ui, Settings& s, const SDL_FRect& materials, const SDL_FRect& filters) {
+    ui.toggle(leftHalf(materials), tr("Metal contrast"), s.metalContrast);
+    ui.toggle(rightHalf(materials), tr("Unit clarity"), s.unitClarity);
+    ui.toggle(leftHalf(filters), tr("SMAA Lite"), s.smaaLite);
+    ui.toggle(rightHalf(filters), tr("CAS sharpening"), s.casSharp);
+}
+
 int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>& rowIn) {
     // The rows below keep the numbers they had when this list held every in-game option (14 and up: panel ...),
     // shifted down by the 10 rows that moved to the General / Controls / Rules tabs.
-    const auto row = [&](int i) { return rowIn(i >= 14 ? i - 10 : i); };
+    const int extra = s.threeD() ? 2 : 0;
+    const auto row = [&](int i) { return rowIn(i >= 16 ? i - 10 + extra : i - 10); };
     const Settings::PresetValues before = s.presetValues();
     if (s.enhanced() && s.desktopSidebar()) {
         resolutionOrScale(ui, s, leftHalf(rowIn(0)));
@@ -896,11 +925,15 @@ int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
         else terrain2dChoice(ui, s, rightHalf(row(14)));
         timeOfDayChoice(ui, s, leftHalf(row(15)));
         lightingChoice(ui, s, rightHalf(row(15)));
+        if (s.threeD()) detailRows(ui, s, rowIn(6), rowIn(7));
         if (s.threeD()) {
             classicViewChoice(ui, s, leftHalf(row(16)));
-            packToggleNote(ui, OptionalPack::ReimaginedModels);
-            ui.toggle(rightHalf(row(16)), tr("Reimagined (experimental)"), s.reimagined);
-            packHint(ui, rightHalf(row(16)), tr("Reimagined (experimental)"), OptionalPack::ReimaginedModels, true);
+            if (s.lookLocked) fixedRow(ui, rightHalf(row(16)), "Reimagined", "On");
+            else {
+                packToggleNote(ui, OptionalPack::ReimaginedModels);
+                ui.toggle(rightHalf(row(16)), tr("Reimagined (experimental)"), s.reimagined);
+                packHint(ui, rightHalf(row(16)), tr("Reimagined (experimental)"), OptionalPack::ReimaginedModels, true);
+            }
         } else {
             classicViewChoice(ui, s, row(16));
         }
@@ -980,7 +1013,7 @@ int inGameGraphicsRows(Ui& ui, Settings& s, const std::function<SDL_FRect(int)>&
         } else minimapLookChoice(ui, s, row(r0++));
         // Display adjustments: the battlefield behind the options shows them live.
         displayAdjustRows(ui, s, [&](int i) { return row(r0 + i); });
-        n = s.threeD() ? kInGameGraphicsRows + 1 : kInGameGraphicsRows - 3;  // (2D: no 3D-only rows; the map drawing rows)
+        n = r0 - 10 + extra + 5;  // displayAdjustRows consumes five rows before Stereo
     }
     // Stereo (platform/stereo.hpp), under every graphics mode (not part of a preset): as the Display group of the main
     // menu's Graphics page, after this mode's rows.
@@ -1071,7 +1104,8 @@ float displayOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0
 }
 
 float graphicsOptionListHeight(const OptionListLayout& L, const Settings& s) {
-    return 11 * (L.headerH + L.gap) + (30 + int(s.desktopSidebar()) + kDisplayOptionRows + stereoRowCount(s)) * (L.rowH + L.gap);
+    const int hidden = s.lookLocked ? 1 : 0;
+    return (11 - hidden) * (L.headerH + L.gap) + (32 - hidden + int(s.desktopSidebar()) + kDisplayOptionRows + stereoRowCount(s)) * (L.rowH + L.gap);
 }
 
 float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y0, SDL_Window* window, PictureProbe* probe) {
@@ -1095,8 +1129,10 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
     if (L.group == GraphicsGroup::All || L.group == GraphicsGroup::Effects) {
         y += header(ui, L, y, "Mode", Settings::modelPackInstalled() ? nullptr : Settings::kNeeds3dPackNote);
         row([&](const SDL_FRect& r) { pic(PictureOption::Mode, [&] { modeChoice(ui, s, r); }); });
-        y += header(ui, L, y, "Terrain", enhancedOnly);
-        row([&](const SDL_FRect& r) { pic(PictureOption::Terrain2D, [&] { terrain2dChoice(ui, s, r); }); });
+        if (!s.lookLocked) {
+            y += header(ui, L, y, "Terrain", enhancedOnly);
+            row([&](const SDL_FRect& r) { pic(PictureOption::Terrain2D, [&] { terrain2dChoice(ui, s, r); }); });
+        }
         if (L.getArtPack && !redesignArtPackInstalled()) {
             // No redesign pack: "Original" here means the 1998 sprites - offer the download.
             const SDL_FRect hr = L.rect(y, L.headerH);
@@ -1216,9 +1252,12 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
         row([&](const SDL_FRect& r) { ui.toggle(r, tr("Epic sandworm"), s.epicSandworm); });
         // The "Reimagined" look (docs/3d-mode.md "Reimagined"): the 3D preset has it, 3D Classic not (part of their match).
         row([&](const SDL_FRect& r) {
-            packToggleNote(ui, OptionalPack::ReimaginedModels);
-            ui.toggle(r, tr("Reimagined look (experimental)"), s.reimagined);
-            packHint(ui, r, tr("Reimagined look (experimental)"), OptionalPack::ReimaginedModels, true);
+            if (s.lookLocked) fixedRow(ui, r, "Reimagined", "On");
+            else {
+                packToggleNote(ui, OptionalPack::ReimaginedModels);
+                ui.toggle(r, tr("Reimagined look (experimental)"), s.reimagined);
+                packHint(ui, r, tr("Reimagined look (experimental)"), OptionalPack::ReimaginedModels, true);
+            }
         });
         // Its ground clutter (docs/3d-mode.md "Ground clutter"; render3d/ground_clutter.*).
         row([&](const SDL_FRect& r) { groundDetailChoice(ui, s, r); });
@@ -1236,6 +1275,9 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
         // Its natural colour grade (docs/3d-mode.md "Realistic grade"): calmer ground, rust spice, darker dusty models,
         // a filmic grade, ground occlusion. Off = the vivid look.
         row([&](const SDL_FRect& r) { ui.toggle(r, tr("Realistic grade"), s.naturalGrade); });
+        SDL_FRect materials{};
+        row([&](const SDL_FRect& r) { materials = r; });
+        row([&](const SDL_FRect& r) { detailRows(ui, s, materials, r); });
         // Its photographed ground (docs/3d-mode.md "Photo terrain": the CC0 scans of the photo terrain pack instead of
         // the procedural detail; without the pack the procedural ground stays) | its screen-space ambient occlusion
         // (docs/3d-mode.md "Ambient occlusion": soft creases where things meet, on the sky light only).
@@ -1263,7 +1305,13 @@ float graphicsOptionList(Ui& ui, Settings& s, const OptionListLayout& L, float y
     return y - y0;
 }
 
+static bool lockedPicture(const Settings& s, PictureOption o) {
+    using P = PictureOption;
+    return s.lookLocked && (o == P::Mode || o == P::Art || o == P::Terrain3D || o == P::Models3D || o == P::Effects);
+}
+
 bool stepPictureOption(Settings& s, PictureOption o, int dir) {
+    if (lockedPicture(s, o)) return false;
     auto cyc = [dir](int v, int n) { return ((v + dir) % n + n) % n; };
     using P = PictureOption;
     switch (o) {
@@ -1312,6 +1360,7 @@ bool stepPictureOption(Settings& s, PictureOption o, int dir) {
 }
 
 void setPictureOption(Settings& dst, const Settings& src, PictureOption o) {
+    if (lockedPicture(dst, o)) return;
     using P = PictureOption;
     switch (o) {
     case P::Mode: dst.graphics = src.graphics; break;

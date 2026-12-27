@@ -307,12 +307,10 @@ void GroundClutter::build(const game::World& w, const Terrain& t, const Designed
                 break;
         }
     }
-    // The spice clumps' layer: recoloured by luminance to a rust / cinnamon a little darker than the spice ground
-    // (terrain3_fs reimagine: thin (1.42, 0.84, 0.52) x 0.9 of the luminance, the granules (0.62, 0.3, 0.15)), so
-    // a clump reads as a lump of the same stuff in its own shadow; vivid: the round-2 orange-red.
+    // Dense amber clumps match the darker grains on the ground.
     if (spiceLayer_ >= 0) {
         const float mL = std::max(0.02f, layerMeanL_[spiceLayer_]);
-        static constexpr float kVivid[3] = {0.74f, 0.37f, 0.16f}, kGraded[3] = {0.64f, 0.33f, 0.17f};
+        static constexpr float kVivid[3] = {1.0f, 0.42f, 0.055f}, kGraded[3] = {1.0f, 0.40f, 0.035f};
         for (int k = 0; k < 3; ++k) {
             spiceTint_[0][k] = kVivid[k] / mL;
             spiceTint_[1][k] = kGraded[k] / mL;

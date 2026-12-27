@@ -8,7 +8,7 @@
 // Each texture is a height field with its slopes, so one fetch lights it from any direction:
 //   r = height 0..1, g / b = d height / d u, d height / d v (height per tile; code 128 = flat, see slope()),
 //   a = cloud: a second, independent smooth noise (its own low octaves); wisp: sparse soft specks (blowing sand).
-// cloud: billowy dust (a warped gradient-noise fbm rounded by cell noise: domes with creases between them).
+// cloud: smooth gradient noise for the long bands of dust.
 // wisp: stringy dust (a ridged fbm), meant to be stretched along the wind into streaks and strands.
 
 #include <cstdint>

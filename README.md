@@ -3,7 +3,7 @@
 <h1 align="center">Dusha fork OpenD2K</h1>
 <p align="center">Dune 2000, яку ви памʼятаєте, із супер зброєю, живою погодою, чотирма Домами й новим виглядом.<br><b><a href="#english">English</a> · <a href="README.OpenD2K.md">README оригінального OpenD2K</a></b></p>
 
-> **Стан, 27.12.2026.** Сторінку відкрито сьогодні. У гілці `main` поки що код оригінального OpenD2K 0.0.7. Код форка, описаний нижче, готується до викладення.
+> **Стан, 27.12.2026.** У гілці `main` код форка на основі OpenD2K 0.0.7: 142 файли змінено, 53 додано ([список](FORK_CHANGES.txt)). Збірка на Linux проходить, із 14 тестів проходять 13; `game_test` ще розбираємо. Готових файлів для завантаження поки немає.
 
 ## Спершу подяка
 
@@ -210,11 +210,20 @@
 
 ## Запуск
 
+```sh
+git clone https://github.com/AndriyVeremchuck/opend2k
+cd opend2k
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build
+```
+
+Нові моделі центрів, палацу, транспортника й харвестера лежать у [fork-models](fork-models/NOTES.md): їх кладуть у графічний пакет OpenD2K, у файлі є таблиця, що куди. Ролик головного меню в репозиторій не входить через розмір, без нього меню нерухоме.
+
 Потрібна **ваша копія Dune 2000**: диск 1998 року, встановлена гра чи Gruntmods Edition. Збірка описана в [docs/building.md](docs/building.md), встановлення готового OpenD2K у [його README](README.OpenD2K.md#install-and-run).
 
 ## Ліцензія
 
-Код: [GPL-3.0-or-later](LICENSE) з [додатковим дозволом](LICENSE-EXCEPTION.md), як в OpenD2K. Графіка OpenD2K та похідна від неї: [CC BY-NC-SA 4.0](LICENSE-ART.md). Права на Dune 2000 належать їхнім власникам.
+Код: [GPL-3.0-or-later](LICENSE) з [додатковим дозволом](LICENSE-EXCEPTION.md), як в OpenD2K. Графіка OpenD2K та похідна від неї: [CC BY-NC-SA 4.0](LICENSE-ART.md). Моделі транспортника й харвестера містять адаптації [Kenney Space Kit](https://kenney.nl/assets/space-kit) (CC0). Права на Dune 2000 належать їхнім власникам.
 
 ---
 
@@ -226,4 +235,4 @@
 
 **What the fork adds:** an Atreides ion shield, a heavier Death Hand blast and a four-ornithopter strike; an 8-second tornado with lightning; a sandworm that no longer pauses after a kill; darker, living fog of war; the Emperor as a fourth playable house in the menu; a long-range mortar trooper and four house specialists; research centres with two upgrade levels; new 3D models for the research centres, the Imperial Palace and the harvester; perimeter defence, focused group attack, repair retreat and camera-relative WASD.
 
-**Status, 27 Dec 2026:** `main` still holds the original OpenD2K 0.0.7 code. The fork's code is being prepared for release.
+**Status, 27 Dec 2026:** `main` holds the fork's source code, based on OpenD2K 0.0.7. It builds on Linux; 13 of 14 tests pass (`game_test` is being investigated). No binary releases yet.

@@ -55,13 +55,14 @@ public:
     // The mask itself, brought up to date (3D mode: sampled by the terrain / sprite shaders;
     // kTexelsPerCell texels per cell, alpha = darkness). nullptr if it could not be created.
     SDL_Texture* mask(const game::World& w, bool sandstorm) {
-        sync(w, sandstorm);
+        sync(w, sandstorm, true);
         return tex_;
     }
 
     // Once per frame before draw() / mask(): the frame's real time (s) and whether changes
     // dissolve (Shroud = Soft) or appear at once.
-    void setFrame(float dt, bool fade) {
+    void setFrame(float dt, bool fade, float lamps) {
+        lamps_ = lamps;
         pendingDt_ += dt;
         fade_ = fade;
     }
@@ -105,7 +106,12 @@ public:
     static constexpr int kTexelsPerCell = ShroudField::kTexelsPerCell;
 
 private:
-    void sync(const game::World& w, bool sandstorm);
+    void sync(const game::World& w, bool sandstorm, bool for3D = false);
+    float lamps_ = 0.f;
+    void baseLight(const game::World& w, std::vector<ShroudField::Rect>& dirty, bool for3D);
+    SDL_Texture* glow_ = nullptr;
+    std::vector<std::uint8_t> lightCells_, lastLight_;
+    std::vector<std::uint32_t> lightPixels_;
     void collectSources(const game::World& w);
 
     SDL_Renderer* r_;

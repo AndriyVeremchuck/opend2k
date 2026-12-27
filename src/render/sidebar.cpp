@@ -1,3 +1,5 @@
+#include "game/specialists.hpp"
+#include "game/field_concrete.hpp"
 #include "render/sidebar.hpp"
 
 #include "render/compact_style.hpp"
@@ -408,7 +410,7 @@ void Sidebar::drawItem(const Item& it, const game::World& w, int side, bool hove
         const game::QueueState bq = w.buildingQueue(side);
         game::QueueState q;
         if (bq.active && bq.type == it.type) q = bq;
-        drawSlotIcon(rc, icon.frame, buildingIconGreyed(bq, it.type, extendedQueue), q, icon.colour, bz);
+        drawSlotIcon(rc, icon.frame, !game::directPlacement(w, side, it.type) && buildingIconGreyed(bq, it.type, extendedQueue), q, icon.colour, bz);
         cornerText(std::to_string(it.cost), true, true, UiSkin::kGold);
         if (q.ready) drawReadyText(rc, true);
         else if (q.onHold) drawReadyText(rc, false);
@@ -424,6 +426,10 @@ void Sidebar::drawItem(const Item& it, const game::World& w, int side, bool hove
         const bool special = specialBuildUnit(behaviour);
         const game::QueueState q = w.unitQueueFor(side, it.type, factory);
         drawSlotIcon(rc, icon.frame, busy && !mine && (!extendedQueue || special), q, icon.colour, bz);
+        if (const int r=game::specialists::role(w.rules().templates->bin,it.type);r>=0) {
+            constexpr Colour sigil[]={{111,231,255,255},{255,134,88,255},{114,255,177,255},{255,206,108,255}};
+            cornerText("II",true,false,sigil[r]);
+        }
         if (!special) cornerText(std::to_string(it.cost), true, true, UiSkin::kGold);
         if (q.active && q.ready) drawReadyText(rc, true);
         else if (q.active && q.onHold) drawReadyText(rc, false);
@@ -435,7 +441,10 @@ void Sidebar::drawItem(const Item& it, const game::World& w, int side, bool hove
         const game::QueueState uq = w.upgradeQueue(side);
         game::QueueState q;
         if (uq.active && uq.type == it.type) q = uq;
-        drawSlotIcon(rc, icon.frame, uq.active && uq.type != it.type, q, icon.colour, bz);
+        int pos=0;
+        const int count=w.upgradeWaiting(side,it.group,&pos);
+        drawSlotIcon(rc, icon.frame, uq.active && uq.type != it.type && !count && !w.canQueueUpgrade(side,it.group), q, icon.colour, bz);
+        if (count) cornerText("#"+std::to_string(pos)+(count>1 ? " x"+std::to_string(count) : ""),false,true,UiSkin::kGood);
         cornerText(trf("LV %d>%d", it.level, it.level + 1), false, false, Colour{200, 255, 180, 255});
         cornerText(std::to_string(it.cost), true, true, UiSkin::kGold);
         if (q.onHold) drawReadyText(rc, false);
@@ -836,8 +845,8 @@ SidebarAction Sidebar::itemAction(const Item& it, int button, const game::World&
         // right = GenerateUpgradeCancelOrder for that type (hold, then cancel).
         const game::QueueState uq = w.upgradeQueue(side);
         if (button == SDL_BUTTON_RIGHT)
-            return uq.active && uq.type == it.type ? SidebarAction{SidebarAction::CancelUpgrade, it.type} : SidebarAction{};
-        if (uq.active && uq.type != it.type) return {};
+            return (uq.active && uq.type == it.type) || w.upgradeWaiting(side,it.group) ? SidebarAction{SidebarAction::CancelUpgrade, it.type} : SidebarAction{};
+        if (uq.active && uq.type != it.type && !w.canQueueUpgrade(side,it.group)) return {};
         return {SidebarAction::Upgrade, it.group};
     }
     case Item::Building: {
@@ -992,6 +1001,10 @@ void Sidebar::drawRingIcon(const SDL_FRect& rc, const BuildRingItem& r, const ga
 // name (_UnitGroupTextIds / _BuildingGroupTextIds, GetTextID is case-insensitive).
 std::string unitDisplayName(const game::World& w, const formats::StringTable* strings, int type) {
     const auto& T = *w.rules().templates;
+    if (const int r=game::specialists::role(T.bin,type);r>=0) {
+        const auto& d=game::specialists::designs[r];
+        return formats::lang::toCodepage(uiLanguage()==5?d.uk:d.en,formats::lang::activeCodepage());
+    }
     if (strings)
         if (const std::string* t = strings->findNoCase(T.bin.unitGroupNames[T.bin.units[type].unitGroup])) return *t;
     return titleCase(T.unitName(type));
@@ -1052,12 +1065,17 @@ void Sidebar::productionHints(std::vector<UiSkin::TipLine>& lines, const game::W
 #if !defined(SDL_PLATFORM_MACOS)
             lines.push_back({tr("Or use Ctrl+Shift+click"), hint});
 #endif
-            lines.push_back({tr("Right-click cancels this type"), hint});
+            lines.push_back({tr("Right-click toggles continuous production"), UiSkin::kGold});
+            lines.push_back({tr("Shift+right-click cancels this type"), hint});
             lines.push_back({removeOne(), hint});
         }
         return;
     }
     const auto q = w.buildingQueue(side);
+    if (game::directPlacement(w, side, type)) {
+        lines.push_back({tr("Ready - left click, then place it"), good});
+        return;
+    }
     const int pending = w.buildingCountQueued(side, type);
     const bool mine = q.active && q.type == type;
     if (mine && pending == 0) {
@@ -1125,11 +1143,17 @@ void Sidebar::drawTooltip(float x, float y, const game::World& w, int side, floa
             lines.push_back({trf("Level %d to %d", it.level, it.level + 1) + "   $" + std::to_string(it.cost), gold});
             if (uq.active && uq.type == it.type) {
                 lines.push_back({uq.onHold ? tr("On hold") : trf("Upgrading %d%%", int(uq.fraction * 100)), good});
-                lines.push_back({uq.onHold ? tr("Left: resume   Right: cancel") : tr("Right: hold"), hint});
+                if (uq.onHold || !w.upgradeWaiting(side,it.group))
+                    lines.push_back({uq.onHold ? tr("Left: resume   Right: cancel") : tr("Right: hold"), hint});
             } else if (uq.active) {
-                lines.push_back({tr("Another upgrade is running"), hint});
+                if (w.multiplayer()) lines.push_back({tr("Another upgrade is running"), hint});
             } else {
                 lines.push_back({tr("Left: upgrade"), hint});
+            }
+            if (uq.active && !(uq.type==it.type && uq.onHold)) {
+                if (w.canQueueUpgrade(side,it.group)) lines.push_back({tr("Left: queue upgrade"),hint});
+                if (int n=w.upgradeWaiting(side,it.group))
+                    lines.push_back({trf("%d waiting. Right-click removes one",n),good});
             }
             break;
         }
@@ -1149,6 +1173,10 @@ void Sidebar::drawTooltip(float x, float y, const game::World& w, int side, floa
         case Item::Unit: {
             const int beh = w.rules().templates->bin.units[it.type].specialBehavior;
             lines.push_back({unitName(w, it.type), gold});
+            if (const int r=game::specialists::role(w.rules().templates->bin,it.type);r>=0) {
+                const auto& d=game::specialists::designs[r];
+                lines.push_back({uiLanguage()==5?d.hint:d.fallback,good});
+            }
             if (specialBuildUnit(beh)) {
                 const auto q = w.unitQueueFor(side, it.type, w.selectedProducer(side, it.type));
                 std::string action = q.ready ? tr("Ready - left click to launch") : tr("Charging (palace / airstrike)");

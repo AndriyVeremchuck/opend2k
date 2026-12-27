@@ -16,6 +16,20 @@
 
 namespace d2k::render {
 
+// Applied after the drag, including any existing Shift selection.
+inline void filterBoxHarvesters(game::World& world, int side) {
+    auto& own = world.sides()[side];
+    auto harvester = [&](const game::Unit& u) {
+        return u.type >= 0 && world.unitTemplate(u).specialBehavior == game::behaviour::kHarvester;
+    };
+    for (int i = own.firstUnit; i >= 0; i = own.nextObject(i)) {
+        if (!own.units[i].selected || harvester(own.units[i])) continue;
+        for (int j = own.firstUnit; j >= 0; j = own.nextObject(j))
+            if (own.units[j].selected && harvester(own.units[j])) own.units[j].selected = false;
+        break;
+    }
+}
+
 // A kind of unit the player never selects or commands (carryall, frigate, ornithopter, Death Hand, sandworm, bird).
 bool unitNeverSelectable(const game::World& w, const game::Unit& u);
 // The unit may be selected now: alive, not dead / carried / flying / gone (unit_flags::kExcluded), and not a kind

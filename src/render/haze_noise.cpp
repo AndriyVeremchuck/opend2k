@@ -97,22 +97,6 @@ float cellDist2(float x, float y, int p, std::uint32_t seed, std::uint32_t* id =
         }
     return best;
 }
-// Round domes on the cell noise, softly merged: 1 at a point, falling to 0 about 0.8 cells away; `k` sets how
-// sharp the creases between neighbouring domes are (a log-sum-exp union of the points' bumps; high = sharp).
-float domes(float u, float v, int p, std::uint32_t seed, float k) {
-    const float x = u * float(p), y = v * float(p);
-    const float xf = std::floor(x), yf = std::floor(y);
-    const int cx = int(xf), cy = int(yf);
-    float sum = 0;
-    for (int j = -2; j <= 2; ++j)
-        for (int i = -2; i <= 2; ++i) {
-            const std::uint32_t h = hashCell(wrapI(cx + i, p), wrapI(cy + j, p), seed);
-            const float px = float(cx + i) + (float(h & 0xFFFF) + 0.5f) / 65536.0f;
-            const float py = float(cy + j) + (float((h >> 16) & 0xFFFF) + 0.5f) / 65536.0f;
-            sum += std::exp(-k * ((px - x) * (px - x) + (py - y) * (py - y)));
-        }
-    return 1.0f - std::min(1.0f, -std::log(sum) / k * 1.55f);
-}
 
 // height (any range) -> the n x n RGBA8 texture: the height normalised to mean 0.5 and the given spread, its
 // slopes by central differences on the wrapped grid, `aux` (0..1) in alpha.
@@ -140,18 +124,13 @@ std::vector<std::uint8_t> pack(std::vector<float>& h, const std::vector<float>& 
 HazeNoise bake() {
     HazeNoise out;
     {
-        // cloud: soft billows. A slow warp bends everything (no straight lattice lines); a smooth fbm gives the
-        // masses, two octaves of softly merged round domes the puffy tops with gentle folds between them.
+        // Smooth density variation. Wind-aligned projection stretches this into veils.
         const int n = HazeNoise::kCloudSize;
         std::vector<float> h(std::size_t(n) * n), aux(std::size_t(n) * n);
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
                 const float u = (float(i) + 0.5f) / float(n), v = (float(j) + 0.5f) / float(n);
-                const float wu = fbm(u, v, 2, 3, 0.5f, 101), wv = fbm(u, v, 2, 3, 0.5f, 202);
-                const float uu = u + 0.10f * wu, vv = v + 0.10f * wv;
-                const float body = fbm(uu, vv, 3, 4, 0.45f, 303);
-                const float d = 0.6f * domes(uu, vv, 4, 404, 3.5f) + 0.4f * domes(uu + 0.02f * wv, vv - 0.02f * wu, 9, 505, 4.5f);
-                h[std::size_t(j) * n + std::size_t(i)] = 0.5f * body + 0.8f * (d - 0.5f);
+                h[std::size_t(j) * n + std::size_t(i)] = fbm(u, v, 3, 4, 0.46f, 303);
                 aux[std::size_t(j) * n + std::size_t(i)] = std::clamp(0.5f + 0.5f * fbm(u, v, 2, 4, 0.5f, 707), 0.0f, 1.0f);
             }
         out.cloud = pack(h, aux, n, 0.19f);

@@ -1,3 +1,8 @@
+#include "game/sandstorm_objectives.hpp"
+#include "game/coalition_raid.hpp"
+#include "game/legacy_house.hpp"
+#include "game/rim_restore.hpp"
+#include "game/fog_save.hpp"
 // Game-logic unit tests. Synthetic maps/templates; no game data needed. If the original
 // data is present (D2K_GAME_DATA_DIR), a mission is also loaded and a unit is moved.
 
@@ -13,6 +18,7 @@
 #include "render3d/devastator_mesh.hpp"
 #include "formats/io.hpp"
 #include "formats/map.hpp"
+#include "game/map_rim.hpp"
 #include "formats/mis.hpp"
 #include "formats/content_manifest.hpp"
 #include "formats/content_transfer.hpp"
@@ -122,6 +128,8 @@
 #include "game/campaign.hpp"
 #include "editor/mission_script.hpp"
 #include "game/world.hpp"
+#include "game/campaign_tech.hpp"
+#include "game/atreides_supply.hpp"
 #include "game/start_kit.hpp"
 #include "game/fog.hpp"
 #include "render/fog_fade.hpp"
@@ -1653,6 +1661,7 @@ void testBuildingDeathSequence() {
 void testCrushInfantry() {
     CombatFixture f;
     auto w = f.world(12, 12);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
     const int a = w->addUnit(0, kTank, 2, 6, 2, 6);
     const int i = w->addUnit(1, kInfantry, 4, 6, 4, 6);
     w->orderMove(0, a, 6, 6);
@@ -1855,8 +1864,14 @@ void testTurretForceAttack() {
     CHECK(w->smartOrder(0, 2 * 32 + 16, 2 * 32 + 16, true) == SmartOrder::TurretAttackBuilding);
     w->tick();
     CHECK(turret.state == 2);
-    // With units selected the units get the order instead.
+    // An unarmed selection cannot accept the attack. An armed unit
+    // gets it even when the selected turret itself is out of range.
     ou.selected = true;
+    CHECK(w->smartOrder(0, fixToPixel(fu.posX), fixToPixel(fu.posY)) == SmartOrder::None);
+    const int tank = w->addUnit(0, kTank, 6, 7, 6, 7);
+    CHECK(tank >= 0);
+    if (tank < 0) return;
+    w->sides()[0].units[tank].selected = true;
     CHECK(w->smartOrder(0, fixToPixel(fu.posX), fixToPixel(fu.posY)) == SmartOrder::AttackUnit);
 }
 
@@ -2079,6 +2094,20 @@ void testHarvestCell() {
     const int h2 = w->addUnit(0, kHarv, 9, 9, 9, 9);
     w->tick();
     CHECK(c2.spice() == 2 && w->sides()[0].units[h2].byte29 == 1);
+
+    // R36: the local 3x3 deposit can put two harvesters on adjacent
+    // level-seven cells. Both must load even if the other cell is richer.
+    auto local = fx.world(16, 16);
+    local->enableTowerBonus();
+    for (int x : {6, 7}) local->cell(x, 6).flags |= cell_flags::kSpiceMask;
+    const int a = local->addUnit(0, kHarv, 6, 6, 6, 6);
+    const int b = local->addUnit(0, kHarv, 7, 6, 7, 6);
+    CHECK(a >= 0 && b >= 0);
+    if (a < 0 || b < 0) return;
+    for (int n = 0; n < (delay + 1) * 7; ++n) local->tick();
+    CHECK(local->sides()[0].units[a].byte29 == 7);
+    CHECK(local->sides()[0].units[b].byte29 == 7);
+    CHECK(!local->cell(6, 6).spice() && !local->cell(7, 6).spice());
 }
 
 // Original behaviour (UnitAdjustState 0x49deb0): a harvester in EnteringRefinery / UnloadingSpice refuses
@@ -3414,10 +3443,16 @@ void testAirStrike() {
         CHECK(o.posX < 0);  // west of the map
         CHECK(o.state == UnitState::Moving);
     }
+    int cues = 0;
     int shots = 0, t = 0, closest = 1 << 30;
     std::array<int, 3> ammo{12, 12, 12};
     for (; t < 4000; ++t) {
         w->tick();
+        const auto& cue=w->extUiRequests();
+        if(cue.strikeX>=0) {
+            ++cues;
+            CHECK(cue.strikeX==40 && cue.strikeY==30 && cue.missileTicks<0);
+        }
         for (int k = 0; k < 3; ++k)
             if (const Unit* o = w->unit(1, ornis[k]); o && o->type == kOrni && o->byte29 < ammo[k]) {
                 shots += ammo[k] - o->byte29;  // FlyUnit fires every 8th tick within 4 tiles
@@ -3431,8 +3466,52 @@ void testAirStrike() {
         if (countUnits(s, kOrni) == 0) break;
     }
     CHECK(countUnits(s, kOrni) == 0);  // all left the map
+    CHECK(cues>=1 && cues<=3);
     CHECK(shots == 36 && closest < 0x10);
     std::printf("air strike: ornithopters gone after %d ticks, %d shots\n", t, shots);
+
+    // Count live falling ordnance, including paired drops on the same tick.
+    fx.templates->bin.weapons[3].flags = weapon_flags::kFalling;
+    for (int house : {0, 1}) {
+        auto raid = fx.world(64, 64, kBuildRock);
+        auto& side = raid->sides()[1];
+        side.house = house;  // exercise house rather than side number
+        raid->addBuilding(1, kYard, 6, 30, true);
+        side.unitQueue[3].type = kOrni;
+        side.unitQueue[3].progress = kBuildDone;
+        CHECK(raid->orderSpecialWeapon(1, behaviour::kOrnithopter, 40, 30));
+        int bombs=0, left=0, right=0;
+        int peakAircraft=0;
+        std::array<bool,72> shares{};
+        bool saved=false;
+        for (int i=0; i<4000; ++i) {
+            raid->tick();
+            peakAircraft=std::max(peakAircraft,int(countUnits(side,kOrni)));
+            for (const auto& e : raid->shotEvents())
+                if (e.tick==raid->gameTicks() && e.side==1 && e.weapon==3) ++bombs;
+            for (int j=side.firstBullet; j>=0; j=side.nextObject(j)) {
+                const auto& b=side.bullets[j];
+                if (b.type!=3) continue;
+                if (house!=0) CHECK(!b.speedX && !b.speedY);
+                else if (b.flags & weapon_flags::kRaidShare) {
+                    CHECK(b.byte1B>=64 && b.byte1B<136);
+                    if(b.byte1B>=64 && b.byte1B<136) shares[b.byte1B-64]=true;
+                }
+                if (b.speedY<0) ++left;
+                if (b.speedY>0) ++right;
+            }
+            if (!saved && bombs>=6) {
+                loadWorldState(*raid, saveWorldState(*raid));
+                saved=true;
+            }
+            if (!countUnits(side,kOrni) && side.firstBullet<0) break;
+        }
+        CHECK(saved && bombs==(house==0 ? 72 : 36));
+        CHECK(peakAircraft==(house==0 ? 4 : 3));
+        CHECK(house!=0 || (left>0 && right>0));
+        if (house==0) CHECK(std::count(shares.begin(),shares.end(),true)==72);
+        std::printf("D2K-65 house=%d bombs=%d\n",house,bombs);
+    }
 }
 
 // AI BuyUnitsFromStarport: every 128 ticks an AI with a starport picks the units it wants (armed,
@@ -3841,6 +3920,7 @@ void testShroudUnitSight() {
     Fixture f;
     f.templates->bin.units[kTank].sightRadius = 2;
     auto w = f.world(24, 24);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
     const int me = w->addUnit(0, kTank, 5, 5, 5, 5);
     const int enemy = w->addUnit(1, kTank, 18, 18, 18, 18);
     CHECK(me >= 0 && enemy >= 0);
@@ -5402,13 +5482,226 @@ void testMultiplayerOnlyUnits() {
         CHECK(on[i]);                                    // skirmish: all four, as the original
         CHECK(noWorms[i] == !thumper);                   // worms off: only the Thumper goes
     }
-    {  // The campaign keeps them disabled (the missions stay bit-exact).
+    {  // Mission five still excludes all multiplayer-only units.
         const auto map = formats::loadMap(cMap);
         const auto mis = formats::loadMis(cMis);
         const auto tileAtr = formats::loadTileAtr(formats::findFileNoCase(bin, mis.tileAttributes + ".BIN"));
         World w(map, mis, tileAtr, tileData, rules, 1);
         const std::vector<bool> camp = probe(w, 1);
         for (std::size_t i = 0; i < mpOnly.size(); ++i) CHECK(!camp[i]);
+    }
+    // Late campaigns use a private template copy. Verify that variant numbers
+    // and other multiplayer-only units cannot grant extra technology.
+    for (const char* stem : {"", "A5V1", "H4V2", "O1V1", "E5V1", "SS_H6", "6PLAY1"})
+        CHECK(!enableCampaignTech(*templates, stem));
+    for (const char* stem : {"A6V1", "a6v2", "H6V2", "O7V1", "E6V1", "e9v1"}) {
+        auto late = std::make_unique<formats::Templates>(*templates);
+        CHECK(enableCampaignTech(*late, stem));
+        for (int type : mpOnly) {
+            const auto& u = late->bin.units[type];
+            if (u.specialBehavior == behaviour::kThumper) {
+                CHECK(!u.multiplayerOnly && u.techLevel == 5 && !u.prereq1UpgradesNeeded);
+                CHECK(mortar::armed(late->bin,u) && u.hitPoints==850);
+                CHECK(u.prereq2BuildingGroup==0); // construction yard
+                CHECK(!mortar::armed(T,T.units[type]));
+                CHECK(u.prereq1BuildingGroup == T.units[type].prereq1BuildingGroup);
+            } else CHECK(u.multiplayerOnly);
+            CHECK(T.units[type].multiplayerOnly);
+        }
+        for (int i = 0; i < T.buildingCount; ++i) {
+            const auto& b = T.buildings[i];
+            const auto& actual = late->bin.buildings[i];
+            if (b.buildingGroup == 18) {
+                CHECK(templates->buildingName(i).find("RESEARCH CENTRE") != std::string::npos);
+                CHECK(b.techLevelUpgrade[0] == -1);
+                CHECK(actual.techLevelUpgrade[0] == 6 && actual.techLevelUpgrade[1] == 6);
+                CHECK(actual.costUpgrade[0] == 500 && actual.costUpgrade[1] == 650);
+                CHECK(actual.buildSpeedUpgrade[0] == 32 && actual.buildSpeedUpgrade[1] == 24);
+                CHECK(actual.techLevelUpgrade[2] == b.techLevelUpgrade[2]);
+                CHECK(actual.costBuild == b.costBuild && actual.techLevelBuild == b.techLevelBuild);
+            } else {
+                CHECK(actual.techLevelUpgrade[0] ==
+                      (b.specialBehavior == building_behaviour::kConstructionYard ? 5 : b.techLevelUpgrade[0]));
+                CHECK(actual.techLevelUpgrade[1] == b.techLevelUpgrade[1]);
+            }
+        }
+    }
+    std::printf("D2K-59 campaign yard and Thumper gates ok\n");
+    {
+        auto late = std::make_unique<formats::Templates>(*templates);
+        CHECK(enableCampaignTech(*late, "A6V1"));
+        Rules armed = rules;
+        armed.templates = late.get();
+        auto w = std::make_unique<World>(32,32,armed,0);
+        for (int y=0;y<32;++y) for (int x=0;x<32;++x)
+            w->cell(x,y).flags=0x2000|0x4000|0x10000|(2u<<29);
+        w->setModernMovement(true);
+        w->setDiplomacy(0,1,1);
+        w->setDiplomacy(1,0,1);
+        const auto& mortarUnit = late->bin.units[3];
+        CHECK(mortarUnit.primaryWeaponLongDelay == 160);
+        CHECK(late->bin.weapons[mortarUnit.primaryWeapon].range == 6 * 32);
+        for (int i=0; i<T.unitCount; ++i) {
+            const bool light = (i>=5 && i<=7) || i==28;
+            const bool heavy = (i>=9 && i<=11) || (i>=13 && i<=17);
+            const int pct = i==0 || i==1 ? 115 : light ? 120 : heavy ? 140 : 100;
+            CHECK(w->unitTemplateFor(1,i).hitPoints == (late->bin.units[i].hitPoints * pct + 50)/100);
+            CHECK(w->unitTemplateFor(0,i).hitPoints == late->bin.units[i].hitPoints);
+        }
+        {
+            // Old save with damaged enemy vehicles. Reload twice, then make
+            // peace and break it again. No extra healing or stacking.
+            auto old = std::make_unique<World>(32,32,rules,0);
+            old->setDiplomacy(0,1,1);
+            const int tank = old->addUnit(1,9,4,4,4,4);
+            const int scout = old->addUnit(1,5,5,4,5,4);
+            CHECK(tank>=0 && scout>=0);
+            old->unit(1,tank)->health /= 2;
+            auto copy = std::make_unique<World>(32,32,armed,0);
+            loadWorldState(*copy,saveWorldState(*old));
+            CHECK(copy->unit(1,tank)->health == int(T.units[9].hitPoints*7/10));
+            CHECK(copy->unit(1,scout)->health == int(T.units[5].hitPoints*6/5));
+            loadWorldState(*copy,saveWorldState(*copy));
+            CHECK(copy->unit(1,tank)->health == int(T.units[9].hitPoints*7/10));
+            copy->setDiplomacy(0,1,0);
+            CHECK(copy->unit(1,tank)->health == int(T.units[9].hitPoints/2));
+            copy->setDiplomacy(0,1,1);
+            CHECK(copy->unit(1,tank)->health == int(T.units[9].hitPoints*7/10));
+            const int quad = copy->addUnit(1,7,7,4,7,4);
+            CHECK(quad>=0 && copy->unit(1,quad)->health == int(T.units[7].hitPoints*6/5));
+            std::printf("D2K-63 armour, diplomacy and save migration ok\n");
+        }
+        {
+            // A D2K-63 save has the vehicle bonus already, but no INF1.
+            auto prior = std::make_unique<World>(32,32,armed,0);
+            prior->setDiplomacy(0,1,1);
+            const int rifle = prior->addUnit(1,0,3,4,3,4);
+            const int rocket = prior->addUnit(1,1,4,4,4,4);
+            const int tank = prior->addUnit(1,9,5,4,5,4);
+            CHECK(rifle>=0 && rocket>=0 && tank>=0);
+            CHECK(prior->unit(1,rifle)->health==690 && prior->unit(1,rocket)->health==805);
+            prior->unit(1,rifle)->health=300;
+            prior->unit(1,rocket)->health=700;
+            auto data=saveWorldState(*prior);
+            CHECK(data.size()>=8 && std::memcmp(data.data()+data.size()-8,"AMR1INF1",8)==0);
+            data.resize(data.size()-4);
+            for (int pass=0; pass<2; ++pass) {
+                loadWorldState(*prior,data);
+                CHECK(prior->unit(1,rifle)->health==345 && prior->unit(1,rocket)->health==805);
+                CHECK(prior->unit(1,tank)->health==2940);
+                data=saveWorldState(*prior);
+            }
+            prior->setDiplomacy(0,1,0);
+            CHECK(prior->unit(1,rifle)->health==300 && prior->unit(1,rocket)->health==700);
+            std::printf("D2K-64 infantry 690/805, AMR1 migration, mortar range 6 ok\n");
+        }
+        for (int side : {0, 1}) {
+            for (int type : {3, 13}) {
+                auto range = std::make_unique<World>(32,32,armed,0);
+                auto* shooter = range->unit(side,range->addUnit(side,type,10,12,10,12));
+                CHECK(shooter && range->weaponReaches(*shooter,16,12));
+                CHECK(shooter && !range->weaponReaches(*shooter,17,12));
+            }
+            for (int pct : {100, 75, 35}) {
+                w->sides()[side].powerPercent = pct;
+                for (int type : {20, 21, 23, 24})
+                    CHECK(w->buildDurationTicks(side,type,false) == (pct == 100 ? 5760 : pct == 75 ? 11520 : 23040));
+            }
+        }
+        const int gunner=w->addUnit(0,3,10,12,10,12);
+        const int target=w->addUnit(1,0,16,12,16,12);
+        w->orderAttackUnit(0,gunner,1,target);
+        int shots=0, last=-1, firstX=-1, firstY=-1;
+        bool resumed=false;
+        for (int i=0;i<100;++i) {
+            w->tick(60);
+            for (const auto& e:w->shotEvents()) if (e.side==0 && int(e.tick)>last) {
+                last=int(e.tick);
+                ++shots;
+                if (shots==1) { firstX=e.dstX/32; firstY=e.dstY/32; }
+                if (shots==2) {
+                    CHECK(std::max(std::abs(firstX-e.dstX/32),std::abs(firstY-e.dstY/32))==1);
+                    const int dx=e.dstX-e.srcX, dy=e.dstY-e.srcY;
+                    CHECK(dx*dx+dy*dy>=160*160 && dx*dx+dy*dy<=192*192);
+                    std::printf("D2K-65 mortar cells %d,%d and %d,%d\n",firstX,firstY,e.dstX/32,e.dstY/32);
+                }
+            }
+            if (!resumed && shots==1) {
+                auto data=saveWorldState(*w);
+                auto copy=std::make_unique<World>(32,32,armed,0);
+                loadWorldState(*copy,data);
+                w=std::move(copy);
+                resumed=true;
+            }
+        }
+        CHECK(resumed && shots==2);
+        CHECK(w->unit(0,gunner) && w->unit(0,gunner)->tileX()==10);
+        CHECK(w->unit(1,target) && w->unit(1,target)->health<w->unitTemplate(*w->unit(1,target)).hitPoints);
+        std::printf("D2K-60 mortar shots=%d resumed=%d\n", shots, int(resumed));
+
+        // A move order is sufficient. Keep the destination through a saved
+        // half-volley and keep moving while the mortar tube is cooling down.
+        auto march = std::make_unique<World>(32,32,armed,0);
+        for (int y=0;y<32;++y) for (int x=0;x<32;++x)
+            march->cell(x,y).flags=0x2000|0x4000|0x10000|(2u<<29);
+        march->setModernMovement(true);
+        march->setDiplomacy(0,1,1);
+        march->setDiplomacy(1,0,1);
+        int soldier=march->addUnit(0,3,10,12,10,12);
+        march->addUnit(1,2,14,12,14,12);
+        CHECK(!march->canDeploy(0,soldier) && !march->orderDeploy(0,soldier));
+        march->orderMove(0,soldier,10,18);
+        bool movingAgain=false, savedMarch=false;
+        last=-1;
+        shots=0;
+        for (int i=0;i<500;++i) {
+            march->tick(60);
+            for (const auto& e:march->shotEvents()) if (e.side==0 && int(e.tick)>last) {
+                last=int(e.tick);
+                ++shots;
+                CHECK(e.weapon==late->bin.units[3].primaryWeapon);
+            }
+            if (!savedMarch && shots==1) {
+                savedMarch=true;
+                auto data=saveWorldState(*march);
+                auto copy=std::make_unique<World>(32,32,armed,0);
+                loadWorldState(*copy,data);
+                march=std::move(copy);
+            }
+            if (auto* u=march->unit(0,soldier); u && u->posSteps && u->reloadDelay && shots>=2)
+                movingAgain=true;
+        }
+        const auto* end=march->unit(0,soldier);
+        CHECK(end && end->tileX()==10 && end->tileY()==18);
+        CHECK(savedMarch && shots>=2 && movingAgain);
+        std::printf("D2K-61 automatic mortar shots=%d moving=%d\n",shots,int(movingAgain));
+
+        auto supply=std::make_unique<World>(32,32,armed,0);
+        for (int y=0;y<32;++y) for (int x=0;x<32;++x)
+            supply->cell(x,y).flags=0x2000|0x4000|0x10000|(2u<<29);
+        auto& own=supply->sides()[0];
+        own.house=0;
+        own.cash=5000;
+        CHECK(supply->addBuilding(0,0,10,10,false,true)>=0);
+        CHECK(!supplyAtreidesSeven(*supply,"A5V1.MAP"));
+        CHECK(supplyAtreidesSeven(*supply,"A7V1.MAP") && own.cash==5000);
+        CHECK(!supplyAtreidesSeven(*supply,"A7V1.MAP") && own.cash==5000);
+        for(int i=1;i<4800;++i) supply->tick(8);
+        const auto beforeWave=saveWorldState(*supply);
+        const int balance=own.cash;
+        loadWorldState(*supply,beforeWave);
+        CHECK(!supplyAtreidesSeven(*supply,"A7V1.MAP") && own.cash==balance);
+        supply->tick(8);
+        int waves=0;
+        for (const auto& d:own.deliveries) if (d.active && d.time==4800) {
+            ++waves;
+            if (d.units[0]==9)
+                CHECK(d.units[1]!=d.units[2] && d.units[1]!=9 && d.units[2]!=9 && d.units[3]==255);
+            else
+                CHECK(d.units[0]==0 && d.units[1]==1 && d.units[10]==255);
+        }
+        CHECK(waves==1);
+        std::printf("D2K-62 A7 waves=%d\n",waves);
     }
     std::printf("multiplayer-only units: skirmish %d of %zu buildable, worms off %d, campaign 0\n", onCount, mpOnly.size(), noWormsCount);
 #endif
@@ -6162,6 +6455,21 @@ void testSandworm() {
     const int wi = w->addUnit(7, kWormType, 4, 4, 4, 4);
     Unit* worm = w->unit(7, wi);
     CHECK(worm && worm->state == UnitState::Sleeping && worm->animDelay == 50);  // SandWormInitialSleep
+    CHECK(worm->health == 3000);
+    {
+        // Legacy 40% wounded worm, then two reloads including the new WRM3 marker.
+        auto old = fx.world(24, 24, kDunes);
+        const int id = old->addUnit(7,kWormType,4,4,4,4);
+        old->unit(7,id)->health = 400;
+        auto saved = saveWorldState(*old);
+        CHECK(saved.size() >= 4 && std::memcmp(saved.data()+saved.size()-4,"WRM3",4)==0);
+        saved.resize(saved.size()-4);
+        for (int pass=0; pass<3; ++pass) {
+            loadWorldState(*old,saved);
+            CHECK(old->unit(7,id)->health==1200);
+            saved=saveWorldState(*old);
+        }
+    }
     worm->animDelay = 2;
     int ticks = 0;
     Random ref = w->rng();
@@ -6172,7 +6480,7 @@ void testSandworm() {
         if (worm->state == UnitState::Sleeping) CHECK((worm->flags & unit_flags::kCloaked) != 0);
     }
     CHECK(ticks == 2 * 101 + 1);  // +0x25 counts in units of 101 ticks, then one wake-up tick
-    CHECK(worm->state == UnitState::Wandering && worm->health == 1000);
+    CHECK(worm->state == UnitState::Wandering && worm->health == 3000);
     const int ex = static_cast<int>(static_cast<std::uint32_t>(ref.next()) % 24u);
     const int ey = static_cast<int>(static_cast<std::uint32_t>(ref.next()) % 24u);
     CHECK(worm->targetX == ex && worm->targetY == ey);
@@ -6187,6 +6495,51 @@ void testSandworm() {
     CHECK(worm->state == UnitState::Eating && worm->animDelay <= 0x32 && worm->byte29 == 1);
     CHECK(w->sides()[0].unitsLost == 1);
     CHECK(w->unit(0, ti) && w->unit(0, ti)->state == UnitState::Dead);
+    // Local campaigns draw once per attack and preserve the draw on load.
+    {
+        int bins[4]{};
+        for (int seed=1;seed<=120;++seed) {
+            auto sim=fx.world(24,24,kDunes);
+            sim->setModernMovement(true);
+            const int id=sim->addUnit(7,kWormType,4,4,4,4);
+            auto* head=sim->unit(7,id);
+            CHECK(head);
+            if (!head) return;
+            head->animDelay=0;
+            sim->tick();
+            for (int x=9;x<=12;++x) CHECK(sim->addUnit(0,kTank,x,4,x,4)>=0);
+            head->targetX=9;
+            head->targetY=4;
+            sim->rng().reseed(unsigned(seed)*7919);
+            for(int n=0;n<400 && !sim->sides()[0].unitsLost;++n)sim->tick();
+            const int quota=head->byte29>>4;
+            CHECK(quota>0 && quota<=3);
+            if (quota<1 || quota>3) return;
+            if (!bins[quota]) {
+                const auto saved=saveWorldState(*sim);
+                auto copy=fx.world(24,24,kDunes);
+                loadWorldState(*copy,saved);
+                CHECK(copy->unit(7,id)->byte29==head->byte29);
+                sim=std::move(copy);
+                head=sim->unit(7,id);
+            }
+            if (quota>1) {
+                CHECK(head->state==UnitState::Wandering && !head->animDelay);
+                const int oldX=head->posX,oldY=head->posY;
+                for(int n=0;n<6 && head->posX==oldX && head->posY==oldY;++n) sim->tick();
+                CHECK(head->posX!=oldX || head->posY!=oldY);
+            }
+            ++bins[quota];
+            for(int n=0;n<600 && head->state!=UnitState::Sleeping;++n)sim->tick();
+            CHECK(head->state==UnitState::Sleeping);
+            CHECK(sim->sides()[0].unitsLost==quota);
+            head->animDelay=0;
+            sim->tick();
+            CHECK(head->byte29==0);
+        }
+        CHECK(bins[1] && bins[2] && bins[3]);
+        std::printf("D2K-55 worm meals 1/2/3 = %d/%d/%d, resumed each quota\n",bins[1],bins[2],bins[3]);
+    }
     // The animation gets the actual pre-death unit. Its presentation record must outlive
     // the pool slot and must never enter a save or either simulation hash.
     CHECK(w->wormMeals().size() == 1);
@@ -6317,7 +6670,7 @@ void testSandworm() {
             }
             const Vec3 offset{32, 0.9f, -23};
             CHECK(length(start.carry(offset, 7) - (offset + Vec3{0, 7, 0})) < 0.001f);
-            CHECK(length(top.carry(offset, 8) - top.prey(8)) < 0.001f);
+            CHECK(length(top.carry(offset, 8) - top.prey(8 / top.feedingScale) * top.feedingScale) < 0.001f);
             for (int j = 1; j < 185; ++j) {
                 const auto p = sandworm::pose(strike, j / 120.f);
                 const auto q = sandworm::pose(strike, (j - 1) / 120.f);
@@ -7237,12 +7590,15 @@ void testModernAiFlankAttack() {
     }
     const int gx = a.targetX + (a.stageX - a.targetX) / 4, gy = a.targetY + (a.stageY - a.targetY) / 4;  // (just outside the base)
     const std::int64_t tankStrength = std::max<std::int64_t>(T.units[tank].cost, 50);
-    const int guards = static_cast<int>(std::max<std::int64_t>(1, own / 2 / tankStrength));
+    // A floor division can leave the guard below planFlanks' strict 40%
+    // threshold (e.g. one 700-credit tank against a 2010-credit wave).
+    const int guards = static_cast<int>(std::max(own / 2 / tankStrength, own * 4 / (10 * tankStrength) + 1));
     int placed = 0;
     for (int r = 0; r < 4 && placed < guards; ++r)
         for (int dy = -r; dy <= r && placed < guards; ++dy)
             for (int dx = -r; dx <= r && placed < guards; ++dx)
                 if (std::max(std::abs(dx), std::abs(dy)) == r && w->addUnit(ts, tank, gx + dx, gy + dy, gx + dx, gy + dy) >= 0) ++placed;
+    CHECK(placed == guards && placed * tankStrength * 10 > own * 4);
     int launchTick = -1;
     for (int t = 0; t < 400 && launchTick < 0; ++t) {
         w->tick();
@@ -8850,6 +9206,8 @@ void testAttackMoveAnswersLongerRangedAttacker() {
     f.templates->bin.weapons[1].projectileSpeed = 0x400000;  // 64 px/tick: hits a moving tank
     f.templates->bin.buildings[kTurret].primaryWeapon = 1;
     auto w = f.world(40, 14);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
+    w->setMpRules(mp_rules::kAttackMove);
     const int a = w->addUnit(0, kTank, 2, 4, 2, 4);
     Unit& tank = w->sides()[0].units[a];
     tank.health = 100000;  // survives the trip either way
@@ -9397,6 +9755,91 @@ formats::MisFile mission(std::vector<Co> conds, std::vector<Ev> events) {
 void testExtendedEvents() {
     using namespace ext;
     Fixture f;
+    {  // Compact community missions use Leave to open gates when the controller falls.
+        formats::MisFile compact;
+        compact.timeLimit = -1;
+        compact.conditions = {cond(3, 0, 0, 2, 0, 2)};
+        compact.events = {event(14, {0})};
+        CHECK(!useCommunityEvents(compact));
+        compact.events.push_back(event(3, {0}, 1, 0, 1));
+        CHECK(useCommunityEvents(compact));
+        CHECK(!useCommunityEvents(compact));
+        CHECK(compact.extEvents == compact.events && compact.extConditions == compact.conditions);
+        auto level = f.world(24, 24);
+        level->addUnit(1, kTank, 3, 3, 3, 3);
+        level->addUnit(2, kTank, 16, 16, 16, 16);
+        WorldTestAccess::loadEvents(*level, compact);
+        level->tick();
+        CHECK(level->sides()[1].participates);
+        level->tick();
+        CHECK(!level->sides()[1].participates);
+        CHECK(level->sides()[2].firstUnit != -1);
+        std::puts("D2K-56 compact Leave fired");
+    }
+    {  // An unrecognised map must never get the raid's reinforcements.
+        auto raid = mission(std::vector<Co>(38), std::vector<Ev>(95));
+        CHECK(!prepareCoalitionRaid(raid));
+        raid.extConditions[33] = cond(9);
+        raid.extConditions[34] = cond(1, 2, 0, 14);
+        raid.extEvents[35] = event(19, {-30, -31, -32, -33}, 33, 1, 1);
+        raid.extEvents[68] = event(10, {25});
+        raid.extEvents[92] = event(11, {-35});
+        constexpr int objectives[] = {58, 44, 57, 49};
+        for (int n = 0; n < 4; ++n) raid.extConditions[29 + n] = cond(0, 3 + n, objectives[n]);
+        for (int n = 0; n < 3; ++n) {
+            auto& pad = raid.extConditions[26 + n];
+            pad = cond(14, 2);
+            pad[4] = 1;
+            pad[0] = pad[2] = static_cast<std::uint8_t>(4 + n);
+            pad[1] = pad[3] = 9;
+            raid.extEvents[69 + 3 * n] = event(51, {26 + n}, 2);
+        }
+        const auto original = raid.extEvents;
+        CHECK(prepareCoalitionRaid(raid));
+        CHECK(!prepareCoalitionRaid(raid));
+        CHECK(std::equal(original.begin(), original.end(), raid.extEvents.begin()));
+        CHECK(raid.extendedEvents == 102 && raid.extEvents.size() == 102);
+        for (int n = 0; n < 3; ++n) {
+            const auto& wave = raid.extEvents[95 + n];
+            CHECK(wave[13] == 18 && wave[14] == 6 && wave[15] == 2 && wave[19] == 26 + n && wave[46] == 1);
+            CHECK(wave[0] == 4 + n && wave[4] == 9);
+            for (int j = 0; j < 6; ++j) CHECK(wave[47 + j] == 14);
+        }
+        for (int n = 0; n < 4; ++n) {
+            const auto& truce = raid.extEvents[98 + n];
+            CHECK(truce[13] == 2 && truce[15] == 3 + n && truce[16] == 2 && truce[17] == 2);
+            CHECK(truce[18] == 1 && truce[19] == 33 && truce[46] == 1);
+        }
+        std::puts("D2K-56 reserve caches and conditional ceasefire checked");
+    }
+    for (int player : {1, 2}) {
+        formats::MisFile sand;
+        sand.timeLimit = -1;
+        sand.events.resize(player == 1 ? 17 : 14, event(17, {0}));
+        sand.conditions.resize(player == 1 ? 19 : 17, cond(9));
+        sand.conditions[1] = cond(5, 3);
+        sand.conditions[4] = cond(5, 5);
+        sand.conditions[6] = cond(5, 0);
+        sand.conditions[9] = cond(5, 4);
+        auto custom = sand;
+        custom.events[0] = event(10, {0});
+        CHECK(!restoreSandstormObjectives(custom, player));
+        CHECK(restoreSandstormObjectives(sand, player));
+        CHECK(!restoreSandstormObjectives(sand, player));
+        EcoFixture eco;
+        for (int remaining : {-2, -1, 0, 3, 4, 5}) {
+            auto level = eco.world(24, 24, kBuildRock);
+            if (remaining != -2) level->addUnit(player, kTank, 2, 2, 2, 2);
+            if (remaining >= 0) level->addBuilding(remaining, kWind, 16, 16, false, true);
+            WorldTestAccess::loadEvents(*level, sand);
+            for (int t = 0; t < 32; ++t) level->tick();
+            CHECK(level->gameEndState() == GameEnd::None);
+            level->tick();
+            CHECK(level->gameEndState() == (remaining == -2 ? GameEnd::Lost :
+                                            remaining == -1 ? GameEnd::Won : GameEnd::None));
+        }
+        std::printf("D2K-56 Sandstorm player %d last base, win, defeat checked\n", player);
+    }
     // C0 timer ==5, C1 timer ==10, C2 Check Units (side 1, type tank, tag 7, >= 2), C3 flag,
     // C4 Interval (start 2, every 3 ticks, 3 runs), C5 Timer == 20.
     Co checkTanks = cond(14, 1, 0, 2);
@@ -9717,7 +10160,7 @@ void testProductionCycles() {
     CHECK(BuildInput{alternate}.unit(false) == UnitClick::Cycle);
     CHECK(BuildInput{SDL_KMOD_CTRL}.unit(false) == UnitClick::One);
     CHECK((BuildInput{alternate, true}.unit(false) == UnitClick::Ten));
-    CHECK(BuildInput{}.unit(true) == UnitClick::Cancel);
+    CHECK(BuildInput{}.unit(true) == UnitClick::Toggle);
     CHECK(BuildInput{SDL_KMOD_ALT}.unit(true) == UnitClick::Cancel);
     CHECK(BuildInput{SDL_KMOD_CTRL}.unit(true) == UnitClick::RemoveOne);
     CHECK(BuildInput{SDL_KMOD_GUI}.unit(true) == UnitClick::RemoveOne);
@@ -10233,9 +10676,9 @@ void testConstructionQueue() {
         CHECK(w->orderQueueBuilding(0, kWind));
         CHECK(w->orderQueueBuilding(0, kSlab));
         w->tick();
-        CHECK(w->buildingQueue(0).onHold && !w->buildingQueue(0).paid);
+        // BAL-44: running but unpaid, not manually paused. No click on refill.
+        CHECK(w->buildingQueue(0).active && !w->buildingQueue(0).onHold && !w->buildingQueue(0).paid);
         w->sides()[0].cash = 5000;
-        CHECK(w->orderBuildBuilding(0, kWind));
         ready(*w, kWind);
         CHECK(w->buildingCountQueued(0, kSlab) == 1);
         CHECK(w->orderCancelBuilding(0, kWind));
@@ -14316,6 +14759,8 @@ int runGuardChase(bool modern, int dist, double* avgSpeed) {
     CombatFixture f;
     f.templates->bin.units[kDummy].hitPoints = 1000000;
     auto w = f.world(32, 20);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
+    w->setMpRules(modern ? mp_rules::kModernMovement : 0);
     w->setModernMovement(modern);
     const int g = w->addUnit(0, kTank, 5, 10, 5, 10);
     w->addUnit(1, kDummy, 5 + dist, 10, 5 + dist, 10);
@@ -14952,12 +15397,11 @@ void testModelVisibility() {
 void testCameraSmooth() {
     using d2k::render::CameraSmoother;
     {
-        // The player's zoom range (0.0.4): 3D goes to 6x (the trailer's close shots), 2D stays at 4x; a saved
-        // zoom from a 3D game comes back into the 2D range.
+        // Saved and interactive limits share the same upper bound.
         namespace r = d2k::render;
-        CHECK(r::maxZoom(true) == 6.0f && r::maxZoom(false) == 4.0f);
-        CHECK(r::clampZoom(5.5f, true) == 5.5f && r::clampZoom(9.0f, true) == 6.0f);
-        CHECK(r::clampZoom(5.5f, false) == 4.0f && r::clampZoom(2.0f, false) == 2.0f);
+        CHECK(r::maxZoom(true) == 8.4f && r::maxZoom(false) == 5.6f);
+        CHECK(r::clampZoom(5.5f, true) == 5.5f && r::clampZoom(9.0f, true) == 8.4f);
+        CHECK(r::clampZoom(8.4f, false) == 5.6f && r::clampZoom(2.0f, false) == 2.0f);
         CHECK(r::clampZoom(0.1f, false) == r::kMinZoom && r::clampZoom(0.1f, true) == r::kMinZoom3D);
     }
     // 0.5 s of held keys, then 0.5 s released, at a given frame rate: the distance covered.
@@ -18107,16 +18551,16 @@ void testCompactHud() {
         CHECK(lists.atVehicles(4, true) && !lists.atVehicles(4, false));
     }
     // A mission clock prefers the centre. It clears the options fallback at
-    // top left and the power meter even in narrow windows at 300% UI scale.
+    // top left and the credits meter even in narrow windows at 300% UI scale.
     for (int w : {640, 800, 1024, 1920, 3840}) {
         for (float scale : {1.0f, 1.75f, 2.5f, 3.0f, 4.0f}) {
             const auto bar = CompactHud::layout(w, 1080, scale);
             const int field = w - bar.width;
-            const int power = field - bar.px(75) - bar.px(84);
-            const int left = bar.timerLeft(field, power);
+            const int credits = field - bar.px(75);
+            const int left = bar.timerLeft(field, credits);
             CHECK(left > bar.px(4) + bar.px(23));
-            CHECK(left + bar.px(54) < power);
-            if (field / 2 + bar.px(31) + 1 <= power)
+            CHECK(left + bar.px(54) < credits);
+            if (field / 2 + bar.px(31) + 1 <= credits)
                 CHECK(std::abs(left + bar.px(27) - field / 2) <= 1);
         }
     }
@@ -22531,7 +22975,7 @@ void testWormsign() {
 // storm, and the same for the same clock, view and shroud.
 void testStormLightning() {
     using render::StormLightning;
-    // The schedule: one flash per 1.87 s slot, 1 .. 2.7 s after the last (owner 2026-11-27: 2 x storm-v5's 2 .. 5.5 s); a bolt with about three in ten of them.
+    // The schedule: one flash per 1.87 s slot, 1 .. 2.7 s after the last (owner 2026-11-27: 2 x storm-v5's 2 .. 5.5 s); a bolt with about six in ten of them.
     double prev = StormLightning::startOf(0), minGap = 1e9, maxGap = 0;
     int bolts = 0;
     for (int k = 1; k < 3000; ++k) {
@@ -22543,7 +22987,7 @@ void testStormLightning() {
     }
     CHECK(minGap > 0.97 && maxGap < 2.8);
     CHECK(minGap > 2.0 * StormLightning::kDuration);  // at most one pulse per second (well under 3 flashes/s): each is over long before the next
-    CHECK(bolts > 750 && bolts < 1050);
+    CHECK(bolts > 1650 && bolts < 1950);
     // The pulse: nothing before it and after kDuration, one rise to at most 1, one fall - never a flicker - and no
     // jump from one 60 Hz frame to the next.
     CHECK(StormLightning::glowAt(0) == 0 && StormLightning::glowAt(StormLightning::kDuration) == 0 && StormLightning::glowAt(-1) == 0);
@@ -24280,6 +24724,7 @@ void testFogOfWar() {
     EcoFixture fx;
     fx.templates->bin.units[kTank].sightRadius = 3;
     auto w = fx.world(40, 40, kBuildRock);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
     for (int a = 0; a < 3; ++a)
         for (int b = 0; b < 3; ++b) w->setDiplomacy(a, b, a == b ? 0 : 1);
     w->setDiplomacy(0, 2, 0);  // side 2: our ally
@@ -24382,6 +24827,7 @@ void testFogFade() {
     EcoFixture fx;
     fx.templates->bin.units[kTank].sightRadius = 3;
     auto w = fx.world(40, 40, kBuildRock);
+    w->setHumanSides(1);  // Exercise the original sight and combat rules used in lockstep.
     for (int a = 0; a < 2; ++a)
         for (int b = 0; b < 2; ++b) w->setDiplomacy(a, b, a == b ? 0 : 1);
     w->revealMap();
@@ -24464,7 +24910,14 @@ void testFogFade() {
     std::printf("fog of war fades: ramps, frozen ghosts, no fade on the first frame, dissolving ghosts ok\n");
 }
 
+#include "squad33.inc"
+#include "balance35.inc"
+#include "audit31.inc"
 int main() {
+    if (std::getenv("D2K_TEST_E9_ONLY")) { testEmperorE9(); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_AI31")) { testModernAiFlankAttack(); testModernAiSoak(); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_LOCAL_ONLY")) { testLocalOrders(); return failures ? 1 : 0; }
+    if (std::getenv("D2K_TEST_E7_ONLY")) { testEmperorE7(); return failures ? 1 : 0; }
     if (const char* gate = std::getenv("D2K_TEST_SIZEGATE")) return runSizeGate(gate);
     if (std::getenv("D2K_TEST_MAPGEN_ONLY")) return runMapgenTests() ? 1 : 0;
     if (const char* lm = std::getenv("D2K_TEST_LARGEMAPS_ONLY")) { const int f = runLargeMapTests(lm); std::printf("%s\n", f ? "LARGE MAP TESTS FAILED" : "large map tests passed"); return f ? 1 : 0; }
@@ -24824,6 +25277,7 @@ int main() {
     testSpiceBloom();
     testStealthCloak();
     testRepairPad();
+    testLocalOrders();
     testGroupRepairs();
     testPendingRepairs();
     testRepairRally();

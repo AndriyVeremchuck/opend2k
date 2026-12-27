@@ -199,7 +199,8 @@ class ProductionMenu {
 public:
     void draw(UiSkin& skin, Sidebar& sidebar, const game::World& world, int side, int building,
               SDL_FRect view, SDL_FRect object, std::span<const ProductionSite> neighbours, float mouseX, float mouseY, bool keyboard);
-    void hide() { layout_ = {}; building_ = -1; page_ = 0; badges_.clear(); }
+    SDL_FRect bounds() const { return bounds_; }
+    void hide() { bounds_ = {}; layout_ = {}; building_ = -1; page_ = 0; badges_.clear(); }
     bool shows(int building) const { return building_ == building && layout_.capacity() != 0; }
     bool contains(float x, float y) const {
         if (ProductionLayout::inside(layout_.panel, x, y)) return true;
@@ -218,6 +219,7 @@ private:
     std::vector<BuildRingItem> options_;
     std::vector<ProductionSite> badges_;
     ProductionLayout layout_;
+    SDL_FRect bounds_{};
     SDL_FRect previous_{}, next_{};
 };
 

@@ -9,6 +9,7 @@
 
 #include "game/shroud_edge.hpp"
 #include "game/world.hpp"
+#include "game/detection.hpp"
 
 #include <algorithm>
 
@@ -197,8 +198,8 @@ void World::updateShroudInRegionOf(int side, int x0, int y0, int x1, int y1) {
 
 // FUN_0044e330: reveal around a building of `type` whose top-left tile is (x, y): circle of
 // the template's sight radius centred at (x + artWidth/64, y + artHeight/64).
-void World::revealBuildingType(int side, int type, int x, int y) {
-    const auto& t = rules_.templates->bin.buildings[type & 0xFF];
+void World::revealBuildingType(int side, int type, int x, int y, int turns) {
+    const auto& t = placementTemplate(type & 0xFF, turns);
     revealCircleOf(side, (t.artWidth >> 6) + coords().t8(x), (t.artHeight >> 6) + coords().t8(y), t.sightRadius);
 }
 
@@ -215,15 +216,79 @@ void World::revealUnitsSlice() {
             if (h != (mySide_ & 7) && isHuman(h)) revealUnitsSliceOf(h, slot);
 }
 
+// AI has no player shroud plane. Only use live observers for tactical decisions.
+bool World::observed(int side,int x,int y) const {
+    if (side<0 || side>=kMaxSides || !inBounds(x,y)) return false;
+    const auto& own=sides_[side];
+    auto within=[&](int tx,int ty,int r) {
+        const int dx=tx-x,dy=ty-y;
+        return r>0 && dx*dx+dy*dy<=r*r;
+    };
+    for(int i=own.firstUnit;i>=0;i=own.nextObject(i)) {
+        const auto& u=own.units[i];
+        if (u.alive && u.health>0 && !(u.flags & unit_flags::kCarried) &&
+            within(u.blockFromX,u.blockFromY,unitSightRadius(u))) return true;
+    }
+    for(int i=own.firstBuilding;i>=0;i=own.nextObject(i)) {
+        const auto& b=own.buildings[i];
+        if (b.state!=17 && b.health>0 && within(b.tileX,b.tileY,buildingTemplate(b).sightRadius)) return true;
+    }
+    return false;
+}
+
+int World::unitSightRadius(const Unit& u) const {
+    const auto& t = unitTemplate(u);
+    const int r = dustStorm() && t.sightRadius>0 ? std::max(1,int(t.sightRadius)*2/3) : int(t.sightRadius);
+    if (r <= 0 || r >= 7 || multiplayer() || u.side != mySide() || t.isInfantry ||
+        (u.flags & unit_flags::kFlying)) return r;
+    switch (t.specialBehavior) {
+    case behaviour::kCarryall: case behaviour::kFrigate: case behaviour::kOrnithopter:
+    case behaviour::kDeathHand: case behaviour::kSandworm: case behaviour::kBird: return r;
+    default: return std::min(7, r + 2);
+    }
+}
+
 void World::revealUnitsSliceOf(int viewer, int slot) {
+    // Reopen a captured building or one covered by a mission event.
+    if (!multiplayer() && viewer == mySide()) {
+        const auto& own = sides_[viewer];
+        for (int i = own.firstBuilding; i != -1; i = own.nextObject(i))
+            if ((i & 7) == slot) detection::exploreBase(*this, own.buildings[i]);
+    }
     for (int s = 0; s < kMaxSides; ++s) {
         if (diplomacy_[s][viewer & 7] != 0) continue;
         Side& side = sides_[s];
         for (int i = side.firstUnit; i != -1; i = side.nextObject(i)) {
             const Unit& u = side.units[i];
-            const int sight = unitTemplate(u).sightRadius;
-            if ((u.index & 7) == slot && sight != 0 && !(u.flags & unit_flags::kCarried))
-                revealCircleOf(viewer, coords().off8(u.blockToX), coords().off8(u.blockToY), sight);
+            if (detection::scout(*this, u)) {
+                const int x=u.tileX(), y=u.tileY();
+                if (!inBounds(x,y)) continue;
+                ShroudRef sh=shroudRef(viewer);
+                if (!sh) continue;
+                bool changed=false;
+                const int r=detection::stampSight(*this,x,y,0,[&](std::size_t start,int count) {
+                    for (int j=0;j<count;++j) if (sh.at(start+j)) {
+                        sh.at(start+j)=0;
+                        changed=true;
+                    }
+                },true);
+                if (changed) updateShroudInRegionOf(viewer,x-r-1,y-r-1,x+r+2,y+r+2);
+                continue;
+            }
+            if ((u.index & 7) != slot || (u.flags & unit_flags::kCarried)) continue;
+            const int sight = unitSightRadius(u);
+            if (!sight) continue;
+            const int x = coords().off8(u.blockToX), y = coords().off8(u.blockToY);
+            if (!detection::boosted(*this, u)) {
+                revealCircleOf(viewer, x, y, sight);
+                continue;
+            }
+            ShroudRef sh = shroudRef(viewer);
+            if (!sh) continue;
+            const int r = detection::stampSight(*this, x, y, sight, [&](std::size_t start, int count) {
+                for (int j = 0; j < count; ++j) sh.at(start + j) = 0;
+            });
+            updateShroudInRegionOf(viewer, x - r - 1, y - r - 1, x + r + 2, y + r + 2);
         }
     }
 }
@@ -245,7 +310,7 @@ void World::revealTilesSeenByBuildingsAndUnits(int side) {
     for (int i = s.firstBuilding; i != -1; i = s.nextObject(i)) {
         const Building& b = s.buildings[i];
         const int py = (b.posY >> 16) - buildingTemplate(b).artHeight;
-        revealBuildingType(side, b.type, (b.posX >> 16) / 32, py / 32);
+        revealBuildingType(side, b.type, (b.posX >> 16) / 32, py / 32, b.turns);
     }
 }
 

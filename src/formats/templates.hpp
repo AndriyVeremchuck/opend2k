@@ -196,6 +196,8 @@ static_assert(sizeof(TemplatesBin) == 133140, "Templates.bin original layout");
 struct Templates {
     TemplatesBin bin{};
     // Explosion/animation tables merged with the optional extension block (up to 128).
+    // Runtime-only, populated on late campaign maps. Never part of TEMPLATES.BIN.
+    std::vector<UnitTemplate> hostileVehicles;
     std::vector<ExplosionTemplate> explosions;
     std::vector<std::string> explosionNames;
     std::vector<std::int32_t> animationArtFrames;

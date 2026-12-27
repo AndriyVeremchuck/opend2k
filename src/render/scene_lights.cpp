@@ -1,4 +1,5 @@
 #include "render/scene_lights.hpp"
+#include "render/building_light.hpp"
 
 #include "game/world.hpp"
 #include "render/building_dropin.hpp"
@@ -352,14 +353,17 @@ void SceneLights::update(const game::World& w, const SceneLight& light, double t
     showShroud_ = showShroud;
     if (time < workClock_ - 0.5 || time > workClock_ + 5) workLamps_.clear();  // the clock jumped (restart / load)
     workClock_ = time;
-    const float k = light.lamps;
+    const float k = 0.48f * light.lamps;
+
     for (int s = 0; s < int(w.sides().size()); ++s) {
         const auto& side = w.sides()[std::size_t(s)];
-        for (int i = side.firstBuilding; i >= 0; i = side.nextObject(i)) {
+        const float fade = s==w.mySide() ? homeLightFade(light.lamps) : buildingLightFade(light.lamps);
+        const float buildingK = 0.42f * light.lamps * fade;
+        for (int i = side.firstBuilding; buildingK > 0 && i >= 0; i = side.nextObject(i)) {
             const int ty = side.buildings[std::size_t(i)].type;
             const int re = redesigned && ty >= 0 && std::size_t(ty) < redesigned->size() ? (*redesigned)[std::size_t(ty)] : 0;
             beginObject(0x80000000u | (std::uint32_t(s & 7) << 20) | (std::uint32_t(i & 0xFFF) << 8));
-            addBuilding(w, s, i, k, time, anchors, re, light);
+            addBuilding(w, s, i, buildingK, time, anchors, re, light);
         }
         for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
             const auto& u = side.units[std::size_t(i)];
@@ -591,7 +595,8 @@ void SceneLights::addFlyer(const game::World& w, int s, int i, float k, double t
 
 float buildingGlow(const game::World& w, const formats::Templates& T, int s, int i, float lamps, double time,
                    bool dayPulse, int overlayBlink) {
-    if (lamps <= 0.001f || s < 0 || s >= int(w.sides().size())) return 0;
+    const float fade = s==w.mySide() ? homeLightFade(lamps) : buildingLightFade(lamps);
+    if (fade == 0.f || s < 0 || s >= int(w.sides().size())) return 0;
     const auto& side = w.sides()[std::size_t(s)];
     const auto& b = side.buildings[std::size_t(i)];
     if (!b.alive || b.state == 17 || (b.flags & 0x100006) || b.type < 0 || b.type >= formats::kMaxBuildingTypes) return 0;
@@ -652,7 +657,7 @@ float buildingGlow(const game::World& w, const formats::Templates& T, int s, int
         }
         k = k * (0.25f + 1.05f * p) + (side.powerPercent < 100 ? 0.25f : 0.6f) * std::clamp(1.0f - lamps, 0.0f, 1.0f) * p;
     }
-    return k;
+    return 0.52f * k * fade;
 }
 
 bool starportLanding(const game::World& w, const formats::Templates& T, int s, int i, double time, int lamps, LandingLights& out) {
@@ -749,7 +754,7 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
             anchored = true;
             for (const auto& an : tmp) {
                 // The lamp bead is on the model (and glows itself when emissive): a small halo hugging it.
-                flare(an.x, an.y, an.z, (redesigned ? 4.0f : 6.0f) * an.size, kWarm, (redesigned ? 0.6f : 0.9f) * std::max(kk, 0.2f),
+                flare(an.x, an.y, an.z, (redesigned ? 4.0f : 6.0f) * an.size, kWarm, (redesigned ? 0.6f : 0.9f) * kk,
                       redesigned ? 3.0f : 14.0f);
                 pool(an.x, an.y, std::max(6.0f, an.z * 0.5f), 54 * an.size, kWarm, 0.45f * kk * kB, 1.2f);
             }
@@ -799,7 +804,7 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
                     const auto& p = pads[std::size_t(q)];
                     const std::uint32_t c = q == n - 1 ? kRed : q % 3 == 2 ? kAmber : kGreen;
                     const float on = ll.on * (q == ll.lit - 1 ? ll.lastOn : 1.0f);
-                    flare(p.x, p.y, p.z, 4.5f * p.size, c, 0.95f * on * std::max(kk, 0.35f), 3.0f);
+                    flare(p.x, p.y, p.z, 4.5f * p.size, c, 0.95f * on * kk, 3.0f);
                 }
                 at(0.5f, 0.55f, ax, ay);
                 // (2D: half - the Light blend over the flat pad art washed it out.)
@@ -826,20 +831,20 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
         pool(ax, ay, 12, 76, kFlood, 0.5f * kk * kB, 1.4f);
         if (!anchored) {
             at(0.3f, 0.92f, ax, ay);
-            flare(ax, ay, 10, 6, kWarm, 0.85f * std::max(kk, 0.2f));
+            flare(ax, ay, 10, 6, kWarm, 0.85f * kk);
             at(0.7f, 0.92f, ax, ay);
-            flare(ax, ay, 10, 6, kWarm, 0.85f * std::max(kk, 0.2f));
+            flare(ax, ay, 10, 6, kWarm, 0.85f * kk);
         }
         at(0.82f, 0.25f, ax, ay);
-        flare(ax, ay, 36, 7, kRed, blink(time, 1.4f, 0.5f, ph) * std::max(kk, 0.25f));
+        flare(ax, ay, 36, 7, kRed, blink(time, 1.4f, 0.5f, ph) * kk);
         break;
     case kBrefinery:
         at(0.38f, 0.62f, ax, ay);
         pool(ax, ay, 14, 68, kGlowOrange, (0.45f + 0.12f * pulse(time, 2.3f, ph)) * kk * kB, 1.3f);
         at(0.88f, 0.2f, ax, ay);
-        flare(ax, ay, 34, 6, kRed, blink(time, 1.6f, 0.5f, ph) * std::max(kk, 0.25f));
+        flare(ax, ay, 34, 6, kRed, blink(time, 1.6f, 0.5f, ph) * kk);
         at(0.6f, 1.0f, ax, ay);
-        flare(ax, ay, 8, 5, kAmber, 0.8f * std::max(kk, 0.2f));
+        flare(ax, ay, 8, 5, kAmber, 0.8f * kk);
         break;
     case kBbarracks:
     case kBpalace:
@@ -847,15 +852,15 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
         pool(ax, ay, 10, kind == kBpalace ? 80 : 56, kWarm, 0.5f * kk * kB, 1.2f);
         if (!anchored) {
             at(0.35f, 0.94f, ax, ay);
-            flare(ax, ay, 9, 5.5f, kWarm, 0.8f * std::max(kk, 0.2f));
+            flare(ax, ay, 9, 5.5f, kWarm, 0.8f * kk);
             at(0.65f, 0.94f, ax, ay);
-            flare(ax, ay, 9, 5.5f, kWarm, 0.8f * std::max(kk, 0.2f));
+            flare(ax, ay, 9, 5.5f, kWarm, 0.8f * kk);
         }
         if (kind == kBpalace) {
             at(0.12f, 0.2f, ax, ay);
-            flare(ax, ay, 40, 6, kRed, blink(time, 1.8f, 0.5f, ph) * std::max(kk, 0.25f));
+            flare(ax, ay, 40, 6, kRed, blink(time, 1.8f, 0.5f, ph) * kk);
             at(0.88f, 0.2f, ax, ay);
-            flare(ax, ay, 40, 6, kRed, blink(time, 1.8f, 0.5f, ph + 0.5f) * std::max(kk, 0.25f));
+            flare(ax, ay, 40, 6, kRed, blink(time, 1.8f, 0.5f, ph + 0.5f) * kk);
         }
         break;
     case kBfactory: {
@@ -864,12 +869,12 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
         pool(ax, ay, 14, 92, kFlood, 0.55f * kk * kB, 1.5f);
         if (!anchored) {
             at(0.18f, 0.96f, ax, ay);
-            flare(ax, ay, 14, 6, kFlood, 0.85f * std::max(kk, 0.2f));
+            flare(ax, ay, 14, 6, kFlood, 0.85f * kk);
             at(0.82f, 0.96f, ax, ay);
-            flare(ax, ay, 14, 6, kFlood, 0.85f * std::max(kk, 0.2f));
+            flare(ax, ay, 14, 6, kFlood, 0.85f * kk);
         }
         at(0.85f, 0.22f, ax, ay);
-        flare(ax, ay, 34, 6, kRed, blink(time, 1.5f, 0.5f, ph) * std::max(kk, 0.25f));
+        flare(ax, ay, 34, 6, kRed, blink(time, 1.5f, 0.5f, ph) * kk);
         break;
     }
     case kBstarport: {
@@ -883,23 +888,23 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
             const float fx = 0.5f + 0.42f * std::cos(a), fy = 0.55f + 0.38f * std::sin(a);
             at(fx, fy, ax, ay);
             const float on = q == lit ? 1.0f : q == (lit + kN - 1) % kN ? 0.45f : 0.18f;
-            flare(ax, ay, 4, 5, kAmber, on * std::max(kk, 0.2f));
+            flare(ax, ay, 4, 5, kAmber, on * kk);
         }
         break;
     }
     case kBoutpost:
         at(0.5f, 0.3f, ax, ay);
-        flare(ax, ay, 38, 7, kRed, (0.25f + 0.75f * blink(time, 1.2f, 0.35f, ph)) * std::max(kk, 0.25f));
+        flare(ax, ay, 38, 7, kRed, (0.25f + 0.75f * blink(time, 1.2f, 0.35f, ph)) * kk);
         at(0.5f, 1.0f, ax, ay);
         pool(ax, ay, 10, 52, kWarm, 0.4f * kk * kB, 1.0f);
         at(0.25f, 0.85f, ax, ay);
-        flare(ax, ay, 10, 4.5f, kGreen, 0.7f * std::max(kk, 0.2f));
+        flare(ax, ay, 10, 4.5f, kGreen, 0.7f * kk);
         break;
     case kBresearch:
         at(0.5f, 0.6f, ax, ay);
         pool(ax, ay, 14, 64, kCyan, (0.4f + 0.1f * pulse(time, 3.0f, ph)) * kk * kB, 1.1f);
         at(0.5f, 0.92f, ax, ay);
-        flare(ax, ay, 10, 6, kCyan, 0.8f * std::max(kk, 0.2f));
+        flare(ax, ay, 10, 6, kCyan, 0.8f * kk);
         break;
     case kBrepair: {
         at(0.5f, 0.55f, ax, ay);
@@ -907,23 +912,23 @@ void SceneLights::addBuilding(const game::World& w, int s, int i, float k, doubl
         const float c[4][2] = {{0.12f, 0.15f}, {0.88f, 0.15f}, {0.12f, 0.92f}, {0.88f, 0.92f}};
         for (int q = 0; q < 4; ++q) {
             at(c[q][0], c[q][1], ax, ay);
-            flare(ax, ay, 4, 5, kGreen, (0.35f + 0.65f * blink(time, 1.0f, 0.5f, ph + q * 0.25f)) * std::max(kk, 0.2f));
+            flare(ax, ay, 4, 5, kGreen, (0.35f + 0.65f * blink(time, 1.0f, 0.5f, ph + q * 0.25f)) * kk);
         }
         break;
     }
     case kBsilo:
         at(0.5f, 0.8f, ax, ay);
-        flare(ax, ay, 16, 4.5f, kAmber, 0.7f * std::max(kk, 0.2f));
+        flare(ax, ay, 16, 4.5f, kAmber, 0.7f * kk);
         pool(ax, ay, 8, 34, kAmber, 0.25f * kk * kB, 0.6f);
         break;
     case kBwindtrap:
         at(0.5f, 0.75f, ax, ay);
         pool(ax, ay, 12, 50, kCyan, 0.35f * kk * kB, 0.9f);
-        flare(ax, ay, 20, 5, kCyan, 0.7f * std::max(kk, 0.2f));
+        flare(ax, ay, 20, 5, kCyan, 0.7f * kk);
         break;
     case kBturret:
         at(0.5f, 0.5f, ax, ay);
-        flare(ax, ay, 18, 4.5f, kRed, (0.4f + 0.6f * blink(time, 2.0f, 0.5f, ph)) * std::max(kk, 0.25f));
+        flare(ax, ay, 18, 4.5f, kRed, (0.4f + 0.6f * blink(time, 2.0f, 0.5f, ph)) * kk);
         break;
     default: break;
     }

@@ -230,7 +230,7 @@ public:
     bool slider(const SDL_FRect& r, const std::string& label, float& value);
     // Integer slider lo..hi (Left/Right step by 1); `valueText` is shown on the right.
     bool slider(const SDL_FRect& r, const std::string& label, int& value, int lo, int hi, const std::string& valueText);
-    bool choice(const SDL_FRect& r, const std::string& label, int& index, const std::vector<std::string>& options);
+    bool choice(const SDL_FRect& r, const std::string& label, int& index, const std::vector<std::string>& options, bool wrap = true);
     // Set the scroll offset to this once to reveal a restored selection.
     static constexpr float kShowSelected = -1.f;
     // Scrollable list; Up/Down change the selection while it has the focus. Returns the row

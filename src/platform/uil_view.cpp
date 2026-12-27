@@ -169,6 +169,11 @@ std::string OriginalUi::text(const std::string& key) const {
     out.reserve(v->size());
     for (char c : formats::lang::expandUibBreaks(*v, formats::lang::activeCodepage()))
         if (c != '\r') out += c;
+    // Resource strings have a known encoding. In particular CP1251
+    // "Ні" (CD B3) also parses as a single, unrelated UTF-8 character.
+    // Disambiguate before either the bitmap or the scalable font sees it.
+    if (formats::lang::activeCodepage() == 1251 && formats::lang::isUtf8(out))
+        return formats::lang::toUtf8(out, 1251);
     return out;
 }
 

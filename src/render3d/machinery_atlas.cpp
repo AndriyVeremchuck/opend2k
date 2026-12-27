@@ -188,7 +188,7 @@ void MachineryAtlas::prepareEffects(SDL_GPUCommandBuffer* cmd, ModelFrame& f, Po
     camera_.sun = f.sun;
     camera_.fogStart = f.fogStart;
     camera_.fogEnd = f.fogEnd;
-    sparks_->prepare(cmd, camera_, nullptr, flat_, [](float, float) { return false; });
+    sparks_->prepare(cmd, camera_, nullptr, flat_, [](float, float) { return false; }, {});
     workLights_.clear();
     for (const auto& l : sparks_->workshopLights()) {
         GridLight bulb{{l.x, l.z, l.y, l.radius}, {l.r, l.g, l.b, 0}};

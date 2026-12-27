@@ -19,7 +19,7 @@ SDL_Texture* gScreen = nullptr;
 struct TmUniforms {
     float exposure, peak, knee, bloomStrength;
     float bloomU, bloomV, inLinear, outLinear;
-    float desaturate, adjustOn, pad1, pad2;
+    float desaturate, adjustOn, casSharp, smaaLite;
     float brightness, contrast, gamma, saturation;  // DisplayAdjust
     float gradeDesat, gradeToe, gradeCool, gradeLift;  // Grade (all 0 = off)
 };
@@ -163,6 +163,8 @@ bool Hdr::compose(SDL_Texture* scene, int srcW, int srcH, SDL_Texture* bloom, fl
     u.inLinear = 0.0f;   // the scene holds sRGB-coded values (the renderer is an sRGB one)
     u.outLinear = 0.0f;  // sRGB-coded (EDR: extended above 1; presentCanvas decodes it)
     u.desaturate = 0.5f;
+    u.casSharp = grade.casSharp ? 1.f : 0.f;
+    u.smaaLite = grade.smaaLite ? 1.f : 0.f;
     if (grade.on()) {
         u.gradeDesat = grade.desaturate;
         u.gradeToe = std::max(grade.toe, 1e-4f);

@@ -145,7 +145,7 @@ public:
         std::int32_t key = -1;          // type + 1; -1 = slot not seen
         float facing = 0, turret = 0;   // 0..32 (32-way facing units, eased)
         float x = 0, y = 0;             // last drawn position (world px)
-        float treadDist = 0, dustDist = 0;
+        float treadDist = 0, dustDist = 0, damageAcc = 0;
         // Track marks: this vehicle's trail (Tread nodes; 0 = none yet / broken), the px driven and
         // the heading turned along it, the heading of its last node; while on rock / concrete the
         // newest point is held back (pend*) and only laid when the trail reaches sand again.
@@ -215,6 +215,7 @@ public:
         kFxTrail = 4,      // while airborne: smoke and a little flame behind it (burning debris)
         kFxLanded = 8,     // (internal) the landing effects ran
         kFxLateFade = 16,  // keeps c0 and fades out over the last quarter of its life (lying debris)
+        kFxRoofFire = 128, // project the rising tongue along the world wind in 3D
         kFxHot = 32,       // fire: the colour holds near c0 and cools late (colour lerp by t^2)
         kFxBlast = 64,     // part of a weapon blast the 3D cinematic particles redraw (Reimagined): the 3D
                            // renderer skips it while they run (its trail / landing puffs inherit the tag); also the
@@ -305,8 +306,9 @@ public:
         // building) - thrown-up earth and a flash rather than a fireball.
         // Smoke: a puff of the original's damage smoke (EX_SMOKE3) off a vehicle (scale = its health 0..1) or, armour
         // set, off a building's smoke point that feeds no fire (scale = its health).
-        enum Kind : std::uint8_t { Explosion, Impact, VehicleDeath, BuildingDeath, Muzzle, Tracer, Projectile, Artillery, Smoke, SelfDestruct, ScrapFire };
+        enum Kind : std::uint8_t { Explosion, Impact, VehicleDeath, BuildingDeath, Muzzle, Tracer, Projectile, Artillery, Smoke, SelfDestruct, ScrapFire, DeathHand, BombImpact };
         Kind kind = Explosion;
+        int pulse = 0; // 1 laser, 2 burst
         float x = 0, y = 0, z = 0;
         float scale = 1;    // Explosion: 0 small .. 1 medium, 2 big, 3 huge (x the type's size); death: 0..1 size
         bool sand = false;  // the ground there is sand (dust) rather than rock / concrete
@@ -616,6 +618,7 @@ private:
         int side = 0, index = 0, type = 0, tileX = 0, tileY = 0;
         int points = 0;
         BurnPoint pt[8];
+        bool emitting = false;    // roof points resolved this frame
         float hp = 1;             // health fraction (this frame)
         float scorch = 0;         // 0..1 soot on the ground, builds up while it burns
         bool alive = true;        // the building still stands (not dying / gone)
@@ -627,7 +630,7 @@ private:
     float detail_ = 1;
     // An EX_SMOKE3 / EX_FLAME event at drawn point (x, y): feeds the burning building's record;
     // false when no damaged building holds the point (a vehicle's smoke).
-    bool feedBurn(const game::World& w, float x, float y, bool flame);
+    bool feedBurn(const game::World& w, int side, float x, float y, bool flame, int site = -1);
     void updateBurns(const game::World& w, float dt, const Camera& cam, int viewW, int viewH, bool showShroud);
     void burnMarks();
     // Where point i of a site sits this frame (ground x / y, height): the model's fx_fire anchors, else
@@ -635,7 +638,7 @@ private:
     // card, 2D: the same drawn point, split into ground + height inside the footprint).
     void burnPlace(const game::World& w, const BurnSite& s, int i, float& gx, float& gy, float& z) const;
     // One flame tongue leaving (x, y, z): s = size (1 = a building's medium fire).
-    void flameLick(float x, float y, float z, float s, float lean);
+    void flameLick(float x, float y, float z, float s, float lean, bool roof = false);
     // EX_REF: a refinery's chimneys vent (one burst per unloaded blob) and smoke while it works.
     static constexpr int kMaxVents = 8;  // chimney tops per refinery
     struct RefineryVent {
@@ -799,7 +802,7 @@ private:
     void landed(const Particle& p);
     void spawnMuzzle(WeaponClass c, float x, float y, float z, float dx, float dy, int house, float scale = 1.f,
                      FlashSource source = {});
-    void spawnTracer(float x, float y, float z, float tx, float ty, float tz);
+    void spawnTracer(float x, float y, float z, float tx, float ty, float tz, int pulse);
     void spawnShot(const game::World& w, const game::ShotEvent& e, WeaponClass c);
     std::uint32_t lastShotTick_ = 0;  // shot log processed up to this game tick
     void spawnImpact(const game::World& w, const TileAtlas& atlas, float x, float y, float z, float scale);

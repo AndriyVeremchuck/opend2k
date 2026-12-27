@@ -1,3 +1,4 @@
+#include "game/specialists.hpp"
 // Object pools, the model tick and the UpdateUnit state machine.
 // References: ModelUpdate 0x458e90, UpdateUnit 0x497b90, UnitAdjustState 0x49deb0,
 // ProcessOrder 0x457810, CSide pool 0x46b990/0x46bd40/0x46bd60/0x46bdb0.
@@ -6,10 +7,14 @@
 // computer player in ai.cpp. Palace weapons and the ornithopter air strike are at the end.
 
 #include "game/world.hpp"
+#include "game/mortar.hpp"
+#include "game/detection.hpp"
+#include "game/fog.hpp"
 #include "game/map_policy.hpp"
 #include <stdexcept>
 
 #include "game/geometry.hpp"
+#include "game/air_defence.hpp"
 #include "game/tables.hpp"
 
 #include <algorithm>
@@ -417,7 +422,7 @@ const Building* World::selectedBarrelBuilding(int side) const {
 }
 
 // The order part of the battlefield click handler 0x4433a0 (mode 0) for `side`; see world.hpp.
-SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool forceMove) {
+SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool forceMove, bool fog) {
     const int tx = px >> 5, ty = py >> 5;
     if (!inBounds(tx, ty) || side < 0 || side >= kMaxSides) return SmartOrder::None;
     Side& s = sides_[side];
@@ -468,9 +473,26 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
     Unit* target = getUnitOnTile(px, py, us, ui, skipCloaked);
     if (target && ((target->flags & kExcluded) || ((target->flags & kCloaked) && diplomacy(side, us) != 0)))
         target = nullptr;
+    // Match the attack cursor. A right click on an unseen unit must
+    // not acknowledge a target that the simulation drops next tick.
+    if (target && !multiplayer() && side == mySide() && diplomacy(side, us) == 1) {
+        if ((target->flags & kNotDrawn) || unitIsHiddenStealth(*target)) target = nullptr;
+        else if (fog) {
+            FogOfWar sight;
+            sight.updateSight(*this, side);
+            if (sight.hidesUnit(*this, *target)) target = nullptr;
+        }
+    }
     if (target) {
+        if (us == side && !forceAttack && !forceMove && canGuardHarvester(side,*target) &&
+            orderPerimeter(side,tx,ty)) {
+            target->flicker=7;
+            respond(0);
+            return SmartOrder::Perimeter;
+        }
         if ((us == side || diplomacy(side, us) == 0) && !forceAttack) return SmartOrder::Friendly;
         if (anyUnits) {
+            if (!multiplayer() && side == mySide() && !forceMove && !anySelected(armed)) return SmartOrder::None;
             target->flicker = 7;  // SetUnitToFlicker 0x49f310
             respond(1);
             // Alt on another side's infantry with a crusher selected and a drivable cell:
@@ -480,7 +502,9 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
                 forSelected(alive, [&](int i) { orderMove(side, i, tx, ty); });
                 return SmartOrder::Move;
             }
-            forSelected(armed, [&](int i) { orderAttackUnit(side, i, us, ui); });  // 0x4596f0
+            // A direct click replaces any automatic sweep for every eligible member.
+            const auto group = orderGroup(side, armed);
+            for (int i : group) orderAttackUnit(side, i, us, ui);
             return SmartOrder::AttackUnit;
         }
         const Building* turret = selectedBarrelBuilding(side);
@@ -518,12 +542,14 @@ SmartOrder World::smartOrder(int side, int px, int py, bool forceAttack, bool fo
         auto canAttack = [&](const Unit& u) {
             const int beh = unitTemplate(u).specialBehavior;
             if (u.state == UnitState::Dead || beh == behaviour::kHarvester || beh == behaviour::kMcv ||
-                beh == behaviour::kThumper)
+                (beh == behaviour::kThumper && !mortar::armed(rules_.templates->bin,unitTemplate(u))))
                 return false;
             return side != bs || (beh != behaviour::kEngineer && beh != behaviour::kSaboteur);
         };
         b.flicker = 7;
-        forSelected(canAttack, [&](int i) { orderAttackBuilding(side, i, bs, bi); });
+        // A direct click replaces any automatic sweep for every eligible member.
+        const auto group = orderGroup(side, canAttack);
+        for (int i : group) orderAttackBuilding(side, i, bs, bi);
         respond(1);
         return SmartOrder::AttackBuilding;
     }
@@ -572,7 +598,10 @@ void World::processOrder(const Order& o) {
     case Order::QueueBuilding:
     case Order::UnqueueBuilding: constructionOrder(o); return;
     case Order::BuildingCancel: buildingCancel(o.side, o.x); return;
-    case Order::PlaceBuilding: placeBuilding(o.side, o.targetIndex, o.x, o.y); return;
+    case Order::PlaceBuilding:
+        // Scripts use a real side here. Only local placement writes 8..11.
+        placeBuilding(o.side, o.targetIndex, o.x, o.y,
+                      !multiplayer() && o.side == mySide() && o.targetSide >= 8 && o.targetSide <= 11 ? o.targetSide - 8 : 0); return;
     case Order::UnitPick:
     case Order::UnitCancel:
     case Order::AutoAdd:
@@ -589,6 +618,7 @@ void World::processOrder(const Order& o) {
     case Order::BuildingAttackBuilding:  // case 0xc (order 0x1f)
         processBuildingAttackOrder(o);
         return;
+    case Order::AttackAll: startSweep(o); return;
     case Order::AttackMove: processAttackMoveOrder(o); return;  // not original (attack_move.cpp)
     case Order::QueueOrder: processQueueOrder(o); return;      // not original (order_queue.cpp)
     case Order::GiveUnits: processGiveUnits(o); return;        // not original (transfer.cpp)
@@ -611,6 +641,88 @@ void World::processOrder(const Order& o) {
     if ((o.kind == Order::DockRefinery || o.kind == Order::RepairUnit) && o.targetIndex != kNoIndex &&
         (o.targetIndex < 0 || o.targetIndex >= sides_[o.side].poolSize()))
         return;
+    // Local games share one ordered list per side. Waiting does not cancel
+    // the vehicle's current orders. A subsequent player command wins.
+    if (towerBonus_ && !assigningRepair_) {
+        auto matches = [&](const RepairTicket& t) {
+            return t.side == o.side && t.index == u->index;
+        };
+        if (o.kind == Order::RepairUnit) {
+            const auto& t = unitTemplate(*u);
+            if (!unitCanTakeOrders(u, false) || t.isInfantry || u->health <= 0 ||
+                u->health >= int(t.hitPoints) || (u->flags & kFlying) ||
+                t.specialBehavior == behaviour::kSandworm || u->state == UnitState::Dead) return;
+            const bool automatic = o.x == Order::kAutomaticRepair && o.side == mySide();
+            auto it = std::find_if(repairs_.begin(), repairs_.end(), matches);
+            if (it == repairs_.end() || it->born != u->bornTick) {
+                if (it != repairs_.end()) repairs_.erase(it);
+                repairs_.push_back({o.side, u->index, u->bornTick, automatic});
+            }
+            else if (!automatic) it->automatic = false;
+            return;
+        }
+        if (!repairs_.empty() && !dispatchingQueue_) std::erase_if(repairs_, matches);
+    }
+    const bool detour = o.kind == Order::RepairUnit && o.x == Order::kAutomaticRepair &&
+                        !multiplayer() && o.side == mySide();
+    if (detour) {
+        if (!unitCanTakeOrders(u, false) || unitTemplate(*u).isInfantry ||
+            std::int64_t(u->health) * 4 >= unitTemplate(*u).hitPoints) return;
+        // A sale or destruction can precede this order in the same tick.
+        int dockX = 0, dockY = 0;
+        if (!nearestBuildingWithBehaviour(u->blockFromX, u->blockFromY, o.side,
+                                          building_behaviour::kRepairPad, dockX, dockY, true)) return;
+        // Keep the player's destination before later Shift steps. Combat
+        // excursions below replace temporary targets with the original route.
+        bool guard = u->state == UnitState::Guarding;
+        bool post = guard;
+        int kind = guard || u->state == UnitState::Moving ? Order::Move : -1;
+        int x = guard ? u->rememberX : u->targetX, y = guard ? u->rememberY : u->targetY;
+        int targetSide = 0, targetIndex = kNoIndex;
+        if (u->state == UnitState::AttackingTile) kind = Order::AttackTile;
+        if ((u->state == UnitState::AttackingUnit || u->state == UnitState::AttackingBuilding) &&
+            u->enemyIndex != kNoIndex && diplomacy(o.side, u->enemySide) == 1) {
+            kind = u->state == UnitState::AttackingUnit ? Order::AttackUnit : Order::AttackBuilding;
+            targetSide = u->enemySide;
+            targetIndex = u->enemyIndex;
+            x = y = 0;
+        }
+        for (const auto& m : attackMoves_) {
+            if (m.side != o.side || m.unit != o.unitIndex) continue;
+            targetSide = 0;
+            targetIndex = kNoIndex;
+            kind = -1;
+            guard = m.phase == AttackMove::ReturnGuard || m.phase == AttackMove::CoverGuard;
+            post = guard || m.phase == AttackMove::ReturnIdle || m.phase == AttackMove::CoverIdle;
+            if (m.phase <= 1 || m.phase == AttackMove::ReturnAttackMove || m.phase == AttackMove::AssistAttackMove)
+                kind = Order::AttackMove;
+            else if (post || m.phase == AttackMove::ReturnMove || m.phase == AttackMove::AssistMove)
+                kind = Order::Move;
+            x = m.destX;
+            y = m.destY;
+            break;
+        }
+        if (!unitAdjustState(*u, UnitState::MovingToRepairPad)) return;
+        const int available = kMaxQueuedOrders - queuedOrderCount(o.side, o.unitIndex);
+        // A veteran with a living squad rejoins its moving centre after
+        // repair. Never displace explicit follow-up commands from the player.
+        if (veteranRank(*u) > 0 && squadCentre(*u)) kind = -1;
+        if (kind >= 0 && inBounds(x, y) && available > 0 &&
+            (post || kind != Order::Move || x != u->blockToX || y != u->blockToY)) {
+            // The pad takes even a stationary defender away from home.
+            // Walk back before resuming guard, ahead of later Shift orders.
+            if (guard && available >= 2)
+                orderQueue_.insert(orderQueue_.begin(), QueuedOrder{o.side, o.unitIndex, u->type, Order::Guard, x, y});
+            orderQueue_.insert(orderQueue_.begin(), QueuedOrder{o.side, o.unitIndex, u->type, kind, x, y, targetSide, targetIndex});
+        }
+        u->oldState = UnitState::None;
+        u->repairPadIndex = o.targetIndex;
+        u->enemyIndex = kNoIndex;
+        u->maneuver = {};
+        cancelAttackMove(o.side, o.unitIndex);
+        return;
+    }
+    u->maneuver = {};
     if (!attackMoves_.empty()) cancelAttackMove(o.side, o.unitIndex);  // a new order ends an attack-move
     if (!orderQueue_.empty() && !dispatchingQueue_) cancelQueuedOrders(o.side, o.unitIndex);  // ... and a Shift list
     if (o.kind == Order::DockRefinery) {  // case 4 (0x17): harvesters go to the given refinery
@@ -686,7 +798,7 @@ void World::processOrder(const Order& o) {
                 u->oldState = UnitState::None;
                 u->byte29 = vars().devastatorExplodeDelay;
             }
-        } else if (beh == behaviour::kThumper) {
+        } else if (beh == behaviour::kThumper && !mortar::armed(rules_.templates->bin,unitTemplate(*u))) {
             if (unitAdjustState(*u, UnitState::Thumpering)) u->oldState = UnitState::None;
         } else if (beh == behaviour::kSaboteur && !(u->flags & kStealth)) {
             u->flags |= kStealth;
@@ -760,14 +872,115 @@ void World::processOrder(const Order& o) {
 // ---------------------------------------------------------------------------------------
 // Tick
 
-void World::tick() {
+#include "game/tornado.inc"
+
+// Local campaign fortifications. Use map templates (including variants) and
+// normal placement. A side that lost its base cannot come back from the dead.
+void World::localDefences(int step) {
+    if (gameEndState()!=GameEnd::None || (!towerBonus_ && !modernAi_)) return;
+    const auto& T=rules_.templates->bin;
+    for (int s=0; s<kMaxSides; ++s) {
+        auto& S=sides_[s];
+        if (!ai_[s].enabled() || isHuman(s) || diplomacy(s,mySide())!=1) continue;
+        auto& sites=ruins_[s];
+        auto& wait=rebuildWait_[s];
+        wait=std::max(0,wait-step);
+        if (gameTicks_!=1 && (wait || sites.empty() || gameTicks_%20)) continue;
+        bool base=false, yard=false, refinery=false;
+        std::vector<int> turrets;
+        for (int i=S.firstBuilding; i>=0; i=S.nextObject(i)) {
+            const auto& b=S.buildings[i];
+            if (b.state==17 || !b.alive || b.health<=0 || (b.flags & building_flags::kSelling)) continue;
+            const auto kind=buildingTemplate(b).specialBehavior;
+            if (kind==building_behaviour::kTurret) turrets.push_back(i);
+            else if (kind!=building_behaviour::kWall && kind!=building_behaviour::kConcrete) base=true;
+            yard |= kind==building_behaviour::kConstructionYard;
+            refinery |= kind==building_behaviour::kRefinery;
+        }
+        if (!base) { sites.clear(); continue; }
+        if (gameTicks_==1 && !turrets.empty()) {
+            int small=-1, large=-1;
+            const auto mask=T.buildings[S.buildings[turrets.front()].type].ownerHouse;
+            for (int t=0;t<T.buildingCount;++t) {
+                const auto& bt=T.buildings[t];
+                if (bt.specialBehavior!=building_behaviour::kTurret || bt.ownerHouse!=mask) continue;
+                const auto name=rules_.templates->buildingName(t);
+                if (name.ends_with("MEDIUM GUN TURRET")) small=t;
+                if (name.ends_with("LARGE GUN TURRET")) large=t;
+            }
+            if (small<0 || large<0 || T.buildings[small].tilesOccupiedAll!=T.buildings[large].tilesOccupiedAll) continue;
+            const int target=(13*int(turrets.size())+5)/10;
+            const auto original=turrets.size();
+            for (int r=1;r<=6 && int(turrets.size())<target;++r)
+                for (size_t k=0;k<original && int(turrets.size())<target;++k) {
+                    const auto& anchor=S.buildings[turrets[k]];
+                    for (int dx=-r;dx<=r && int(turrets.size())<target;++dx)
+                        for (int dy=-r;dy<=r && int(turrets.size())<target;++dy) {
+                            const int x=anchor.tileX+dx,y=anchor.tileY+dy;
+                            if (std::max(std::abs(dx),std::abs(dy))!=r || y<1 || !inBounds(x,y) ||
+                                (cell(x,y).flags & cell_flags::kOccupied) || !canPlaceBuilding(s,small,x,y)) continue;
+                            const int id=addBuilding(s,small,x,y,true,true);
+                            if (id>=0) turrets.push_back(id);
+                        }
+                }
+            int guns=0;
+            for (int i:turrets) guns+=S.buildings[i].type==small;
+            const int desired=int(turrets.size()+1)/2;
+            for (int i:turrets) {
+                auto& b=S.buildings[i];
+                if (guns==desired) break;
+                if (b.type!=(guns>desired?small:large)) continue;
+                const auto hp=buildingTemplate(b).hitPoints;
+                --S.buildingsExistPerGroup[buildingTemplate(b).buildingGroup];
+                --S.buildingsBuiltPerType[b.type];
+                b.type=guns>desired?large:small;
+                ++S.buildingsBuiltPerType[b.type];
+                ++S.buildingsExistPerGroup[buildingTemplate(b).buildingGroup];
+                guns+=b.type==small?1:-1;
+                const auto& t=buildingTemplate(b);
+                b.health=int((std::int64_t(b.health)*t.hitPoints+hp/2)/std::max(1,int(hp)));
+                b.reloadDelay=t.primaryWeaponLongDelay;
+                b.turretTurnDelay=t.barrelRotationSpeed;
+            }
+            updateIcons(s);
+        }
+        int best=-1, priority=-1;
+        for (int j=0;j<int(sites.size()); j+=3) {
+            const int type=sites[j], x=sites[j+1], y=sites[j+2];
+            if (y<1 || !canPlaceBuilding(s,type,x,y)) continue;
+            const auto& t=T.buildings[type];
+            const int score=(!yard && t.specialBehavior==building_behaviour::kConstructionYard)?6:
+                (!refinery && t.specialBehavior==building_behaviour::kRefinery)?5:
+                (t.powerConsumption<0 && economy(s).powerPercent<100)?4:
+                t.specialBehavior==building_behaviour::kTurret?3:t.specialBehavior==building_behaviour::kWall?1:2;
+            if (score>priority) { best=j; priority=score; }
+        }
+        if (best>=0 && addBuilding(s,sites[best],sites[best+1],sites[best+2],true,true)>=0) {
+            sites.erase(sites.begin()+best,sites.begin()+best+3);
+            wait=180000;
+        }
+    }
+}
+
+void World::tick(int weatherHz) {
+    extUi_.strikeX = extUi_.strikeY = -1;
+    extUi_.missileTicks = -1;
+    extUi_.strikeSide = -1;
+    if (shieldLeft_ > 0) --shieldLeft_;
     ++gameTicks_;  // main loop 0x449a5e: before the model update
+    specialists::service(*this);
     sounds_ = std::move(uiSounds_);  // speech of UI clicks since the last tick
     uiSounds_.clear();
     transfers_.clear();
     std::erase_if(wormMeals_, [&](const WormMeal& e) { return gameTicks_ - e.tick > kShotEventTicks; });
     std::erase_if(shots_, [&](const ShotEvent& e) { return e.tick + std::uint32_t(e.delay) + kShotEventTicks < gameTicks_; });
     if (mp_.active) applyMpRules();  // lobby rules: no frontend setting can change them
+    if (!multiplayer() && (weatherHz > 0 || modernAi_ || towerBonus_)) {
+        const auto hz = std::max(1, weatherHz > 0 ? weatherHz : 20);
+        const auto clock = std::uint64_t(gameTicks_) * 600;
+        localDefences(int(clock / hz - (clock - 600) / hz));
+        if (towerBonus_ && (gameTicks_==1 || (!salvage_.empty() && gameTicks_%10==0))) desertEconomy();
+    }
     if (timerValue_ != -1) --timerValue_;  // _gTimerValue
     for (int s = 0; s < kMaxSides; ++s)    // DoAI FUN_0041b610 for every enabled CAI
         if (ai_[s].enabled()) aiUpdate(s);
@@ -783,18 +996,51 @@ void World::tick() {
     orders_.clear();
     if (modernMovement_) modernIndexVehicles();  // not original: Modern movement's cell index
     for (const auto& o : orders) processOrder(o);
+    if (!repairs_.empty()) dispatchRepairs();
     updateOrderQueues();  // not original: Shift-queued orders (idle units start their next step)
     if (!formationBatch_.empty()) applyModernFormations();  // not original: Modern group moves
     updateCheats();  // not original: free cheat deliveries waiting for a delivery slot
     updateRally();   // not original: units that left a factory with a rally point
+    // Pauses consume no ticks. Carry fractional clock steps at 35, 45 and 55 Hz.
+    // Modern headless worlds use the simulation default of 20 Hz.
+    if (!multiplayer() && (weatherHz > 0 || atreidesDrops_ >= 0 || modernMovement_ || tornado_.age || weatherTime_ >= 0)) {
+        const int hz = weatherHz > 0 ? weatherHz : 20;
+        const auto elapsed = std::uint64_t(gameTicks_ - 1) * 600;
+        const int step = int((elapsed + 600) / hz - elapsed / hz);
+        if (weatherTime_ < 0) weatherTime_ = int((elapsed / hz) % Tornado::period);
+        weatherTime_ += step;
+        const bool due = weatherTime_ >= Tornado::period;
+        if (due) weatherTime_ -= Tornado::period;
+        // Eight seconds of motion at 20 weather steps/s. The saved clock also
+        // carries fractional steps across speed changes and save/load.
+        // Opening missions can finish well before 10 minutes. Cross the
+        // odd-minute marks of the existing saved clock, including after a speed
+        // change. The ten-minute supply trigger below remains independent.
+        const bool opening = !skirmish && rulesExt().openingMission >= 1 && rulesExt().openingMission <= 4;
+        constexpr int minute = 60 * 600;
+        const int phase = weatherTime_ % (2 * minute);
+        const bool stormDue = opening ? (phase >= minute && phase - step < minute) : due;
+        if (stormDue) updateTornado();
+        else if (tornado_.age) {
+            const int steps = weatherTime_/30 - (weatherTime_-step)/30;
+            for (int i=0; i<steps && tornado_.age; ++i) updateTornado();
+        }
+        // Reuse the saved ten-minute clock, independent of storm placement.
+        if (atreidesDrops_ >= 0 && gameEndState() == GameEnd::None) {
+            if (due) ++atreidesDrops_;
+            if (atreidesDrops_) sendAtreidesWave();
+        }
+    }
     updateAttackMoves();  // not original: attack-moving units engage / resume / guard
     if (pushInfantry_) updatePendingPlacements();  // not original: "Building placement: Push infantry"
     modelUpdate();
+    if (!fireAlerts_.empty()) respondToFire();
+    if (!multiplayer() && (gameTicks_ & 3) == 0) spreadAutomaticFire();
     updateBuildingRepair();  // FUN_0044a9f0
     updatePower();           // FUN_0044aae0
     updateStorage();         // FUN_0044abe0
     revealUnitsSlice();      // FUN_0044cff0
-    updateProduction();      // FUN_004467e0
+    updateProduction(weatherHz > 0 ? weatherHz : 20);      // FUN_004467e0
     Side& s = sides_[gameTicks_ & 7];
     if (s.participates) {
         updatePickupQueue(s);  // FUN_0046d180
@@ -854,19 +1100,34 @@ void World::freeBuilding(Side& side, Building& b) {
         addCash(side.id, static_cast<std::int32_t>(v >> 1));
     }
     if (veterancy_) detachShots(side, b.index);
+    // Do not resume a suspended attack on an unrelated replacement in the same pool slot.
+    if (!multiplayer() && !orderQueue_.empty())
+        std::erase_if(orderQueue_, [&](const QueuedOrder& q) {
+            return q.kind == Order::AttackBuilding && q.targetSide == side.id && q.targetIndex == b.index;
+        });
     side.freeObject(b.index);
     updateIcons(side.id);
 }
 
 void World::freeUnit(Side& side, Unit& u) {
     const auto& t = unitTemplate(u);
-    if (t.specialBehavior == behaviour::kHarvester) --side.harvesterCount;
+    if (t.specialBehavior == behaviour::kHarvester) {
+        --side.harvesterCount;
+        std::erase_if(attackMoves_, [&](const AttackMove& r) {
+            return r.phase == AttackMove::Escort && r.side == side.id && r.leashX == u.index;
+        });
+    }
     else if (t.specialBehavior == behaviour::kCarryall && !(u.flags & 0x800)) --side.carryallCount;
     if (t.specialBehavior == behaviour::kCarryall) --side.carryallsAlive;
     if (!attackMoves_.empty()) cancelAttackMove(side.id, u.index);  // not original (attack_move.cpp)
     u.state = UnitState::None;
     --side.unitsExistPerType[u.type];
     if (veterancy_) detachShots(side, u.index);
+    if (!multiplayer() && !orderQueue_.empty())
+        std::erase_if(orderQueue_, [&](const QueuedOrder& q) {
+            return (q.side == side.id && q.unit == u.index) ||
+                   (q.kind == Order::AttackUnit && q.targetSide == side.id && q.targetIndex == u.index);
+        });
     side.freeObject(u.index);
 }
 
@@ -931,6 +1192,8 @@ bool World::unitAdjustState(Unit& u, UnitState ns) {
 // UpdateUnit 0x497b90
 
 bool World::updateUnit(Unit& u) {
+    // Ground units keep their occupancy and orders while suspended.
+    if (tornado_.lift && u.posZ > 0 && !(u.flags & kExcluded) && u.state != UnitState::Dead) return true;
     const auto& t = unitTemplate(u);
     const int sideId = u.side;
     const int idx = u.index;
@@ -986,7 +1249,10 @@ bool World::updateUnit(Unit& u) {
             if (kind == SlotKind::Unit) {
                 const Unit& e = es.units[u.enemyIndex];
                 drop = e.state == UnitState::Dead ||
-                       ((e.flags & 0x400104) && diplomacy(sideId, u.enemySide) != 0) ||
+                       (!multiplayer() && sideId == mySide() && diplomacy(sideId, u.enemySide) == 1 &&
+                        ((e.flags & kNotDrawn) || unitIsHiddenStealth(e))) ||
+                       ((e.flags & 0x400104) && diplomacy(sideId, u.enemySide) != 0 &&
+                        !(tactics::airDefender(*this, u) && tactics::hostileAircraft(*this, sideId, e))) ||
                        ((e.flags & kCarried) && !(e.flags & kFlying));
             } else if (kind == SlotKind::Building) {
                 drop = es.buildings[u.enemyIndex].state == 17;
@@ -1043,11 +1309,79 @@ bool World::updateUnit(Unit& u) {
         u.flags &= ~kFired;
     }
 
+    const int fieldOrder = fieldPhase(u);
+    if ((fieldOrder == AttackMove::Ambush || fieldOrder == AttackMove::Sector) && u.state == UnitState::Idle)
+        return true; // hold fire until the squad trigger or a confirmed contact in its zone
+    if (fieldOrder == AttackMove::Reverse && u.state == UnitState::Moving) {
+        // Both pathfinders steer along the direction of travel. Flip the
+        // hull, not the velocity, and keep the gun independent of steering.
+        if (!u.reloadDelay) unitAutoTarget(u);
+        const int turret = u.facingTurret, aim = u.facingTurretTarget;
+        const auto delay = u.turretTurnDelay;
+        u.facing = (u.facing+16)&31;
+        const bool moving = moveUnit(u);
+        u.facing = (u.facing+16)&31;
+        u.facingTurret = turret;
+        u.facingTurretTarget = aim;
+        u.turretTurnDelay = delay;
+        if (!moving) unitAdjustState(u,UnitState::Idle);
+        return true;
+    }
+    if (mortar::armed(rules_.templates->bin,t)) {
+        // Recover campaign soldiers deployed as lures in older saves.
+        if (u.state==UnitState::Thumpering) {
+            unitAdjustState(u,UnitState::Idle);
+            u.oldState=UnitState::None;
+            u.enemyIndex=kNoIndex;
+        }
+        // Finish a burst before automatic evasive movement interrupts it.
+        // Pending rounds already live in the saved bullet pool.
+        if (u.reloadDelay && u.lastFired<=3 && !u.posSteps &&
+            (u.state==UnitState::Moving || u.state==UnitState::Idle || u.state==UnitState::Guarding ||
+             u.state==UnitState::AttackingUnit || u.state==UnitState::AttackingBuilding)) {
+            const auto& team=sides_[u.side];
+            for (int i=team.firstBullet;i>=0;i=team.nextObject(i)) {
+                const auto& b=team.bullets[i];
+                if (b.delay>0 && b.type==t.primaryWeapon && b.firerIndex==u.index) return true;
+            }
+        }
+        // Ordinary march: aim at a ground contact only at a tile boundary.
+        // Keep the route intact and keep walking while the tube reloads.
+        if (u.side==mySide() && u.state==UnitState::Moving && !u.posSteps && !u.reloadDelay &&
+            u.oldState==UnitState::None && !u.maneuver.until && !isAttackMoving(u.side,u.index) &&
+            (u.targetX!=u.blockFromX || u.targetY!=u.blockFromY)) {
+            int x=0,y=0,es=0,ei=kNoIndex;
+            const int px=fixToPixel(u.posX),py=fixToPixel(u.posY);
+            if (findNearestEnemy(px,py,u.side,0,x,y,es,ei,t.primaryWeapon,t.secondaryWeapon,
+                                 false,false,false,veteranBonuses(u).range) && (px!=x || py!=y)) {
+                fireAt(u,x,y,es,ei,1);
+                return true;
+            }
+        }
+    }
+
+    // Atreides batteries make space during reload. Never initiate a sidestep
+    // on a march, while handling a scripted destination or a repair order.
+    if (!multiplayer() && (u.side == mySide() ||
+        (opponentHouse(u.side) == 0 && (u.maneuver.until || u.state == UnitState::Guarding ||
+            u.state == UnitState::Idle || u.state == UnitState::AttackingUnit))) && tacticalStep(u)) return true;
     switch (u.state) {
     case UnitState::Idle: updateIdle(u); break;
     case UnitState::Guarding: updateGuarding(u); break;
     case UnitState::AttackingUnit:
     case UnitState::AttackingBuilding:
+        // A temporary response or an attack-move may already have a ground
+        // target. Cover a flyby without discarding its target, route or post.
+        if (modernMovement_ && !u.posSteps && !u.reloadDelay && u.side == mySide() &&
+            t.isInfantry && tactics::airDefender(*this,u) && isAttackMoving(u.side,u.index)) {
+            const Unit* current = unit(u.enemySide,u.enemyIndex);
+            if (!current || !(current->flags & kFlying)) {
+                if (const auto* air = tactics::intercept(*this,u)) {
+                    fireAt(u, fixToPixel(air->posX), fixToPixel(air->posY), air->side, air->index, 1);
+                    break;
+                }
+            }
+        }
         if (u.posSteps != 0) {
             if (canFireOnTheMove(u)) aimOnTheMove(u);  // not original: "Firing on the move: On" (Slon)
             moveUnit(u);
@@ -1169,6 +1503,35 @@ void World::updateIdle(Unit& u) {
 // UpdateUnit case 1 (Guarding). RememberPos is the guard post.
 void World::updateGuarding(Unit& u) {
     const auto& t = unitTemplate(u);
+    if (!multiplayer() && u.side == mySide()) {
+        // A guard can fire at anything in reach. Only a fire alert can
+        // temporarily send it off the post to counter a distant battery.
+        u.targetX = u.rememberX;
+        u.targetY = u.rememberY;
+        if (u.posSteps || u.blockFromX != u.rememberX || u.blockFromY != u.rememberY) {
+            u.enemyIndex = kNoIndex;
+            u.enemySide = 0xff;
+            if (moveUnit(u)) return;
+        }
+        if (u.enemyIndex != kNoIndex || (gameTicks_ & 7) == (unsigned(u.index) & 7)) {
+            if (!unitAutoTarget(u)) {
+                u.enemyIndex = kNoIndex;
+                u.enemySide = 0xff;
+                idleTurretWander(u);
+            }
+        }
+        return;
+    }
+    // Ground guard logic uses a pursuit leash. Aircraft get a stationary
+    // interception instead, with the same range check on both sides.
+    if (u.enemyIndex != kNoIndex && !u.posSteps && tactics::airDefender(*this,u)) {
+        const Unit* target = unit(u.enemySide, u.enemyIndex);
+        if ((target && (target->flags & kFlying)) ||
+            (!u.reloadDelay && (gameTicks_ & 7) == (unsigned(u.index) & 7) && tactics::intercept(*this,u))) {
+            if (!unitAutoTarget(u)) u.enemyIndex = kNoIndex;
+            return;
+        }
+    }
     const int enemy = u.enemyIndex;
     // Modern movement (not original): a modern vehicle has posSteps 1 for its whole drive, not
     // just mid tile step, so the original's "finish the step towards the post" branch below ran
@@ -1182,7 +1545,8 @@ void World::updateGuarding(Unit& u) {
             // Tile distance from pixel positions, truncated toward zero.
             const int dx = (u.posX - e->posX) / 32 / 65536, dy = (u.posY - e->posY) / 32 / 65536;
             const int epx = e->posX / 65536, epy = e->posY / 65536;
-            if (static_cast<std::uint32_t>(dx * dx + dy * dy) < 36 &&
+            const int leash = detection::guardTiles(*this, u);
+            if (dx * dx + dy * dy < leash * leash &&
                 unitTemplate(*e).specialBehavior != behaviour::kSandworm) {
                 // Modern movement (not original): no chase the leash would cut short (modernGuardCanReach) -
                 // an enemy beyond a ridge is shot from here while in range, else let go.
@@ -1219,9 +1583,9 @@ void World::updateGuarding(Unit& u) {
         moveUnit(u);
         return;
     }
-    // Chase enemies within 192 px of the guard post (map rule guardModeRadius).
+    const auto guardRange = detection::searchRange(*this, u, rulesExt().guardModeRadius);
     int ex = 0, ey = 0, es = 0, ei = kNoIndex;
-    if (findNearestEnemy(u.rememberX * 32 + 16, u.rememberY * 32 + 16, u.side, rulesExt().guardModeRadius, ex, ey, es,
+    if (findNearestEnemy(u.rememberX * 32 + 16, u.rememberY * 32 + 16, u.side, guardRange, ex, ey, es,
                          ei, t.primaryWeapon,
                          t.secondaryWeapon, false, false, true) &&
         // (Modern movement, not original: no chase the leash would cut short - it looped for ever)
@@ -1343,6 +1707,13 @@ bool World::updateDead(Unit& u) {
             cell(u.blockFromX, u.blockFromY).flags &= ~(0x20u << u.cellspotFrom);
             if (u.flags & kBlockToMarked) cell(u.blockToX, u.blockToY).flags &= ~(0x20u << u.cellspotTo);
         }
+        // The casualty's tile is only free now, after its death animation.
+        // Resolve the reserve move after all sides have updated.
+        if (modernMovement_ && !multiplayer() && u.side == mySide() && t.primaryWeapon >= 0 &&
+            u.attackerIndex != kNoIndex && u.attackerSide < kMaxSides &&
+            diplomacy(u.side, u.attackerSide) == 1)
+            fireAlerts_.push_back({-2, u.groupId, u.blockFromX * 32 + 16, u.blockFromY * 32 + 16,
+                                   u.attackerSide, u.attackerIndex, 0});
     }
     return false;
 }
@@ -1395,8 +1766,19 @@ bool World::findVehicleOnSand(int fromX, int fromY, int& ox, int& oy) const {
         for (std::uint32_t x = 0; x < W; ++x) {
             const std::uint32_t f = cell(static_cast<int>(x), static_cast<int>(y)).flags;
             if (!(f & kSand) || !(f & kVehicle)) continue;
-            const std::uint32_t d =
+            std::uint32_t d =
                 static_cast<std::uint32_t>(std::abs(fromX - static_cast<int>(x)) + std::abs(fromY - static_cast<int>(y)));
+            if (!multiplayer() && towerBonus_) {
+                int rumble=0;
+                for(int yy=std::max(0,int(y)-3); yy<=std::min(height_-1,int(y)+3); ++yy)
+                    for(int xx=std::max(0,int(x)-3); xx<=std::min(width_-1,int(x)+3); ++xx) {
+                        if (!(cell(xx,yy).flags & kVehicle)) continue;
+                        int side=0,id=0;
+                        const auto* v=getUnitOnTile(xx*32,yy*32,side,id,false);
+                        if (v && v->posSteps && unitTemplate(*v).hitPoints>=1500) ++rumble;
+                    }
+                if (rumble>=3) d=std::max(1u,d/2);
+            }
             if ((d & 0xffff) < (best & 0xffff)) {
                 ox = static_cast<int>(x);
                 oy = static_cast<int>(y);
@@ -1478,7 +1860,25 @@ void World::wormSwallow(Unit& u, Unit& v, int vs) {
     meal.maw = addExplosion(u.side, static_cast<std::uint8_t>(de), px2, py2, 0);
     addExplosion(u.side, static_cast<std::uint8_t>(de + 1), px2, py2, 0);
     wormMeals_.push_back(meal);
-    ++u.byte29;  // units eaten
+    if (modernMovement_ && !multiplayer()) {
+        // Local attacks only. Store both the draw (high nibble) and the
+        // actual number of vehicles eaten (low nibble) in the saved meal
+        // counter. A thumper is bait, never a vehicle.
+        if (!unitTemplate(v).isInfantry) {
+            if (!u.byte29) {
+                // Rejection sampling gives exactly 100 equiprobable values.
+                int draw;
+                do { draw = rng_.next(); } while (draw >= 32700);
+                const int roll = draw % 100;
+                u.byte29 = static_cast<std::uint8_t>((roll < 34 ? 1 : roll < 67 ? 2 : 3) << 4);
+            }
+            ++u.byte29;
+            // Drive through a vehicle without the original 50-tick digestion
+            // stop. The quota stays in byte29, and the next tile is chosen now.
+            u.animDelay = 0;
+            updateWormEating(u);
+        }
+    } else ++u.byte29;  // original appetite
 }
 
 // "Worms eat thumpers" (not original): the first working thumper (state 32, on sand, settled on its tile) on the
@@ -1502,7 +1902,7 @@ Unit* World::thumperNextToWorm(const Unit& worm, int& sideOut) {
 // State 27 (case 0x19).
 void World::updateWormWandering(Unit& u) {
     const auto& t = unitTemplate(u);
-    if (u.health < static_cast<std::int32_t>(t.hitPoints >> 1)) {
+    if (u.health < static_cast<std::int32_t>(unitMaxHealth(t) >> 1)) {
         unitAdjustState(u, UnitState::Sleeping);
         u.animDelay = vars().sandWormShotSleep;
         return;
@@ -1585,8 +1985,38 @@ void World::updateWormWandering(Unit& u) {
 
 // State 28 (case 0x1a).
 void World::updateWormEating(Unit& u) {
+    // A modern save can still contain an old in-progress vehicle meal.
+    if (modernMovement_ && !multiplayer() && (u.byte29 >> 4) && u.rememberX < kWormWaitMark)
+        u.animDelay = 0;
     if (u.animDelay != 0) {
         --u.animDelay;
+        return;
+    }
+    if (modernMovement_ && !multiplayer() && u.byte29) {
+        // Resolve this group before considering any thumper or a distant
+        // vehicle. An old save with an unencoded count ends the attack here.
+        const int taken = u.byte29 & 15;
+        const int quota = std::min(3, u.byte29 >> 4);
+        int best = 17;
+        if (taken < quota) {
+            for (int dy=-4; dy<=4; ++dy) for (int dx=-4; dx<=4; ++dx) {
+                const int d = dx*dx + dy*dy;
+                const int x = u.blockFromX+dx, y = u.blockFromY+dy;
+                if (!d || d>=best || !inBounds(x,y)) continue;
+                if ((cell(x,y).flags & (kSand|kVehicle)) != (kSand|kVehicle)) continue;
+                best = d;
+                u.targetX = x;
+                u.targetY = y;
+            }
+        }
+        if (best <= 16) {
+            unitAdjustState(u, UnitState::Wandering);
+        } else {
+            u.flags |= kCloaked;
+            u.turretTurnDelay = 0;
+            u.animDelay = vars().sandWormFedSleep;
+            unitAdjustState(u, UnitState::Sleeping);
+        }
         return;
     }
     int x = 0, y = 0, x2 = 0, y2 = 0;
@@ -1629,7 +2059,8 @@ void World::updateWormSleeping(Unit& u) {
         }
         return;
     }
-    u.health = static_cast<std::int32_t>(unitTemplate(u).hitPoints);
+    if (modernMovement_ && !multiplayer()) u.byte29 = 0;
+    u.health = static_cast<std::int32_t>(unitMaxHealth(unitTemplate(u)));
     u.targetX = coords().t8(static_cast<int>(static_cast<std::uint32_t>(rng_.next()) % static_cast<std::uint32_t>(width_)));
     u.targetY = coords().t8(static_cast<int>(static_cast<std::uint32_t>(rng_.next()) % static_cast<std::uint32_t>(height_)));
     unitAdjustState(u, UnitState::Wandering);
@@ -1707,6 +2138,94 @@ void World::updateThumper(Unit& u) {
 // ---------------------------------------------------------------------------------------
 // Unit repair pads (UpdateUnit cases 0x16..0x18; ProcessOrder case 0xe sets state 24).
 
+// Compare path length in driveable steps (including diagonals), not
+// straight-line distance through cliffs. Moving traffic is transient.
+int World::reachablePad(const Unit& u, const std::vector<int>& pads) const {
+    if (pads.empty() || !inBounds(u.blockToX, u.blockToY)) return kNoIndex;
+    std::vector<int> tiles(width_ * height_, -1);
+    for (int i : pads) {
+        const auto& b = sides_[u.side].buildings[i];
+        const auto& bt = buildingTemplate(b);
+        const int x = b.tileX + bt.exitPoint1X, y = b.tileY + bt.exitPoint1Y;
+        if (inBounds(x,y)) tiles[y * width_ + x] = i;
+    }
+    std::vector<int> open{u.blockToY * width_ + u.blockToX};
+    for (std::size_t k = 0; k < open.size(); ++k) {
+        const int at = open[k];
+        if (tiles[at] >= 0) return tiles[at];
+        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const int x = at % width_ + dx, y = at / width_ + dy;
+            if (!inBounds(x, y)) continue;
+            const int next = y * width_ + x;
+            if (tiles[next] == -2) continue;
+            if (tiles[next] >= 0) return tiles[next];
+            tiles[next] = -2;
+            const auto flags = cell(x, y).flags;
+            if ((flags & kDriveOn) && !(flags & kBuilding)) open.push_back(next);
+        }
+    }
+    return kNoIndex;
+}
+
+void World::dispatchRepairs() {
+    std::erase_if(repairs_, [&](const RepairTicket& t) {
+        const auto* u = unit(t.side, t.index);
+        return !u || u->bornTick != t.born || u->health <= 0 || u->state == UnitState::Dead ||
+               u->health >= int(unitTemplate(*u).hitPoints);
+    });
+    for (int side = 0; side < kMaxSides; ++side) {
+        if (std::none_of(repairs_.begin(), repairs_.end(),
+                         [&](const RepairTicket& t) { return t.side == side; })) continue;
+        auto& s = sides_[side];
+        std::vector<int> pads;
+        for (int i = s.firstBuilding; i >= 0; i = s.nextObject(i)) {
+            const auto& b = s.buildings[i];
+            if (b.health <= 0 || b.state == 17 ||
+                (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup))) continue;
+            if (buildingTemplate(b).specialBehavior == building_behaviour::kRepairPad) pads.push_back(i);
+        }
+        // Include pre-queue saves and vehicles transported by a carryall.
+        for (int i = s.firstUnit; i >= 0; i = s.nextObject(i)) {
+            auto& u = s.units[i];
+            if (u.repairPadIndex == kNoIndex) continue;
+            const bool transit = (u.state == UnitState::AwaitingAirlift || u.state == UnitState::Airlifted) &&
+                                 std::any_of(repairs_.begin(), repairs_.end(), [&](const RepairTicket& ticket) {
+                                     return ticket.side == side && ticket.index == i;
+                                 });
+            const bool approaching = u.state == UnitState::MovingToRepairPad;
+            if (!approaching && !transit && u.state != UnitState::Repairing &&
+                u.state != UnitState::LeavingRepairPad) continue;
+            auto slot = std::find(pads.begin(), pads.end(), u.repairPadIndex);
+            if (approaching && (slot == pads.end() ||
+                (((gameTicks_ + i) & 63) == 0 && reachablePad(u, {*slot}) == kNoIndex))) {
+                // Do not follow a sold or disconnected dock. Keep the same
+                // position in the FIFO and complete only the current step.
+                u.repairPadIndex = kNoIndex;
+                u.targetX = u.blockToX;
+                u.targetY = u.blockToY;
+                unitAdjustState(u, u.posSteps ? UnitState::Moving : UnitState::Idle);
+                continue;
+            }
+            if (slot != pads.end()) pads.erase(slot);
+        }
+        for (const auto& ticket : repairs_) {
+            if (pads.empty()) break;
+            if (ticket.side != side) continue;
+            auto& u = s.units[ticket.index];
+            if (!unitCanTakeOrders(&u, false) || u.state == UnitState::MovingToRepairPad ||
+                u.state == UnitState::Repairing || u.state == UnitState::LeavingRepairPad ||
+                u.state == UnitState::Airlifted) continue;
+            const int pad = reachablePad(u, pads);
+            if (pad == kNoIndex) continue;
+            assigningRepair_ = true;
+            processOrder({Order::RepairUnit, side, ticket.index,
+                          ticket.automatic ? Order::kAutomaticRepair : 0, 0, side, pad});
+            assigningRepair_ = false;
+            if (u.state == UnitState::MovingToRepairPad) std::erase(pads, pad);
+        }
+    }
+}
+
 // State 24 (case 0x16): drive to the repair pad's dock (exit point 1); a missing pad is
 // replaced by the nearest one; far away (> RepairDriveDistance) the unit asks for a carryall.
 void World::updateMovingToRepairPad(Unit& u) {
@@ -1716,11 +2235,31 @@ void World::updateMovingToRepairPad(Unit& u) {
         if (sides_[side].cash + sides_[side].spice == 0) mentat(side, "LOWMONEY", true);
         unitAdjustState(u, UnitState::Repairing);
     };
+    const bool local = towerBonus_ || (!multiplayer() && side == mySide());
     Building* pad = building(side, u.repairPadIndex);
-    if (!pad || buildingTemplate(*pad).specialBehavior != building_behaviour::kRepairPad) {
+    if (!pad || buildingTemplate(*pad).specialBehavior != building_behaviour::kRepairPad ||
+        (local && (pad->health <= 0 || pad->state == 17 ||
+                   (pad->flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup))))) {
         int x = 0, y = 0;
-        pad = nearestBuildingWithBehaviour(u.blockFromX, u.blockFromY, side, building_behaviour::kRepairPad, x, y);
+        // Re-enter the dispatcher instead of stealing another vehicle's dock.
+        if (towerBonus_) {
+            u.repairPadIndex = kNoIndex;
+            u.targetX = u.blockToX;
+            u.targetY = u.blockToY;
+            unitAdjustState(u, u.posSteps ? UnitState::Moving : UnitState::Idle);
+            return;
+        }
+        pad = nearestBuildingWithBehaviour(u.blockFromX, u.blockFromY, side, building_behaviour::kRepairPad, x, y, local);
         if (!pad) {
+            if (local) {
+                // The last pad disappeared in transit. Finish only the reserved step,
+                // never request a carryall to the stale repair destination.
+                u.repairPadIndex = kNoIndex;
+                u.targetX = u.blockToX;
+                u.targetY = u.blockToY;
+                unitAdjustState(u, u.posSteps ? UnitState::Moving : UnitState::Idle);
+                return;
+            }
             if (u.posSteps == 0) unitAdjustState(u, UnitState::Idle);
             else moveUnit(u);
         } else {
@@ -1768,12 +2307,19 @@ void World::updateRepairing(Unit& u) {
     if (static_cast<std::int32_t>(t.hitPoints) == u.health) {
         u.oldState = UnitState::Idle;
         mentat(side, "UNITREPAIRED", false);
+        if (const Unit* peer = squadCentre(u); peer && !queuedOrderCount(side, u.index)) {
+            cancelAttackMove(side, u.index);
+            attackMoves_.push_back({side, u.index, u.type, peer->blockToX, peer->blockToY,
+                                    AttackMove::Rejoin, u.groupId, 0});
+        }
         unitAdjustState(u, UnitState::LeavingRepairPad);
         return;
     }
     int bs = 0, bi = 0;
     const Building* cb = buildingAt(u.blockFromX, u.blockFromY, bs, bi);
-    if (cb && bs == side) {
+    if (cb && bs == side && (multiplayer() || (!towerBonus_ && side != mySide()) ||
+        (buildingTemplate(*cb).specialBehavior == building_behaviour::kRepairPad && cb->health > 0 &&
+         cb->state != 17 && !(cb->flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup))))) {
         const std::uint32_t value = vars().unitRepairValue;
         std::uint32_t c = (unitCost(u.type, side) * value) / (t.hitPoints ? t.hitPoints : 1);
         c = (c & 0xfffffffeu) < 2 ? 1 : c >> 1;
@@ -1809,7 +2355,8 @@ void World::updateLeavingRepairPad(Unit& u) {
         // Take the point once the dock is clear, so a blocked exit does
         // not use up the pending move's timeout. Starport deliveries use
         // this state too and already carry their own rally instruction.
-        if (rallyPointsEnabled && u.repairPadIndex != kNoIndex && !rallyPoints_.empty()) {
+        if (rallyPointsEnabled && u.repairPadIndex != kNoIndex && !rallyPoints_.empty() &&
+            !isAttackMoving(u.side, u.index) && (multiplayer() || !queuedOrderCount(u.side, u.index))) {
             int bs = 0, bi = 0;
             const Building* pad = buildingAt(u.blockFromX, u.blockFromY, bs, bi);
             if (pad && bs == u.side && bi == u.repairPadIndex &&
@@ -1835,6 +2382,89 @@ void World::updateLeavingRepairPad(Unit& u) {
 
 // ---------------------------------------------------------------------------------------
 // Palace weapons (ProcessOrder case 0x1d) and the Death Hand missile.
+
+// Stock Atreides missions only. A8 has no launcher, A9V2 starts below full
+// power. Leave A9V1 and other missions with working scripted bases untouched.
+bool World::configureCampaignMissile(std::string_view map, bool loading) {
+    campaignMissileSeconds_ = 0;
+    const bool eight = map == "A8V1.MAP" || map == "a8v1.map";
+    const bool nine = map == "A9V2.MAP" || map == "a9v2.map";
+    constexpr int enemy = 1;
+    const auto& side = sides_[enemy];
+    if ((!eight && !nine) || multiplayer() || skirmish || mySide() != 0 || sides_[0].house != 0 ||
+        side.house != 1 || !ai_[enemy].enabled() || isHuman(enemy) || diplomacy(enemy, mySide()) != 1 ||
+        gameEndState() != GameEnd::None) return false;
+
+    const int pad = width() == (eight ? 106 : 110) ? 5 : 0;
+    if (width() != (eight ? 96 : 100) + 2*pad || height() != (eight ? 96 : 120) + 2*pad) return false;
+    const auto& bin = rules_.templates->bin;
+    int palace = -1, wind = -1;
+    for (int i = 0; i < bin.buildingCount; ++i) {
+        const std::string_view name = bin.buildingNames[i];
+        if (name == "HARKONNEN PALACE") palace = i;
+        if (name == "HARKONNEN WIND TRAP") wind = i;
+    }
+    if (palace < 0 || wind < 0) return false;
+    campaignMissileSeconds_ = (eight ? 25 : 17) * 60;
+
+    // Lifetime counts survive destruction and capture. Never restore a lost
+    // launcher or wind trap by reloading, or equip a conquered base.
+    if (side.primaryBuilding[0] == kNoIndex ||
+        (eight && side.buildingsBuiltPerType[palace] != 0) ||
+        (nine && (side.primaryBuilding[9] == kNoIndex || side.buildingsBuiltPerType[wind] != 9)))
+        return false;
+    if (loading) {
+        int turbines = 0;
+        for (int i = side.firstBuilding; i >= 0; i = side.nextObject(i)) {
+            const auto& b = side.buildings[i];
+            if (b.type == wind && b.health > 0 && b.state != 17) ++turbines;
+        }
+        if (turbines != (eight ? 4 : 9)) return false;
+    }
+    // Surveyed empty rock next to the original base, in unexpanded coordinates.
+    int wx = (eight ? 93 : 27) + pad, wy = (eight ? 73 : 12) + pad;
+    const int px = 76 + pad, py = 67 + pad;
+    if (eight && !canPlaceBuilding(enemy, wind, wx, wy)) {
+        // A vehicle can be parked on the southern site in an older save.
+        wx = 91 + pad;
+        wy = 65 + pad;
+    }
+    if (side.freeList.size() < (eight ? 2u : 1u) || !canPlaceBuilding(enemy, wind, wx, wy) ||
+        (eight && !canPlaceBuilding(enemy, palace, px, py))) return false;
+    if (eight && addBuilding(enemy, palace, px, py, true) < 0) return false;
+    return addBuilding(enemy, wind, wx, wy, true) >= 0;
+}
+
+bool World::ionScreen(int side, int x, int y, bool activate, int rate) {
+    if (!labCampaign(side) || shieldLeft_ || !inBounds(x,y)) return false;
+    auto& s = sides_[side];
+    if (s.house != 0 || s.upgrades[18] < 2 || !s.buildingsExistPerGroup[18] || s.powerPercent < 100) return false;
+    // tileX/Y is the footprint origin. A research centre has an empty NW corner.
+    int best = 100;
+    for (int i=s.firstBuilding; i>=0; i=s.nextObject(i)) {
+        const auto& b=s.buildings[i];
+        if (b.tileX!=x || b.tileY!=y || b.state==17 || b.flags&(building_flags::kSelling|building_flags::kBuildup)) continue;
+        int mask=buildingTemplate(b).tilesOccupiedAll;
+        for (int j=0; j<16; ++j) {
+            if (!(mask & (1<<j))) continue;
+            int d=(j%4-1)*(j%4-1)+(j/4-1)*(j/4-1);
+            if(d<best){best=d;x=b.tileX+j%4;y=b.tileY+j/4;}
+        }
+        break;
+    }
+    if (best==100 || !inBounds(x,y)) return false;
+    for (auto& q : s.unitQueue) {
+        if (q.type < 0 || q.progress != kBuildDone ||
+            rules_.templates->bin.units[q.type].specialBehavior != behaviour::kOrnithopter) continue;
+        if (activate) {
+            q.type = -1;
+            q.placing = false;
+            shieldX_ = x; shieldY_ = y; shieldLeft_ = 8 * std::clamp(rate,1,60);
+        }
+        return true;
+    }
+    return false;
+}
 
 void World::specialWeapon(int side, int beh, int tileX, int tileY) {
     Side& S = sides_[side & 7];
@@ -1864,17 +2494,33 @@ void World::specialWeapon(int side, int beh, int tileX, int tileY) {
     if (beh == behaviour::kOrnithopter) {
         int hx = 0, hy = 0;
         homeViewPosition(side, hx, hy);
+        if (labCampaign(side) && S.house == 0 && S.upgrades[18] >= 2 && S.buildingsExistPerGroup[18] && approach_) {
+            // Keep the existing entry function and formation. Only the approach edge changes.
+            hx = std::clamp(tileX, 1, width_-2) * 32;
+            hy = std::clamp(tileY, 1, height_-2) * 32;
+            if (approach_ == 1) hy = 0;
+            if (approach_ == 2) hx = (width_-1)*32;
+            if (approach_ == 3) hy = (height_-1)*32;
+            if (approach_ == 4) hx = 0;
+        }
         launchOrnithopters(side, (hx / 32) & 0xffff, (hy / 32) & 0xffff, coords().t8(tileX), coords().t8(tileY));
         return;
     }
     int sx = 0, sy = 0, tx = 0, ty = 0;
+    auto release = [&](int type, int count) {
+        const Building* palace = findUnitExitBuilding(type, side, sx, sy, tx, ty, true);
+        if (!palace) return;
+        for (int k = 0; k < count; ++k) {
+            const int id = addUnit(side, type, sx, sy, tx, ty, 0, 0);
+            if (rallyPointsEnabled && !multiplayer()) rallyUnitLeft(side, id, *palace);
+        }
+    };
     if (beh == behaviour::kSaboteur) {
         const int type = static_cast<std::uint8_t>(T.groupIds[group_ids::kSaboteur]);
-        if (findUnitExitBuilding(type, side, sx, sy, tx, ty, true)) addUnit(side, type, sx, sy, tx, ty, 0, 0);
+        release(type, 1);
     } else if (beh == behaviour::kFremen) {
         const int type = static_cast<std::uint8_t>(T.groupIds[group_ids::kFremen]);
-        if (findUnitExitBuilding(type, side, sx, sy, tx, ty, true))
-            for (int k = 0; k < vars().numberOfFremen; ++k) addUnit(side, type, sx, sy, tx, ty, 0, 0);
+        release(type, vars().numberOfFremen);
     }
 }
 
@@ -1927,12 +2573,14 @@ void World::homeViewPosition(int side, int& px, int& py) const {
 }
 
 // Ornithopter_LaunchStrike 0x49e770: three ornithopters (groupIds[18]) enter 4, 7 and 10 tiles
-// outside the map edge nearest to the home position, 60 px high, with 12 shots each (+0x29),
+// outside the map edge nearest to the home position, 60 px high, with 12 release slots each (+0x29),
 // flags 0x10800 (delivery-style flyer that dies off the map, no slow-down), heading for the
 // target in state 7. FlyUnit fires every 8th tick within 4 tiles and turns them away when empty.
 void World::launchOrnithopters(int side, int homeX, int homeY, int tx, int ty) {
     const int type = static_cast<std::uint8_t>(rules_.templates->bin.groupIds[18]);
-    for (int k = 0; k < 3; ++k) {
+    const auto seed = rng_.seed();
+    const bool four = !multiplayer() && sides_[side & 7].house == 0;
+    for (int k = 0; k < (four ? 4 : 3); ++k) {
         const int idx = addUnit(side, type, 5, 5, 5, 5, 0, 0);
         if (idx < 0) continue;
         Unit& o = sides_[side & 7].units[static_cast<std::size_t>(idx)];
@@ -1945,6 +2593,12 @@ void World::launchOrnithopters(int side, int homeX, int homeY, int tx, int ty) {
         o.posY = static_cast<std::int32_t>(static_cast<std::uint32_t>(static_cast<std::int16_t>(ey)) << 21);
         o.targetY = ty;
         o.byte29 = 0xc;
+        // Flight has no ground step. Its serialized step slots keep this
+        // formation's seed and plane identity even across a mid-flight save.
+        if (four) {
+            o.stepTargetX = static_cast<std::int32_t>(seed);
+            o.stepTargetY = -(k + 5); // -1..-3 identify a legacy three-plane flight
+        }
         o.flags |= 0x10800;
         unitAdjustState(o, UnitState::Moving);
         o.facing = dir;
@@ -1952,7 +2606,7 @@ void World::launchOrnithopters(int side, int homeX, int homeY, int tx, int ty) {
     }
 }
 
-// Maps above 255 (docs/large-maps.md "Flights on large maps"; not original): the k-th ornithopter (k = 0..2) of a strike
+// Maps above 255 (docs/large-maps.md "Flights on large maps"; not original): the k-th ornithopter (k = 0..3) of a strike
 // enters kLargeFlightDistance + 3 k cells from the target (tx, ty) towards the home position (x, y) on input; the
 // original's 4 / 7 / 10 stagger as 40 / 43 / 46 along the dominant axis of that direction (integer: Chebyshev distance),
 // clamped to the map. Home on the target: the nearest edge's direction. Returns the facing (the cardinal one of the
@@ -1985,6 +2639,12 @@ void World::launchSardaukarDrop(int side, int tileX, int tileY) {
     std::array<std::uint8_t, kSardaukarDropSquad> squad{};
     squad.fill(static_cast<std::uint8_t>(type));
     const int slot = startReinforcement(side, coords().t8(tileX), coords().t8(tileY), squad.data(), kSardaukarDropSquad, 0, 1);
+    if (slot >= 0 && !multiplayer() && rallyPointsEnabled && sardaukarDropType_ >= 0) {
+        int sx, sy, tx, ty, rx, ry;
+        const auto* palace = findUnitExitBuilding(sardaukarDropType_, side, sx, sy, tx, ty, false);
+        if (palace && rallyPoint(side, palace->index, rx, ry))
+            palaceTargets_[side][slot] = 1 + ry * width_ + rx;
+    }
     if (slot >= 0 && veterancy_ && imperialPerks(side)) sides_[side].deliveries[slot].veteranDrop = true;
 }
 
@@ -2012,7 +2672,7 @@ void World::launchDeathHand(int side, int tileX, int tileY) {
 
 // FUN_00494cd0: after the launch delay, smoke trail (groupIds[61]); straight up until 2 tiles
 // above the map, then it turns around over the target column and comes down; over the target
-// row it explodes once (flag 0x8000): death explosion + groupIds[62], and 40 bullets of its
+// row it explodes once (flag 0x8000). Multiplayer keeps the original 40 bullets of its
 // weapon in random directions (4 rand each: direction, delay, distance, fall speed).
 bool World::deathHandFlight(Unit& u) {
     if (u.flags & kNotDrawn) {
@@ -2053,10 +2713,43 @@ bool World::deathHandFlight(Unit& u) {
         }
         return true;
     }
+    // Cue the dive during the final descent, in time for the flash.
+    const auto remaining = coords().t8(u.targetY) * 0x200000LL - u.posY;
+    const int descent = -cosTableFlat(idx);
+    if (!multiplayer() && !(u.flags & kFixedBarrel) && descent > 0 && remaining <= 60LL * descent) {
+        extUi_.strikeX = coords().t8(u.targetX);
+        extUi_.strikeY = coords().t8(u.targetY);
+        extUi_.missileTicks = static_cast<std::int8_t>(std::max(0LL, remaining / descent));
+        extUi_.strikeSide = u.side;
+    }
     if (!(static_cast<std::int32_t>(static_cast<std::uint32_t>(coords().t8(u.targetY)) * 0x200000) <= u.posY) ||
         (u.flags & kFixedBarrel))
         return true;
     u.flags |= kFixedBarrel;  // 0x8000: exploded
+    if (!multiplayer() && t.primaryWeapon >= 0 && t.primaryWeapon < formats::kMaxWeapons) {
+        // The palace already rolled accuracy. Centre both the effect and the
+        // damage on that cell, independent of the missile's last flight step.
+        const int x = coords().t8(u.targetX) * 32 + 16, y = coords().t8(u.targetY) * 32 + 16;
+        if (!inBounds(x >> 5, y >> 5)) return false;
+        const int side = u.side, bomb = t.primaryWeapon;
+        const int burstX = u.posX / 65536, burstY = u.posY / 65536;
+        const int mainFx = G[62] != -1 ? G[62] : t.deathExplosion;
+        if (mainFx >= 0) addExplosion(side, mainFx, x, y, 0);
+        const int hit = weapon(bomb).hitExplosion;
+        if (hit >= 0 && std::size_t(hit) < explosionCount()) {
+            playSound(explosionTemplate(hit).sound, x >> 5, y >> 5);
+            // Delayed debris is visual only. No second hit, even after a reload.
+            for (int i = 0; i < 12; ++i) {
+                const int dir = (i * 13) % 32, dist = 58 + 12 * i;
+                const int sx = x + sinTable(dir, 32) * dist / 65536;
+                const int sy = y + cosTable(dir, 32) * dist / 65536;
+                if (sx >= 0 && sy >= 0 && inBounds(sx / 32, sy / 32))
+                    addExplosion(side, hit, sx, sy, 0, explosion_flags::kHidden, 3 + i);
+            }
+        }
+        damageTiles(burstX, burstY, 0, bomb, side, kNoIndex, false, 0, Blast::DeathHand);
+        return false;
+    }
     const int px = u.posX / 65536, py = u.posY / 65536;
     addExplosion(u.side, static_cast<std::uint8_t>(t.deathExplosion), px, py, u.posZ, explosion_flags::kDrift, 0,
                  sinTableFlat(idx), -cosTableFlat(idx));

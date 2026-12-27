@@ -271,7 +271,7 @@ void ModelRenderer::serviceUnit(const game::World& w, const game::Unit& u, const
         int side, index;
         if (!w.buildingAt(u.blockFromX, u.blockFromY, side, index) || u.side != side || slot(side, index) != id)
             continue;
-        bay.visit = {u.index, u.bornTick, u.health, int(t_.bin.units[u.type].hitPoints)};
+        bay.visit = {u.index, u.bornTick, u.health, int(w.unitTemplate(u).hitPoints)};
         for (int i = 0; i < 2; ++i) bay.targets[i] = skin->targets(body, rig.arms[i].base, scale);
     }
 }

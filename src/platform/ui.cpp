@@ -963,7 +963,7 @@ bool Ui::sliderImpl(const SDL_FRect& r, const std::string& label, float& value, 
     return value != old;
 }
 
-bool Ui::choice(const SDL_FRect& r, const std::string& label, int& index, const std::vector<std::string>& options) {
+bool Ui::choice(const SDL_FRect& r, const std::string& label, int& index, const std::vector<std::string>& options, bool wrap) {
     const int id = nextId();
     noteFocus(id, r);
     const bool hover = hovered(r);
@@ -1004,8 +1004,8 @@ bool Ui::choice(const SDL_FRect& r, const std::string& label, int& index, const 
     if (hover) hoverId_ = id, hoverDir_ = hovered(left) ? -1 : 1;
     const int old = index;
     if (delta) {
-        index = ((index + delta) % n + n) % n;
-        ++clicks_;
+        index = wrap ? ((index + delta) % n + n) % n : std::clamp(index + delta, 0, n - 1);
+        if (index != old) ++clicks_;
     }
     if (focused || hover) fill(r, Colour{255, 200, 120, 22});
     if (focused) focusRing(r);

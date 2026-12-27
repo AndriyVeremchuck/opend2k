@@ -103,6 +103,8 @@ int main() {
     other.links[0].next = -1;
     auto& tank = other.units[0];
     tank.alive = true;
+    tank.health = 100;
+    tank.state = game::UnitState::Idle;
     tank.type = 0;
     tank.side = 1;
     tank.posX = (470 * 32 + 16) * 65536;
@@ -114,6 +116,43 @@ int main() {
     radar::Large large(colours, 512, 81);
     std::vector<std::uint32_t> classic;
     constexpr int offset = (80 + 23) * 128 + (470 - 384);
+    // Local radar uses the session's own-unit mask, including on maps wider than 255.
+    {
+        ww.setDiplomacy(0, 1, 1);
+        auto& own = ww.sides()[0];
+        auto& observer = own.units[0];
+        observer.alive = true;
+        observer.health = 100;
+        observer.state = game::UnitState::Idle;
+        observer.type = 0;
+        observer.blockToX = 468;
+        observer.blockToY = 80;
+        own.links[0].next = -1;
+        other.firstBuilding = 1;
+        other.links[1].next = -1;
+        auto& b = other.buildings[1];
+        b.alive = true;
+        b.side = 1;
+        b.type = 0;
+        b.tileX = 469;
+        b.tileY = 80;
+        t->bin.buildings[0].tilesOccupiedSolid = 1;
+        ww.cell(469, 80).shroud = 0;
+        for (bool nearby : {false, true, false}) {
+            own.firstUnit = nearby ? 0 : -1;
+            radar::UnitSight mask;
+            mask.update(ww, 0);
+            radar::SightScope scope(&mask);
+            large.prepare(ww, 0, sides, nullptr, true);
+            large.classic(511, 80, classic);
+            CHECK((classic[offset] == radar::kEnemyRed) == nearby);
+            CHECK((classic[offset-1] == radar::kEnemyRed) == nearby);
+        }
+        other.firstBuilding = -1;
+    }
+    // Keep the original strict shroud-byte and house-colour contract in multiplayer.
+    ww.setHumanSides(1);
+    large.invalidate();
     large.prepare(ww, 0, sides, nullptr, true);
     CHECK(large.units().size() == 1 && large.units()[0].x == 470.5);
     large.classic(511, 80, classic);

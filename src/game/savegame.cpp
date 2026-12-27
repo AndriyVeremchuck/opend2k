@@ -12,12 +12,14 @@
 //     which also covers World and PathFinder (not aggregates). When one fires: add the new
 //     member to io(), bump kSaveVersion if the format changed, then update the size.
 
+#include "game/captured_barracks.hpp"
 #include "game/savegame.hpp"
 #include "game/start_kit_io.hpp"
 
 #include "game/lockstep.hpp"
 
 #include "game/world.hpp"
+#include "game/mortar.hpp"
 
 #include <bit>
 #include <cmath>
@@ -75,6 +77,7 @@ template <class T, class A> struct IsStdVector<std::vector<T, A>> : std::true_ty
 
 // Upper bound for element counts read from a file (cells of a 128x128 map are 16384).
 constexpr std::uint32_t kMaxElements = 1u << 20;
+constexpr std::uint32_t kMortarMagic = 0x3152544d;  // "MTR1"
 constexpr std::uint32_t kModernTailMagic = 0x4E444F4D;  // "MODN"
 constexpr std::uint32_t kRulesTailMagic = 0x4C555352;   // "RSUL": optional rules (v13)
 constexpr std::uint32_t kMpTailMagic = 0x4D4C5550;      // "PULM": several human sides (v11)
@@ -217,7 +220,9 @@ struct InAr {
     }
     template <class T> void optionalTail(std::vector<T>& v, bool = false) {
         v.clear();
-        if (!r.atEnd()) one(v);
+        // Early mortar-only saves in classic mode omitted the empty
+        // attack-move count. MTR1 is outside the valid count range.
+        if (!r.atEnd() && r.peekU32() != kMortarMagic) one(v);
     }
     // Loading into a world can reuse its slot storage. A field in an absent
     // tail must not retain this slot's previous value (e.g. a v26 unit's XP).
@@ -283,6 +288,7 @@ struct SaveAccess {
         ar.local(u.prevSelected);
         ar.skip(u.bornTick);  // multiplayer tail (v12): bornTicks
         ar.skip(u.mm);  // Modern movement: the world section's modern tail (v10), only in Modern games
+        ar.skip(u.maneuver);  // optional TAC1 section, defaults for older saves
         ar.skip(u.promotionTick);  // transient, no replay of the cue on load
         ar.skip(u.experience);  // optional v27 tail
     }
@@ -302,6 +308,7 @@ struct SaveAccess {
            b.timeAdded, b.smokeBits, b.attackerSide, b.attackerIndex, b.tag);
         ar.local(b.prevSelected);
         ar(b.specialPurpose);
+        ar.skip(b.turns);  // optional ROT1 tail
     }
     template <class Ar> static constexpr void io(Ar& ar, Bullet& b) {
         ar(b.alive, b.index, b.side, b.moveSteps, b.flags, b.speedX, b.speedY, b.speed, b.firerIndex, b.homingIndex,
@@ -316,6 +323,13 @@ struct SaveAccess {
     }
     template <class Ar> static constexpr void io(Ar& ar, ProductionSlot& q) {
         ar(q.type, q.progress, q.prevProgress, q.costAccum, q.paid, q.onHold, q.placing);
+    }
+    template <class Ar> static constexpr void io(Ar& ar, World::BasePlan::Field& p) {
+        ar(p.index, p.x, p.y, p.built);
+    }
+    template <class Ar> static constexpr void io(Ar& ar, World::RepairTicket& t) {
+        ar(t.side, t.index, t.automatic);
+        ar.skip(t.born);
     }
     template <class Ar> static constexpr void io(Ar& ar, FactoryQueue& q) { ar(q.factory, q.head, q.runs); }
     template <class Ar> static constexpr void io(Ar& ar, AutoBuildEntry& e) { ar(e.type, e.remaining); }
@@ -437,8 +451,46 @@ struct SaveAccess {
         }
         const bool pending = std::any_of(w.construction_.begin(), w.construction_.end(),
                                          [](const auto& queue) { return !queue.empty(); });
+        auto activeSteering = [&](const Unit& u) {
+            const auto& m = u.maneuver;
+            return u.alive && (m.until || m.next > w.gameTicks_ || m.evadeAfter > w.gameTicks_ || m.firingX >= 0);
+        };
+        bool rotated = false, tactical = false;
+        if constexpr (std::is_same_v<Ar, OutAr>) {
+            if (!w.mp_.active)
+                for (const auto& side : w.sides_)
+                    if (std::any_of(side.units.begin(), side.units.end(), activeSteering)) {
+                        tactical = true;
+                        break;
+                    }
+            for (const auto& p : w.pendingPlacement_) rotated |= p.turns != 0;
+            // Scan bounded pools, independent of list order or damaged links.
+            for (const auto& side : w.sides_)
+                rotated |= std::any_of(side.buildings.begin(), side.buildings.end(),
+                    [](const Building& b) { return b.alive && b.turns != 0; });
+        }
+        const auto* templates = w.rules_.templates;
+        const bool campaign = !w.mp_.active && !w.skirmish && templates;
+        const auto isWorm = [&](const Unit& u) {
+            return templates && u.alive && u.type >= 0 && u.type < templates->bin.unitCount &&
+                   templates->bin.units[u.type].specialBehavior == behaviour::kSandworm;
+        };
+        bool hasWorm = false;
+        if constexpr (std::is_same_v<Ar, OutAr>) {
+            if (!w.mp_.active && templates)
+                hasWorm = std::any_of(w.sides_.begin(), w.sides_.end(), [&](const Side& s) {
+                    return std::any_of(s.units.begin(), s.units.end(), isWorm);
+                });
+        }
+        const bool hasMortar = campaign && templates->bin.weaponCount > 0 &&
+                               mortar::shell(templates->bin, templates->bin.weaponCount - 1);
+        const bool hasArmour = campaign && !templates->hostileVehicles.empty();
+        bool local86 = !w.salvage_.empty() || w.shieldLeft_ || w.approach_;
+        for (int i = 0; i < kMaxSides; ++i)
+            local86 |= !w.ruins_[i].empty() || w.rebuildWait_[i] != 0 ||
+                       std::any_of(w.palaceTargets_[i].begin(), w.palaceTargets_[i].end(), [](int v){return v != 0;});
         // (Always written when a later tail follows, so the reader knows where it ends.)
-        if (ar.version >= 9) ar.optionalTail(w.attackMoves_, w.modernMovement_ || w.mp_.active || w.starportRetry_ || w.buildTopRow_ || w.modernAi_ || w.wallRepair_ || w.starportOrderLimit_ != 6 || w.ignoreLastHarvesters_ || w.wormsEatThumpers_ || w.freeHarvester_ || w.infantryTurns_ || w.veterancy_ || w.factoryQueues_ || w.noBuildingDecay_ || w.fireOnTheMove_ || pending || w.hasSideDifficulties() || w.houseSwapped_ != 0 || !w.orderQueue_.empty() ||
+        if (ar.version >= 9) ar.optionalTail(w.attackMoves_, local86 || hasWorm || hasMortar || hasArmour || w.atreidesDrops_ >= 0 || !w.waitingUpgrades_.empty() || w.towerBonus_ || w.weatherTime_ >= 0 || w.tornado_.age || rotated || tactical || w.modernMovement_ || w.mp_.active || w.starportRetry_ || w.buildTopRow_ || w.modernAi_ || w.wallRepair_ || w.starportOrderLimit_ != 6 || w.ignoreLastHarvesters_ || w.wormsEatThumpers_ || w.freeHarvester_ || w.infantryTurns_ || w.veterancy_ || w.factoryQueues_ || w.noBuildingDecay_ || w.fireOnTheMove_ || pending || w.hasSideDifficulties() || w.houseSwapped_ != 0 || !w.orderQueue_.empty() ||
                                                     (ar.version >= kRules007Version && (w.noMpOnlyUnits_ || w.idleHarvesters_ || w.buildSpeedPercent_ != 100)) ||
                                                     (ar.version >= kPushInfantrySaveVersion && w.pushInfantry_));  // absent when empty (Original)
         else w.attackMoves_.clear();
@@ -516,7 +568,11 @@ struct SaveAccess {
         // Optional data remains absent when unused, including empty
         // vectors, so the legacy simulation hash is unchanged.
         w.factoryQueues_ = ar.version >= 28 && ar.markedTail(kFactoryQueuesMagic, w.factoryQueues_);
-        if (w.factoryQueues_) ar(w.factoryLines_);
+        // BAR1 stores local captured lines without changing the global rule.
+        const bool capturedLines = ar.version >= 28 && !w.factoryQueues_ && !w.mp_.active &&
+            ar.markedTail(0x31524142, std::any_of(w.factoryLines_.begin(), w.factoryLines_.end(),
+                                                 [](const auto& lines) { return !lines.empty(); }));
+        if (w.factoryQueues_ || capturedLines) ar(w.factoryLines_);
         else if constexpr (std::is_same_v<Ar, InAr>)
             for (auto& lines : w.factoryLines_) lines.clear();
         if (ar.version >= 28 && ar.markedTail(kConstructionMagic, pending)) ar(w.construction_);
@@ -609,8 +665,213 @@ struct SaveAccess {
             w.pushInfantry_ = push;
             if (!push) w.pendingPlacement_ = {};
         }
+        // ROT1 is absent in all original saves. Walk slots instead of
+        // following links from an untrusted save. No extra RNG or network state.
+        if (ar.markedTail(0x31544f52, rotated)) {
+            auto orientation = [&](std::uint8_t& turns) {
+                ar(turns);
+                if (turns > 3) throw SaveError("invalid building rotation");
+            };
+            for (auto& p : w.pendingPlacement_) orientation(p.turns);
+            for (auto& side : w.sides_)
+                for (auto& b : side.buildings)
+                    if (b.alive) orientation(b.turns);
+        }
+        // TAC1 retains the exact firing tile so a response never turns into pursuit on load.
+        if (ar.markedTail(0x31434154, tactical)) {
+            if (w.mp_.active) throw SaveError("unexpected multiplayer tactics");
+            for (auto& side : w.sides_) {
+                for (auto& u : side.units) {
+                    if (!u.alive) continue;
+                    std::uint8_t active = activeSteering(u) ? 1 : 0;
+                    ar(active);
+                    if (!active) continue;
+                    auto& m = u.maneuver;
+                    if constexpr (std::is_same_v<Ar, OutAr>) {
+                        // A previous detour may have expired before a save, then another
+                        // maneuver can reactivate this record. Omit obsolete coordinates
+                        // and cooldowns so both timelines serialize the same state.
+                        auto live = m;
+                        if (!live.until) live.x = live.y = 0;
+                        if (live.next <= w.gameTicks_) live.next = 0;
+                        if (live.evadeAfter <= w.gameTicks_) live.evadeAfter = 0;
+                        ar(live.x, live.y, live.until, live.next, live.evadeAfter, live.firingX, live.firingY);
+                    } else {
+                        ar(m.x, m.y, m.until, m.next, m.evadeAfter, m.firingX, m.firingY);
+                    }
+                    if (active > 1 || (m.until && !w.inBounds(m.x, m.y)) ||
+                        ((m.firingX != -1 || m.firingY != -1) && !w.inBounds(m.firingX, m.firingY)))
+                        throw SaveError("invalid tactical movement");
+                }
+            }
+        }
+        // TOR1 is absent outside a storm. Unit heights are in the normal
+        // unit records. The shuffled order fixes casualties across reloads.
+        auto& storm = w.tornado_;
+        if (ar.markedTail(0x31524f54, storm.age != 0)) {
+            ar(storm.x, storm.y, storm.dx, storm.dy, storm.age, storm.lift, storm.caught);
+            if (w.mp_.active || storm.age < 1 || storm.age > 500 || // also accept legacy 25-second storms
+                storm.x < 0 || storm.y < 0 || !w.inBounds(storm.x / 32, storm.y / 32) ||
+                storm.dx < -3 || storm.dx > 3 || storm.dy < -3 || storm.dy > 3 ||
+                storm.lift < 0 || storm.lift >= Tornado::duration ||
+                (!storm.lift && !storm.caught.empty()) || storm.caught.size() > 512)
+                throw SaveError("invalid tornado");
+            // A pre-update storm may be older than five seconds. Complete
+            // any pending landings on its next step, never drop airborne units.
+            if constexpr (std::is_same_v<Ar,InAr>) storm.age = std::min(storm.age,Tornado::lifetime);
+            for (auto [side,index,type] : storm.caught)
+                if (side < 0 || side >= kMaxSides || index < 0 || index >= kMaxObjectsUnlimited ||
+                    type < 0 || type >= formats::kMaxUnitTypes) throw SaveError("invalid tornado unit");
+        } else if constexpr (std::is_same_v<Ar, InAr>) storm = {};
+        // WTH1 follows the optional TOR1. The clock runs even between storms.
+        if (ar.markedTail(0x31485457, w.weatherTime_ >= 0)) {
+            ar(w.weatherTime_, w.lastStormSector_);
+            if (w.mp_.active || w.weatherTime_ < 0 || w.weatherTime_ >= Tornado::period ||
+                w.lastStormSector_ < -1 || w.lastStormSector_ > 3) throw SaveError("invalid weather clock");
+        } else if constexpr (std::is_same_v<Ar, InAr>) {
+            w.weatherTime_ = w.lastStormSector_ = -1;
+        }
+        // HP is already scaled in a marked save. Older saves are upgraded by Session.
+        w.towerBonus_ = ar.markedTail(0x31525754, w.towerBonus_);
+        if (w.towerBonus_ && w.mp_.active) throw SaveError("unexpected tower bonus");
+        // YRD1 stores only the fact that building HP already include yard upgrades.
+        // The actual group and level come from templates and saved side state.
+        const bool yard = ar.markedTail(0x31445259, w.yardGroup_ >= 0);
+        if (yard && !w.towerBonus_) throw SaveError("unexpected yard armour");
+        if constexpr (std::is_same_v<Ar, InAr>) w.yardGroup_ = yard ? w.findYardGroup() : -1;
+        // HP30 follows YRD1. Old local saves already include turrets and
+        // upgrades. Scale their live HP once, before object links are trusted.
+        if (w.towerBonus_ && !ar.markedTail(0x30335048, true)) {
+            if constexpr (std::is_same_v<Ar,InAr>) {
+                for (auto& side:w.sides_) for (auto& b:side.buildings) {
+                    if (!b.alive || b.health<=0 || b.state==17) continue;
+                    b.health=int(std::min<std::int64_t>(INT32_MAX,(std::int64_t(b.health)*13+5)/10));
+                }
+            }
+        }
+        // BAS1: local economic orders belong to this match only.
+        auto& plan = w.basePlan_;
+        if (ar.markedTail(0x31534142, plan.owner != 0xff)) {
+            ar(plan.owner, plan.autoRepair, plan.reserve, plan.defencePower, plan.strength, plan.fields);
+            if (!w.towerBonus_ || w.mp_.active || plan.owner >= kMaxSides ||
+                plan.fields.size() > kMaxObjectsUnlimited) throw SaveError("invalid base plan");
+            for (const auto& p : plan.fields)
+                if (p.index < 0 || p.index >= w.sides_[plan.owner].poolSize() || !w.inBounds(p.x, p.y))
+                    throw SaveError("invalid spice field");
+        } else if constexpr (std::is_same_v<Ar, InAr>) plan = {};
+        // RPR1: pending and assigned vehicles in request order. Local unit
+        // birth ticks are reset by the loader, so rebind to their current slot.
+        if (ar.markedTail(0x31525052, !w.repairs_.empty())) {
+            if (!w.towerBonus_ || w.mp_.active) throw SaveError("unexpected repair tickets");
+            ar(w.repairs_);
+            if (w.repairs_.size() > kMaxSides * kMaxObjectsUnlimited) throw SaveError("repair list too large");
+            if constexpr (std::is_same_v<Ar, InAr>) {
+                for (auto& ticket : w.repairs_) {
+                    if (ticket.side < 0 || ticket.side >= kMaxSides || ticket.index < 0 ||
+                        ticket.index >= w.sides_[ticket.side].poolSize()) throw SaveError("invalid repair ticket");
+                    ticket.born = w.sides_[ticket.side].units[ticket.index].bornTick;
+                }
+            }
+        } else if constexpr (std::is_same_v<Ar, InAr>) w.repairs_.clear();
+        if (ar.markedTail(0x31444e4c, !storm.landing.empty())) {
+            ar(storm.landing);
+            if (storm.lift < Tornado::descent || storm.landing.size() != storm.caught.size())
+                throw SaveError("invalid storm landing count");
+            for (const auto& p : storm.landing)
+                if ((p[0] != -1 || p[1] != -1) && !w.inBounds(p[0],p[1]))
+                    throw SaveError("invalid storm landing");
+        } else if constexpr (std::is_same_v<Ar, InAr>) storm.landing.clear();
+        if (ar.markedTail(0x31524353, !w.salvage_.empty())) {
+            ar(w.salvage_);
+            if (w.mp_.active || w.salvage_.size()>1024 || w.salvage_.size()%4) throw SaveError("invalid scrap");
+            for(size_t j=0;j<w.salvage_.size();j+=4)
+                if (!w.inBounds(w.salvage_[j],w.salvage_[j+1]) || w.salvage_[j+2]<1 || w.salvage_[j+2]>250)
+                    throw SaveError("invalid scrap value");
+        } else if constexpr (std::is_same_v<Ar,InAr>) w.salvage_.clear();
+        if (ar.markedTail(0x3638424c, local86)) {
+            if (w.mp_.active) throw SaveError("unexpected local defence data");
+            ar(w.palaceTargets_, w.rebuildWait_);
+            for (int i=0; i<kMaxSides; ++i) {
+                ar(w.ruins_[i]);
+                if (w.ruins_[i].size() > 3*65536 || w.ruins_[i].size()%3 ||
+                    w.rebuildWait_[i] < 0 || w.rebuildWait_[i] > 180000) throw SaveError("invalid rebuild queue");
+                for (int v : w.palaceTargets_[i])
+                    if (v < 0 || v > w.width_*w.height_) throw SaveError("invalid palace destination");
+                for (size_t j=0; j<w.ruins_[i].size(); j+=3)
+                    if (w.ruins_[i][j] < 0 || w.ruins_[i][j] >= templates->bin.buildingCount ||
+                        !w.inBounds(w.ruins_[i][j+1], w.ruins_[i][j+2])) throw SaveError("invalid rebuild site");
+            }
+        } else if constexpr (std::is_same_v<Ar, InAr>) {
+            w.ruins_ = {}; w.rebuildWait_ = {}; w.palaceTargets_ = {};
+        }
+        if (ar.markedTail(0x31514755, !w.waitingUpgrades_.empty())) { // UGQ1
+            ar(w.waitingUpgrades_);
+            if (w.mp_.active || w.waitingUpgrades_.size()>3*formats::kMaxBuildingTypes)
+                throw SaveError("invalid upgrade queue");
+            for (int g : w.waitingUpgrades_)
+                if (g<0 || g>=formats::kMaxBuildingTypes) throw SaveError("invalid upgrade group");
+        } else if constexpr (std::is_same_v<Ar,InAr>) w.waitingUpgrades_.clear();
+        if (ar.markedTail(0x314e4f49, w.shieldLeft_ || w.approach_)) { // ION1, local campaign only
+            ar(w.shieldX_,w.shieldY_,w.shieldLeft_,w.approach_);
+            if (w.mp_.active || w.skirmish || w.shieldLeft_<0 || w.shieldLeft_>480 ||
+                !w.inBounds(w.shieldX_,w.shieldY_) || w.approach_<0 || w.approach_>4)
+                throw SaveError("invalid ion screen");
+        } else if constexpr (std::is_same_v<Ar,InAr>) {
+            w.shieldX_ = w.shieldY_ = w.shieldLeft_ = w.approach_ = 0;
+        }
+        // A5S1 remains byte-compatible. A7S1 distinguishes the larger waves.
+        const bool five = ar.markedTail(0x31533541, w.atreidesDrops_ >= 0 && !w.atreidesSeven_);
+        const bool seven = !five && ar.markedTail(0x31533741, w.atreidesDrops_ >= 0 && w.atreidesSeven_);
+        if constexpr (std::is_same_v<Ar,InAr>) w.atreidesSeven_ = seven;
+        if (five || seven) {
+            ar(w.atreidesDrops_);
+            if (w.mp_.active || w.skirmish || w.atreidesDrops_ < 0 || w.atreidesDrops_ > 1000000)
+                throw SaveError("invalid Atreides support");
+        } else if constexpr (std::is_same_v<Ar,InAr>) w.atreidesDrops_ = -1;
+        // WRM3 marks scaled HP even when the worm is sleeping or badly wounded.
+        // Old saves have no marker. Scan bounded pools before link validation.
+        if (!w.mp_.active && !ar.markedTail(0x334d5257, hasWorm)) {
+            if constexpr (std::is_same_v<Ar, InAr>) {
+                for (auto& s : w.sides_) for (auto& u : s.units) {
+                    if (!isWorm(u) || u.health <= 0 || u.state == UnitState::Dead) continue;
+                    const auto& t = templates->bin.units[u.type];
+                    if (t.hitPoints && unsigned(u.health) <= t.hitPoints)
+                        u.health = int((std::uint64_t(u.health)*w.unitMaxHealth(t)+t.hitPoints-1)/t.hitPoints);
+                }
+            }
+        }
+        // MTR1: preserve the health fraction of existing campaign Thumpers
+        // once when crossing from the original 375 HP template to the mortar.
+        if (campaign) {
+            const auto& t = templates->bin;
+            if (hasMortar && !ar.markedTail(kMortarMagic, true)) {
+                if constexpr (std::is_same_v<Ar,InAr>) {
+                    // Pools have not been validated yet. Do not walk the linked lists.
+                    for (auto& s : w.sides_) for (auto& u : s.units) {
+                        if (!u.alive || u.type < 0 || u.type >= t.unitCount || u.health <= 0 ||
+                            u.health > 375 || u.state == UnitState::Dead || !mortar::armed(t,t.units[u.type])) continue;
+                        u.health = int((std::int64_t(u.health)*t.units[u.type].hitPoints + 374)/375);
+                    }
+                }
+            }
+            // AMR1 saves already include vehicle HP. INF1 adds infantry HP
+            // once, preserving the health fraction without reapplying armour.
+            if (hasArmour) {
+                const bool vehicles = ar.markedTail(0x31524d41, true);
+                const bool infantry = ar.markedTail(0x31464e49, true);
+                if constexpr (std::is_same_v<Ar, InAr>) {
+                    if (!vehicles || !infantry) {
+                        for (auto& side : w.sides_) for (auto& u : side.units) {
+                            if (u.type < 0 || u.type >= t.unitCount) continue;
+                            if (!(t.units[u.type].isInfantry ? infantry : vehicles))
+                                w.rescaleVehicle(u, false);
+                        }
+                    }
+                }
+            }
+        }
     }
-    template <class Ar> static constexpr void io(Ar& ar, World::PendingPlacement& p) { ar(p.type, p.x, p.y, p.since); }
+    template <class Ar> static constexpr void io(Ar& ar, World::PendingPlacement& p) { ar(p.type, p.x, p.y, p.since); ar.skip(p.turns); }
     template <class Ar> static constexpr void io(Ar& ar, ModernAiArmy& a) {
         ar(a.phase, a.group, a.targetSide, a.targetX, a.targetY, a.stageX, a.stageY, a.rallyX, a.rallyY, a.leg, a.legs, a.legsToStage, a.phaseTick,
            a.legTick, a.peak, a.peakTick, a.launched, a.arrived, a.waves, a.ignoreHarvesters);
@@ -747,11 +1008,11 @@ struct SaveAccess {
         };
         for (int side = 0; side < kMaxSides; ++side)
             validateRuns(side, kNoIndex, w.sides_[side].autoQueue);
-        if (w.factoryQueues_) {
+        {
             for (int side = 0; side < kMaxSides; ++side) {
                 int last = -1;
                 for (const auto& line : w.factoryLines_[side]) {
-                    if (line.factory <= last || !w.productionBuilding(side, line.factory))
+                    if (line.factory <= last || !w.productionBuilding(side, line.factory) || !privateLine(w, side, line.factory))
                         throw SaveError("save game: invalid factory queue owner");
                     last = line.factory;
                     const auto& q = line.head;
@@ -765,8 +1026,21 @@ struct SaveAccess {
         for (Side& s : w.sides_)
             // Unlimited: the capacity a new game reserves, so growing never moves an object.
             if (w.unlimitedObjects_) s.reservePool(kMaxObjectsUnlimited);
+        // Migrate legacy saves taken after capture, once the object lists are valid.
+        const int me = w.mySide();
+        if (localTraining(w, me)) {
+            const auto& icons = w.sides_[me].unitIcons;
+            for (int type : {27, 29})
+                if (trophyTrainer(w, me, type) != kNoIndex && std::find(icons.begin(), icons.end(), type) == icons.end() &&
+                    w.unitOverride(me, type) != BuildOverride::Blocked) {
+                    w.updateIcons(me);
+                    break;
+                }
+        }
+        for(auto& fx:w.bombFx_) fx.clear();
         w.sounds_.clear();
         w.uiSounds_.clear();
+        w.fireAlerts_.clear();
         w.shots_.clear();
         w.wormMeals_.clear();
         w.transfers_.clear();
@@ -980,14 +1254,14 @@ D2K_SAVE_FIELDS(SaveAccess::MpState);
 #if defined(_LIBCPP_VERSION) && INTPTR_MAX == INT64_MAX
 #define D2K_SAVE_SIZE(T, n) \
     static_assert(sizeof(T) == (n), "savegame.cpp: " #T " changed - update its io() field list, then this size")
-D2K_SAVE_SIZE(Unit, 352);  // (+32: ModernMotion::wpX / wpY in 16 bits, large maps (low bytes in the modern tail, high bytes in the LRGE tail, v33); +24: routeX / routeY in 16 bits, large maps; +12: promotion cue and v27 experience, +68: mm, Modern movement; saved in the modern tail; +4: bornTick, v12)
-D2K_SAVE_SIZE(Building, 112);
+D2K_SAVE_SIZE(Unit, 384);  // (+32: ModernMotion::wpX / wpY in 16 bits, large maps (low bytes in the modern tail, high bytes in the LRGE tail, v33); +24: routeX / routeY in 16 bits, large maps; +12: promotion cue and v27 experience, +68: mm, Modern movement; saved in the modern tail; +4: bornTick, v12)
+D2K_SAVE_SIZE(Building, 116);
 D2K_SAVE_SIZE(Bullet, 92);
 D2K_SAVE_SIZE(Explosion, 56);
 D2K_SAVE_SIZE(Side, 5120);  // (links: a vector since v8)
 D2K_SAVE_SIZE(PathFinder, 24068);
 // +24 for wormMeals_, a transient pose log cleared on load. Save and sync bytes stay unchanged.
-D2K_SAVE_SIZE(World, 195296);  // (+128: pendingPlacement_ ("Building placement: Push infantry"), pushInfantry_ in padding, the PUSH tail; +736: ModernAiArmy 0.0.7 fields (flanks, fallbacks, home defence, allies, raids, scaling), saved with the armies (v32); +60864: AiState::hi, the large-map tail (v31); +32: buildSpeedPercent_ + noMpOnlyUnits_ + idleHarvesters_ + idleHarvesterSince_, saved in the 0.0.7 rules tail (v30) when not Original; +24: orderQueue_ (Shift-queued orders, saved in the SHQU tail when a list exists) + dispatchingQueue_ (never set between ticks); +8: noBuildingDecay_ + fireOnTheMove_, saved in the Slon rules tail (v29) when on; +192: Construction Yard queues, +200: independent factory lines in v28, +24: ownTemplates_ + sardaukarDropType_ / sardaukarIconType_, not saved - rebuilt from the setup (the Sardaukar drop); +24: transfers_, the render-only transfer events of the last tick, not saved; +32: freeHarvester_ + freeHarvesterSince_, saved in the rules tail (v24) when on; +8: starportOrderLimit_, saved in the rules tail (v21) when not 6; +8: sideDifficulty_, saved in the v17 difficulty tail; +736: modernAi_ + modernArmies_, saved in the rules tail (v15); +8: netWorms_, not saved - from the setup; +248: MpState, saved in the multiplayer tail; viewSide_: presentation, not saved; Modern movement scratch: not saved; +8: Rules::ext and Rules::unlimitedObjects, not saved - set by the loader; orderUnitLimit_: a UI setting, not saved)
+D2K_SAVE_SIZE(World, 196056);  // +32 pending turns and +24 derived templates  // (+128: pendingPlacement_ ("Building placement: Push infantry"), pushInfantry_ in padding, the PUSH tail; +736: ModernAiArmy 0.0.7 fields (flanks, fallbacks, home defence, allies, raids, scaling), saved with the armies (v32); +60864: AiState::hi, the large-map tail (v31); +32: buildSpeedPercent_ + noMpOnlyUnits_ + idleHarvesters_ + idleHarvesterSince_, saved in the 0.0.7 rules tail (v30) when not Original; +24: orderQueue_ (Shift-queued orders, saved in the SHQU tail when a list exists) + dispatchingQueue_ (never set between ticks); +8: noBuildingDecay_ + fireOnTheMove_, saved in the Slon rules tail (v29) when on; +192: Construction Yard queues, +200: independent factory lines in v28, +24: ownTemplates_ + sardaukarDropType_ / sardaukarIconType_, not saved - rebuilt from the setup (the Sardaukar drop); +24: transfers_, the render-only transfer events of the last tick, not saved; +32: freeHarvester_ + freeHarvesterSince_, saved in the rules tail (v24) when on; +8: starportOrderLimit_, saved in the rules tail (v21) when not 6; +8: sideDifficulty_, saved in the v17 difficulty tail; +736: modernAi_ + modernArmies_, saved in the rules tail (v15); +8: netWorms_, not saved - from the setup; +248: MpState, saved in the multiplayer tail; viewSide_: presentation, not saved; Modern movement scratch: not saved; +8: Rules::ext and Rules::unlimitedObjects, not saved - set by the loader; orderUnitLimit_: a UI setting, not saved)
 #undef D2K_SAVE_SIZE
 #endif
 
@@ -1039,6 +1313,19 @@ void writeMeta(SaveWriter& w, const SaveMeta& m) {
          (m.noBuildingDecay ? 16 : 0) | (m.fireOnTheMove ? 32 : 0) | (third ? 64 : 0));
     if (third) w.u8(bits3);
     if (m.skirmish) writeStartKit(w, m.readyBases);
+    if (m.cycleSeconds >= 0) {
+        w.u32(0x4b4c4344);  // DCLK, not part of the simulation hash
+        w.f32(m.cycleSeconds);
+    }
+    if (m.hasView) {
+        w.u32(0x314d4143); // CAM1
+        w.f32(m.yaw);
+        w.f32(m.tilt);
+        w.u8(m.tiltAbsolute ? 1 : 0);
+        w.i32(m.placingType);
+        w.u8(m.placingTurns);
+    }
+    if (m.extendedShore) w.u32(0x314d4952); // RIM1
 }
 
 SaveMeta readMeta(SaveReader& r, std::uint32_t version) {
@@ -1109,6 +1396,25 @@ SaveMeta readMeta(SaveReader& r, std::uint32_t version) {
         }
     }
     if (m.skirmish) m.readyBases = readStartKit(r);
+    if (!r.atEnd() && r.peekU32() == 0x4b4c4344) {
+        r.u32();
+        m.cycleSeconds = r.f32();
+    }
+    if (!r.atEnd() && r.peekU32() == 0x314d4143) {
+        r.u32();
+        m.yaw = r.f32();
+        m.tilt = r.f32();
+        const auto absolute = r.u8();
+        m.placingType = r.i32();
+        m.placingTurns = r.u8();
+        if (!std::isfinite(m.yaw) || !std::isfinite(m.tilt) || std::abs(m.yaw) > 3.15f ||
+            std::abs(m.tilt) > 2 || absolute > 1 || m.placingType < -1 ||
+            m.placingType >= formats::kMaxBuildingTypes || m.placingTurns > 3)
+            throw SaveError("invalid saved camera or placement");
+        m.tiltAbsolute = absolute != 0;
+        m.hasView = true;
+    }
+    if (!r.atEnd() && r.peekU32() == 0x314d4952) { r.u32(); m.extendedShore = true; }
     if (version < kRules007Version && m.starportOrderLimit == World::kStarportPerStarport) m.starportOrderLimit = 6;
     return m;
 }

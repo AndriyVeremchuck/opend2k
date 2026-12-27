@@ -38,6 +38,19 @@ inline bool fogHidesBuilding(const game::World& w, const game::Building& b) {
     return f && f->hidesBuilding(w, b);
 }
 
+// BAL-53. Apply only to the current live object, never a fading copy or
+// remembered state. The normal visibility, clipping and shadow passes stand.
+inline bool highlightHostile(const game::World& w, const game::Building& b, int viewer) {
+    if (!b.alive || b.health <= 0 || b.state == 17 || b.side < 0 || b.side >= game::kMaxSides ||
+        viewer < 0 || viewer >= game::kMaxSides || b.side == viewer || w.diplomacy(viewer, b.side) != 1)
+        return false;
+    const auto& buildings = w.sides()[b.side].buildings;
+    if (b.index < 0 || std::size_t(b.index) >= buildings.size() || &buildings[b.index] != &b) return false;
+    if (const auto* fog = currentFog())
+        if (fog->hidesBuilding(w, b) || fog->remembered(w, b)) return false;
+    return true;
+}
+
 // The darkness the fog adds over a fogged cell (the shroud's black at this alpha: the grey of the explored ground).
 inline constexpr float kFogDarkness = 0.5f;
 

@@ -105,7 +105,8 @@ void testMisImage() {
     CHECK(m.parsed().startingMoney[3] == 12345 && m.parsed().houseId[2] == 5);
     // Our blank file holds no byte of any game file: everything outside the set fields is zero.
     std::size_t nonzero = 0;
-    for (std::uint8_t b : formats::MisImage::blank("BLOXBGBS", "TILEATR3").bytes()) nonzero += b != 0;
+    const auto blankImage = formats::MisImage::blank("BLOXBGBS", "TILEATR3");
+    for (std::uint8_t b : blankImage.bytes()) nonzero += b != 0;
     CHECK(nonzero < 200);
 }
 

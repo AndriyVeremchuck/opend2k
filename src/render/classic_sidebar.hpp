@@ -140,7 +140,7 @@ public:
 
     // Draws `text` in FONTCOL (game pixels; caller sets the render scale). Used for the timer,
     // messages and Ready/Hold.
-    void drawText(const std::string& text, int x, int y, const SDL_Color* tint = nullptr);
+    void drawText(const std::string& text, int x, int y, const SDL_Color* tint = nullptr, int mag = 1);
     int textWidth(const std::string& text) const;
 
 private:

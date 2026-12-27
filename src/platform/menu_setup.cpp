@@ -219,6 +219,11 @@ float Menu::setupRows(MenuResult& res, const SDL_FRect& body, float rowH, float 
         return 3 * (h + gap);
     }
     case Step::Preset: {
+        if (s.lookLocked) {
+            setup_ui::centred(ui, row(0), "3D   /   Reimagined", ts_, theme::kTitle);
+            setup_ui::centred(ui, row(1), std::string(tr("Faithful")) + "   /   " + tr("Clean"), ts_, theme::kText);
+            return 2 * pitch;
+        }
         const float w = (body.w - gap) * .5f;
         const float h = std::clamp((body.h - gap - 2 * unit) * .5f, phoneUi() ? 74 * unit : 82 * unit, 132 * unit);
         const int chosen = welcomeWants3d_ ? welcomeWanted3d_ : int(s.activePreset());
@@ -305,7 +310,7 @@ float Menu::setupRows(MenuResult& res, const SDL_FRect& body, float rowH, float 
         if (!dataDirError.empty()) setup_ui::centred(ui, row(n++), dataDirErrorText(), ts_, theme::kBad);
         if (!s.ps1Image.empty()) {
             ui.text(ui.ellipsize(uiUtf8(s.ps1Image), body.w - 4 * unit, ts_), body.x, row(n++).y, theme::kDim, ts_);
-            if (Settings::modelPackInstalled()) {
+            if (!s.lookLocked && Settings::modelPackInstalled()) {
                 const auto before = s.presetValues();
                 int m = int(s.models3d);
                 if (ui.choice(row(n++), tr("3D models"), m, {tr("New (art pack)"), tr("PS1")})) {
@@ -430,7 +435,7 @@ MenuResult Menu::pageSetup() {
         if (chosen >= 0 && chosen < 4) {
             label += "   /   " + std::string(tr(presetNames[chosen]));
             body = tr(presetNote(chosen, artPackInstalled(), Settings::modelPackInstalled()));
-        } else body = tr("Your custom settings stay in place until you choose a preset.");
+        } else body = settings_.lookLocked ? "3D   /   Reimagined" : tr("Your custom settings stay in place until you choose a preset.");
     } else if (started == Step::Controls) {
         body = tr(settings_.controls == Settings::Controls::Modern
                       ? "Left click selects, right click gives orders. As in most strategy games today."

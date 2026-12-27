@@ -231,7 +231,7 @@ bool OriginalMenus::special(const std::string& menu) {
     }
     if (menu == "LOAD") {  // FUN_004738b0 case 5: no saved games -> NO_SAVED_GAMES
         bool any = false;
-        for (const SaveSlot& s : listSaveSlots()) any = any || s.used;
+        for (const SaveSlot& s : listSaveSlots(true)) any = any || s.used;
         if (!any) {
             jump("NO_SAVED_GAMES");
             return true;
@@ -264,7 +264,7 @@ void OriginalMenus::enter(const std::string& menu, UilState& s) {
         slots_.clear();
         UilList& l = s.lists["loadListBox"];
         std::int64_t newest = INT64_MIN;
-        for (const SaveSlot& sl : listSaveSlots(true)) {  // (with the autosaves)
+        for (const SaveSlot& sl : menuSaveSlots(true)) {  // (with the autosaves)
             if (!sl.used) continue;
             if (sl.valid && sl.meta.savedAt > newest) {
                 newest = sl.meta.savedAt;

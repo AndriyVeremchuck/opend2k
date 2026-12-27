@@ -1,4 +1,5 @@
 #include "platform/campaign_screens.hpp"
+#include "platform/bundled_asset.hpp"
 
 #include "formats/io.hpp"
 #include "formats/language.hpp"
@@ -36,9 +37,8 @@ const char* const kHouseKey[3] = {"Atreides", "Harkonnen", "Ordos"};
 const char kBarColour[3] = {'b', 'r', 'g'};  // CreateScore 0x43d820: u1_b / u1_r / u1_g
 const char* const kScoreLogo[3] = {"at_score", "hk_score", "od_score"};
 const char* const kPointer[3] = {"ATpoint", "HKpoint", "ORpoint"};
-// The Emperor's violet (not original): the hue of the Emperor's COLOURS.BIN ramp (row 3, about 290-300
-// degrees). Harkonnen's red pictures (the most saturated of the three) take it at run time.
-constexpr float kEmperorHue = 290.0f;
+// House Corrino uses garnet and gold. Keep the Harkonnen base art intact.
+constexpr float kEmperorHue = 349.0f;
 constexpr int kEmperor = game::kEmperorHouse;
 const char* houseKey(int h) { return h == kEmperor ? "Emperor" : kHouseKey[std::clamp(h, 0, 2)]; }
 const char* const kScoreBoxes[2][3] = {{"ourUnitCasualty", "ourBuildingCasualty", "ourSpiceHarvested"},
@@ -69,6 +69,7 @@ CampaignScreens::CampaignScreens(SDL_Renderer* r, Ui& ui, Settings& settings)
     : r_(r), ui_(ui), settings_(settings), res_(r) {}
 
 CampaignScreens::~CampaignScreens() {
+    if (houseArt_) SDL_DestroyTexture(houseArt_);
     if (mapTex_) SDL_DestroyTexture(mapTex_);
     if (editing_) SDL_StopTextInput(SDL_GetRenderWindow(r_));
 }
@@ -231,7 +232,7 @@ void CampaignScreens::openScore(const game::ScoreInput& in) {
     noteReached(house_, std::min(mission_, last));
     moviePending_ = false;
     // FUN_004738b0 "SCORE": MAINMENU, then GLOBE (CREDITS after the last mission), then the page.
-    // Not original: after E9 the Emperor's final map (MissionNumber 10, every region violet) comes between the
+    // Not original: after E9 the Emperor's final map (MissionNumber 10, every region crimson) comes between the
     // score page and the credits, in place of a House's victory movie (drawGlobe sends it on to CREDITS).
     stack_ = {"MAINMENU", mission_ <= last ? "GLOBE" : "CREDITS", "SCORE_SINGLE"};
     enter();
@@ -351,7 +352,13 @@ CampaignAction CampaignScreens::special(const std::string& menu, bool& handled) 
     else if (m == "LOAD" && settings_.enhancedMenus()) a.kind = CampaignAction::LoadPage;
     else if (m == "LOAD" || m == "SAVE") openDialog(m);
     else if (m == "RISEOFMERCS") a.kind = CampaignAction::CustomMissions;
-    else if (m == "D2K_EMPEROR") a.kind = CampaignAction::EmperorCampaign;  // our button (pageFor)
+    else if (m == "D2K_EMPEROR" || m == "D2K_EMPEROR_MAP") {
+        // Only a fresh selection plays the prologue. Loads and the map browser stay instant.
+        if (m == "D2K_EMPEROR" && movies_ && movies_->play("imperial_descent")) {
+            moviePending_ = true;
+            movieCommands_ = {"JumpToMenu D2K_EMPEROR_MAP"};
+        } else a.kind = CampaignAction::EmperorCampaign;
+    }
     else handled = false;
     return a;
 }
@@ -440,6 +447,7 @@ void CampaignScreens::enter() {
     cursor_ = 0;
     lastNs_ = 0;
     const std::string cur = current();
+    if (cur == "HOUSESELECTION") ui_.resetFocus();
     if (cur == "GLOBE") {
         globe_ = {};
         globe_.state = game::globeState(table_, house_, mission_);
@@ -616,6 +624,112 @@ bool CampaignScreens::scorePage() const { return current() == "SCORE_SINGLE"; }
 
 // ---- frame -----------------------------------------------------------------------------------
 
+// All six actions still use the loaded page's commands. The campaign
+// interpreter owns side selection, movies, saves, territory maps and Back.
+std::string CampaignScreens::houseCouncil(const formats::UilPage& page) {
+    static constexpr const char* ids[] = {"atreides", "ordos", "harkonnen", "emperor"};
+    static constexpr int houses[] = {0, 2, 1, kEmperor};
+    static constexpr float centre[] = {.132f, .372f, .620f, .867f};
+    for (const char* id : ids) if (!page.find(id)) return {};
+    if (!houseArtTried_) {
+        houseArtTried_ = true;
+        auto path = findBundledAsset("menu-art/four-houses.png");
+        if (path.empty()) path = findBundledAsset("assets/menu-art/four-houses.png");
+        SDL_Surface* art = path.empty() ? nullptr : SDL_LoadPNG(path.c_str());
+        if (art) {
+            // Recolour only the violet cloth of the fourth crest in memory.
+            if (SDL_Surface* rgba = SDL_ConvertSurface(art, SDL_PIXELFORMAT_RGBA32)) {
+                if (SDL_LockSurface(rgba)) {
+                    for (int y=0; y<rgba->h; ++y) {
+                        auto* px=static_cast<Uint8*>(rgba->pixels)+y*rgba->pitch;
+                        for (int x=rgba->w*3/4; x<rgba->w; ++x) {
+                            auto* p = px + 4*x;
+                            const int chroma=std::min(int(p[0]),int(p[2]))-p[1];
+                            if (chroma <= 3) continue;
+                            const float k=std::min(1.f,(chroma-3)/18.f);
+                            const float r=std::min(255.f,1.34f*std::max(p[0],p[2]));
+                            p[0]=Uint8(p[0]+(r-p[0])*k);
+                            p[1]=Uint8(p[1]*(1-.37f*k));
+                            p[2]=Uint8(p[2]+(p[1]+.10f*r-p[2])*k);
+                        }
+                    }
+                    SDL_UnlockSurface(rgba);
+                }
+                SDL_DestroySurface(art);
+                art=rgba;
+            }
+            houseArt_ = SDL_CreateTextureFromSurface(r_, art);
+            SDL_DestroySurface(art);
+        }
+        if (houseArt_) SDL_SetTextureScaleMode(houseArt_, SDL_SCALEMODE_LINEAR);
+        else SDL_Log("Council art unavailable, using original campaign page");
+    }
+    if (!houseArt_) return {};
+    Ui::ModernScope modern(ui_,true);
+    const float screenW=st_.x*2+640*st_.s, screenH=st_.y*2+400*st_.s;
+    // Fit a single undistorted illustration. On ultrawides keep the
+    // outer wings clear, with a dim extension of space in the margins.
+    const float unit=std::min(screenW/1672.f,screenH/941.f);
+    const float width=1672*unit, height=941*unit, left=(screenW-width)/2, top=(screenH-height)/2;
+    const auto X=[&](float u){return left+width*u;};
+    const auto Y=[&](float v){return top+height*v;};
+    ui_.gradient({0,0,screenW,screenH},{1,3,9,255},{9,6,10,255});
+    ui_.image(houseArt_,{left,top,width,height});
+    using C=render::Colour;
+    const C gold{255,217,151,255}, ink{247,232,205,255};
+    const float edge=std::max(1.f,std::round(unit*1.5f));
+    auto label = [&](const std::string& title,float cx,float cy,float size,float fit,C c,bool bold) {
+        Ui::BoldScope weight(ui_,bold);
+        float scale = std::max(.87f,unit*size);
+        const float len = ui_.textWidth(title,scale);
+        if (len > fit) scale *= fit/len;
+        ui_.text(title,cx,cy-ui_.textHeight(scale)*.5f,c,scale,Align::Centre);
+    };
+    auto title = formats::lang::toUtf8(res_.text("TitleSelectHouse"),formats::lang::activeCodepage());
+    if(title.empty()) title=render::tr("Campaign");
+    label(title,X(.5f),Y(.098f),3.35f,width*.55f,gold,true);
+    for(int k : {-1,1}) {
+        const float x = X(.5f + k*.175f);
+        ui_.fill({x-(k<0?width*.13f:0),Y(.098f),width*.13f,edge},{196,146,78,155});
+        ui_.fill({x-2*edge,Y(.098f)-2*edge,5*edge,5*edge},gold);
+    }
+    std::string choice;
+    for (int i=0;i<4;++i) {
+        const float x=X(centre[i]), y=Y(.694f);
+        const SDL_FRect hit{x-width*.119f,Y(.174f),width*.238f,height*.58f};
+        bool hot=false;
+        if (ui_.hotspot(hit,&hot,false)) choice=ids[i];
+        const C house[]={{141,195,255,255},{103,228,164,255},{255,129,96,255},{255,185,78,255}};
+        const float span=width*(hot?.081f:.052f);
+        const float lineY=Y(.738f);
+        if (hot) {
+            ui_.gradient({x-width*.104f,Y(.628f),width*.208f,height*.115f},
+                         {8,7,12,0},{78,45,20,173});
+            for (int k : {-1,1}) {
+                const float px=x+k*span;
+                ui_.fill({px-edge,lineY-edge,edge*3,edge*3},gold);
+            }
+        }
+        ui_.fill({x-span,lineY,2*span,edge},hot?gold:house[i]);
+        label(render::tr(houseKey(houses[i])),x,y,2.5f,width*.211f,hot?gold:ink,true);
+    }
+    const auto auxiliary = [&](const char* id,const char* key,float pos) {
+        if (!page.find(id)) return;
+        const float cx=X(pos),cy=Y(.908f);
+        const SDL_FRect box{cx-width*.081f,cy-height*.034f,width*.162f,height*.068f};
+        bool hot=false;
+        if (ui_.hotspot(box,&hot,false)) choice=id;
+        ui_.gradient(box,hot?C{116,71,31,241}:C{42,29,25,231},C{13,10,14,245});
+        ui_.outline(box,hot?gold:C{167,123,73,222},edge);
+        label(render::tr(key),cx,cy,1.68f,width*.145f,hot?gold:ink,false);
+    };
+    auxiliary("cancel","Back",.398f);
+    auxiliary("RiseOfMercenaries","Mercenaries",.602f);
+    if (ui_.takeBack()) choice="cancel";
+    if (!choice.empty() && std::getenv("D2K_TEST_CLICK")) SDL_Log("House council action %s",choice.c_str());
+    return choice.empty() ? "-" : choice;
+}
+
 CampaignAction CampaignScreens::frame() {
     const bool enhanced = settings_.enhancedMenus();
     res_.setSmooth(enhanced);
@@ -643,6 +757,13 @@ CampaignAction CampaignScreens::frame() {
     if (cur == "GLOBE") return drawGlobe(*page);
     if (cur == "SCORE_SINGLE") return drawScore(*page);
 
+    if (page == &houseSelPage_ && emperorAvailable()) {
+        const auto choice = houseCouncil(*page);
+        if (!choice.empty()) {
+            if (const auto* pressed = page->find(choice)) return run(pressed->commands());
+            return {};
+        }
+    }
     UilOverrides ov;
     if (page == &houseSelPage_)  // our Emperor button: our word, in the UI language and the page font's code page
         ov.text["emperor"] = formats::lang::toCodepage(render::tr("Emperor"), formats::lang::activeCodepage());
@@ -834,7 +955,7 @@ CampaignAction CampaignScreens::drawGlobe(const formats::UilPage& page) {
     const bool finalMap = mission_ >= game::kCampaignRecords;  // the Emperor's final map (not original): no target
     if (finalMap) {
     } else if (globe_.phase == 3 && shownHouse(house_) == kEmperor) {
-        // The Emperor has no pointer art (the three show their House's crest): four violet arrows of our own
+        // The Emperor has no pointer art (the three show their House's crest): four crimson arrows of our own
         // round the 72x70 box, moving in and out at the pointers' 20 frames / 14 fps.
         for (int v = 0; v < 2; ++v) {
             if (rec.region[v] == 0) continue;
@@ -847,7 +968,7 @@ CampaignAction CampaignScreens::drawGlobe(const formats::UilPage& page) {
             const float ph = float(SDL_GetTicks() % 1430) / 1430.0f;
             const float d = 4.0f * std::sin(ph * 6.2831853f);  // in / out
             const float cx = x + 36.0f, cy = y + 35.0f;
-            const SDL_FColor fill{0.66f, 0.30f, 0.86f, 1}, edge{0.25f, 0.04f, 0.33f, 1};
+            const SDL_FColor fill{1.f, 0.71f, 0.20f, 1}, edge{0.40f, 0.01f, 0.045f, 1};
             for (int k = 0; k < 4; ++k) {
                 // arrow k points at the centre from above / right / below / left
                 const float dx = k == 1 ? 1.0f : k == 3 ? -1.0f : 0.0f, dy = k == 0 ? -1.0f : k == 2 ? 1.0f : 0.0f;
@@ -855,7 +976,7 @@ CampaignAction CampaignScreens::drawGlobe(const formats::UilPage& page) {
                 const float tipX = cx + dx * (dist - len), tipY = cy + dy * (dist - len);
                 const float bX = cx + dx * dist, bY = cy + dy * dist;
                 for (int pass = 0; pass < 2; ++pass) {
-                    const float g = pass == 0 ? 1.5f : 0.0f;  // dark rim, then the violet face
+                    const float g = pass == 0 ? 1.5f : 0.0f;  // dark rim, then the crimson face
                     SDL_Vertex vt[3];
                     const SDL_FRect a = st_.r(tipX - dx * g, tipY - dy * g, 0, 0);
                     const SDL_FRect b = st_.r(bX + dy * (half + g) + dx * g, bY + dx * (half + g) + dy * g, 0, 0);
@@ -892,7 +1013,7 @@ CampaignAction CampaignScreens::drawGlobe(const formats::UilPage& page) {
     if (finalMap) ov.hidden.insert("title");  // ("Choose a territory to attack": there is none left)
     const std::string hit = view_.draw(res_, ui_, page, st_, ov);
     if (finalMap) {
-        // Not original: the whole of Arrakis violet, the final line, then the credits (as a House's campaign ends
+        // Not original: the whole of Arrakis crimson, the final line, then the credits (as a House's campaign ends
         // with its victory movie, the score page and CREDITS). A click, Enter or Esc goes on at once; otherwise
         // 6 s after the territories and the speech are done.
         if (!hit.empty()) {
@@ -900,7 +1021,12 @@ CampaignAction CampaignScreens::drawGlobe(const formats::UilPage& page) {
         }
         if (globe_.phase == 3 && globe_.finalNs == 0) globe_.finalNs = now;
         const bool timeUp = globe_.finalNs != 0 && now - globe_.finalNs > Uint64(6) * 1000000000ULL;
-        if (ui_.clicked() || ui_.takeActivate() || ui_.takeBack() || timeUp) return run({"JumpToMenu CREDITS"});
+        if (ui_.clicked() || ui_.takeActivate() || ui_.takeBack() || timeUp) {
+            if (house_ == kEmperor && movies_ && movies_->play("imperial_coronation")) {
+                moviePending_ = true;
+                movieCommands_ = {"JumpToMenu CREDITS"};
+            } else return run({"JumpToMenu CREDITS"});
+        }
         return {};
     }
 
@@ -1080,9 +1206,9 @@ CampaignAction CampaignScreens::drawScore(const formats::UilPage& page) {
         }
     // CreateScore: the house picture at (16, 12).
     if (shownHouse(house_) == kEmperor) {
-        // No crest for the Emperor (not original): the House's name in the logo's place, in violet.
+        // No crest for the Emperor (not original): the House's name in the logo's place, in crimson.
         UilView::text(ui_, st_, formats::lang::toCodepage(render::tr("Emperor"), formats::lang::activeCodepage()), 16 + 70, 74,
-                      render::Colour{200, 120, 230, 255}, 1);
+                      render::Colour{255, 176, 66, 255}, 1);
     } else if (const auto* t = res_.image(kScoreLogo[shownHouse(house_)])) {
         ui_.image(t->get(), st_.r(16, 12, float(t->width()), float(t->height())));
     }
@@ -1097,7 +1223,7 @@ CampaignAction CampaignScreens::drawScore(const formats::UilPage& page) {
     for (int c = 0; c < 3; ++c)
         for (int side = 0; side < 2; ++side) {
             const int house = shownHouse(side == 0 ? house_ : enemyHouse_);
-            // (the Emperor: Harkonnen's red bars in violet)
+            // (the Emperor: Harkonnen's red bars in crimson)
             const std::string name = std::string(kBar[c]) + (side == 0 ? "1_" : "2_") + kBarColour[house == kEmperor ? 1 : house];
             const auto* t = res_.image(name, house == kEmperor ? kEmperorHue : -1);
             const int w = std::min(counter_.barWidth(side == 0, c), t ? t->width() : 0);

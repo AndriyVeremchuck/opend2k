@@ -23,6 +23,15 @@ struct Row {
 
 // Kept short so they fit the buttons and slots.
 constexpr Row kRows[] = {
+    {"Enemy approaching the base!", "Ennemi en approche de la base !", "Feind nähert sich der Basis!", "¡Enemigo acercándose a la base!", "Враг приближается к базе!"},
+    {"Attack nearby", "Attaquer à proximité", "Ziele in der Nähe angreifen", "Atacar cerca", "Атаковать рядом"},
+    {"Target visible enemies and buildings within 8 tiles of each starting position", "Ennemis et bâtiments visibles à 8 cases de chaque position de départ", "Sichtbare Gegner und Gebäude im Umkreis von 8 Feldern je Ausgangspunkt", "Enemigos y edificios visibles a 8 casillas de cada posición inicial", "Видимые враги и здания в радиусе 8 клеток от исходной позиции каждого бойца"},
+    {"Select combat units", "Sélectionnez des unités de combat", "Kampfeinheiten auswählen", "Selecciona unidades de combate", "Выберите боевые единицы"},
+    {"No nearby targets", "Aucune cible à proximité", "Keine Ziele in der Nähe", "No hay objetivos cerca", "Рядом нет видимых целей"},
+    {"Attacking units: %d", "Unités en attaque : %d", "Angreifende Einheiten: %d", "Unidades atacando: %d", "Атакуют: %d"},
+    {"Right-click toggles continuous production", "Clic droit : production continue", "Rechtsklick schaltet Dauerproduktion um", "Clic derecho alterna la producción continua", "ПКМ переключает непрерывное производство"},
+    {"Shift+right-click cancels this type", "Maj+clic droit annule tout ce type", "Umschalt+Rechtsklick storniert diesen Typ", "Mayús+clic derecho cancela este tipo", "Shift+ПКМ отменяет все заказы этого типа"},
+    {"BRIEFING", "BRIEFING", "BRIEFING", "INFORME", "БРИФИНГ"},
     {"OPTIONS", "OPTIONS", "OPTIONEN", "OPCIONES", "МЕНЮ"},
     {"UPGRADE", "AMÉLIORER", "AUFRÜSTEN", "MEJORAR", "УЛУЧШИТЬ"},
     {"STARPORT", "ASTROPORT", "RAUMHAFEN", "ASTROPUERTO", "КОСМОПОРТ"},

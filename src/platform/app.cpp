@@ -149,6 +149,17 @@ App::App(Options opt) : opt_(std::move(opt)) {
         // One-frame and headless runs are reproducible: defaults except the data folder.
         Settings defaults;
         defaults.dataDir = settings_.dataDir;
+        // Screenshot comparisons can opt into just the four detail switches
+        // from an explicit, isolated profile. Other smoke runs stay deterministic.
+        if (!opt_.userDir.empty() && (!opt_.screenshot.empty() || !opt_.menuScreenshot.empty())) {
+            const char* detail = std::getenv("D2K_SMOKE_DETAIL_SETTINGS");
+            if (detail && std::string_view(detail) == "1") {
+                defaults.metalContrast = settings_.metalContrast;
+                defaults.unitClarity = settings_.unitClarity;
+                defaults.smaaLite = settings_.smaaLite;
+                defaults.casSharp = settings_.casSharp;
+            }
+        }
         settings_ = defaults;
     }
     // iPad: lighter defaults once for A10 / A12-class devices (docs/ios.md "Performance").
@@ -171,7 +182,9 @@ App::App(Options opt) : opt_(std::move(opt)) {
     AppUpdateChecker::instance().setSettingsUrl(settings_.appUpdateUrl);
     AppUpdateChecker::instance().setAutoCheckAllowed(persist_ || !opt_.updateUrl.empty());
     if (!opt_.menuStyle.empty()) settings_.menuStyle = Settings::parseMenuStyle(opt_.menuStyle);
-    if (!opt_.graphicsPreset.empty()) settings_.applyPreset(Settings::graphicsPresetFrom(opt_.graphicsPreset));
+    // In this local build, even a CLI preset must not reset the player's rules.
+    const bool pinLook = opt_.renderPreviews.empty() && render::ArtPack::threeDPack(kArtPackName) == kArtPackName;
+    if (!pinLook && !opt_.graphicsPreset.empty()) settings_.applyPreset(Settings::graphicsPresetFrom(opt_.graphicsPreset));
     if (!opt_.graphics.empty())
         settings_.graphics = Settings::parseGraphics(opt_.graphics);
     if (!opt_.models3d.empty()) settings_.models3d = Settings::models3dFrom(opt_.models3d);
@@ -326,6 +339,12 @@ App::App(Options opt) : opt_(std::move(opt)) {
         if (!opt_.smoothMotion.empty()) settings_.smoothMotion = onOff(opt_.smoothMotion);
         if (!opt_.groupNumbers.empty()) settings_.groupNumbers = Settings::groupNumbersFrom(opt_.groupNumbers);
     }
+    if (pinLook) {
+        settings_.lockLocalLook();
+        SDL_Log("Local look 2: %s / %s, terrain %s, effects %s, cards %s", settings_.modelPack.c_str(),
+                Settings::modelVersionName(settings_.modelVersion), Settings::terrain3dName(settings_.terrain3d),
+                Settings::effectsIntensityName(settings_.effectsIntensity), settings_.artPack.c_str());
+    }
     // Graphics: 3D draws every object from the OpenD2K 3D art pack (never the original sprites): without
     // one installed, a saved or --graphics 3d choice runs as Enhanced.
     if (settings_.threeD() && !Settings::modelPackInstalled()) {
@@ -433,6 +452,7 @@ void App::decideSafeMode() {
         settings_.fullscreenScale = 100;
         settings_.hdrOutput = false;
         settings_.stereo = Settings::Stereo::Off;
+        settings_.lookLocked = false;  // GPU recovery always takes precedence.
         if (settings_.threeD()) settings_.graphics = Settings::Graphics::Enhanced;  // (no 3D)
         safeMode_ = true;
         safeBaseline_ = stableSettingsText(settings_);
@@ -1718,6 +1738,11 @@ bool App::startGame(const GameStart& startIn) {
     }
     logMapSummary(*g);
     SessionConfig cfg;
+    // Load on a worker so we can pump events on the loading screen.
+    // Session joins the worker before gameplay, including when loading a save.
+    cfg.asyncModels = !start.mp && !start.replay && !start.editorTest &&
+        ((persist_ && opt_.screenshot.empty() && opt_.recordDir.empty()) ||
+         std::getenv("D2K_ASYNC_MODELS") != nullptr);
     cfg.at = opt_.at;
     cfg.zoom = opt_.zoom;
     cfg.ticks = opt_.ticks;
@@ -1835,7 +1860,15 @@ bool App::loadSavedGame(int slot, std::string& error) {
     }
     const int ticksAfter = opt_.ticks;  // --load N --ticks M: M ticks after loading
     opt_.ticks = 0;
-    if (!startGame(gameStartOf(meta))) {
+    auto restored=gameStartOf(meta);
+    // The saved world's first two fields are its grid dimensions. Load old
+    // campaigns with their original grid, even after a new border is added.
+    if (section.size()>=8) {
+        formats::ByteReader dims(section);
+        restored.restoredWidth=dims.i32();
+        restored.restoredHeight=dims.i32();
+    }
+    if (!startGame(restored)) {
         const auto map = uiUtf8(meta.map);
         error = startError_.empty()
                     ? render::trf("Could not load the game data for %s", map.c_str())
@@ -1890,7 +1923,10 @@ bool App::saveScreenshot(const std::string& path0) {
 // Campaign and custom missions: the player's house (re/notes/audio.md §5). A skirmish loops arakatak in
 // the original; with "Skirmish music: Shuffle" (Settings::musicShuffle, not original) it goes on like the campaign.
 int App::musicHouse(const GameData& g) const {
-    if (g.campaignMusic) return std::clamp(g.playerSide, 0, 2);
+    if (g.campaignMusic) {
+        const int h=g.mission.houseId[std::size_t(std::clamp(g.playerSide,0,7))];
+        return h<=3 ? h : 3;
+    }
     if (!settings_.musicShuffle) return -1;
     const int house = g.mission.houseId[std::size_t(std::clamp(g.playerSide, 0, 7))];
     return house >= 0 && house <= 2 ? house : 3;  // (3+: the shared tracks only)
@@ -1914,7 +1950,10 @@ void App::updateSound() {
         musicSession_ = session_.get();
         musicMenuPage_ = -1;
         if (session_) {
-            music_.play(session_->data().musicTrack, musicHouse(session_->data()));
+            const auto& data=session_->data();
+            music_.play(data.musicTrack, musicHouse(data));
+            if (!opt_.noMusic && data.campaignMusic && !data.start.mp && !data.start.replay && !data.start.editorTest)
+                music_.beginCampaignScore(data.mission.houseId[std::size_t(std::clamp(data.playerSide,0,7))]);
         }
     }
     if (session_) {
@@ -1923,6 +1962,7 @@ void App::updateSound() {
             if (const auto dot = t.rfind('.'); dot != std::string::npos) t.resize(dot);
             music_.play(t, musicHouse(session_->data()));
         }
+        if(music_.dynamicScore()) music_.tension(session_->scoreDanger());
         // "Next music track" (not original): the key / the pause menu's button. Nothing with the music volume at 0.
         if (session_->takeNextTrack() && settings_.musicVolume > 0.0f) {
             if (const std::string name = music_.next(); !name.empty()) {
@@ -1933,7 +1973,9 @@ void App::updateSound() {
     }
     if (!session_) {
         // A new page (or a new track on the campaign pages, e.g. the score page's score.aud).
-        const std::string track = menu_->musicTrack();
+        // A silent legacy reel or a failed stream keeps the normal page theme.
+        const bool film = menu_->pumpSiegeAudio(audio_->playbackDevice(), !opt_.noMusic);
+        const std::string track = film ? std::string{} : menu_->musicTrack();
         // Keep the theme playing as the player opens Options in either front end.
         const int key = track == "options" ? -2
                         : int(menu_->page()) * 65536 + int(std::hash<std::string>{}(track) & 0xffff);
@@ -2018,6 +2060,7 @@ bool App::handleLostGpu() {
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "GPU device lost (%s)%s - closing", why.c_str(),
                  was3d ? ", Graphics set to Enhanced for the next start" : "");
     if (was3d) {
+        settings_.lookLocked = false;
         settings_.applyPreset(Settings::GraphicsPreset::Enhanced);
         persistSettings();
     }
@@ -2092,6 +2135,31 @@ void App::updateMouseConfine() {
     confineRect_ = r;
 }
 
+// A separate badge works with either the hardware or the drawn cursor.
+static void guardBadge(SDL_Renderer* r, float x, float y, int height) {
+    const float s=std::clamp(float(height)/900.f,1.f,2.7f);
+    x+=21*s; y+=18*s;
+    Uint8 red,green,blue,alpha;
+    SDL_GetRenderDrawColor(r,&red,&green,&blue,&alpha);
+    auto outline=[&](float scale, Uint8 a, Uint8 b, Uint8 c) {
+        SDL_SetRenderDrawColor(r,a,b,c,255);
+        for (int i=-9;i<=11;++i) {
+            const float w=(i<=1 ? 9.f : 9.f-0.075f*(i-1)*(i-1))*scale;
+            const SDL_FRect rect{x-w,y+i*scale,w*2,scale+0.5f};
+            SDL_RenderFillRect(r,&rect);
+        }
+    };
+    outline(1.24f*s,11,23,30);
+    outline(1.07f*s,238,204,132);
+    outline(0.87f*s,18,97,108);
+    SDL_SetRenderDrawColor(r,217,255,233,255);
+    for(int i=-1;i<=1;++i) {
+        SDL_RenderLine(r,x-5*s,y+i*s,x-1*s,y+(4+i)*s);
+        SDL_RenderLine(r,x-1*s,y+(4+i)*s,x+5*s,y+(-4+i)*s);
+    }
+    SDL_SetRenderDrawColor(r,red,green,blue,alpha);
+}
+
 void App::drawCursor() {
     // Gamepad (platform/gamepad.hpp): the game's cursor at the virtual cursor (none in panel mode); the OS pointer hides.
     float padX = 0, padY = 0;
@@ -2108,6 +2176,7 @@ void App::drawCursor() {
         bool hq = false;
         if (session_) {
             const Session::CursorChoice c = session_->cursorAt(padX, padY);
+            if (c.shield) guardBadge(renderer_, padX, padY, oh);
             id = c.id;
             scale = c.scale;
             hq = c.hq;
@@ -2171,6 +2240,7 @@ void App::drawCursor() {
     bool hq = false;
     if (session_) {
         const Session::CursorChoice c = session_->cursorAt(x, y);
+        if (c.shield) guardBadge(renderer_, x, y, oh);
         id = c.id;
         scale = c.scale;
         hq = c.hq;
@@ -2401,6 +2471,7 @@ int App::run() {
                 for (std::size_t k = 0; k < opt_.mpTeams.size() && k < start.mp->players.size(); ++k)
                     start.mp->players[k].team = opt_.mpTeams[k];
         }
+        if (opt_.difficulty >= 0 && !start.mp) start.sk.difficulty = opt_.difficulty;
         if (!startGame(start) && (opt_.smoke || !opt_.menuScreenshot.empty())) return 1;
         if (session_ && opt_.saveSlot >= 0) {
             std::string err;
@@ -2658,7 +2729,9 @@ int App::run() {
         }
         // D2K_TEST_CLICK=X,Y,F[;X,Y,F...] (tests of one-frame runs, which take no real input): left clicks on
         // the menu at output pixel X,Y - pressed in frame F, released in frame F+1.
-        if (static const char* clicks = std::getenv("D2K_TEST_CLICK"); clicks && *clicks && !session_) {
+        const bool testBattle = session_ && opt_.smoke && std::getenv("D2K_TEST_BATTLE_CLICK");
+        if (const char* clicks = std::getenv(testBattle ? "D2K_TEST_BATTLE_CLICK" : "D2K_TEST_CLICK");
+            clicks && *clicks && (!session_ || testBattle)) {
             static int frameNo = 0;
             float cx = 0, cy = 0;
             int at = 0;
@@ -2668,7 +2741,8 @@ int App::run() {
                 m.type = SDL_EVENT_MOUSE_MOTION;
                 m.motion.x = cx;
                 m.motion.y = cy;
-                ui_->handleEvent(m);
+                if (testBattle) session_->handleEvent(m);
+                else ui_->handleEvent(m);
                 SDL_Event b{};
                 b.type = frameNo == at ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
                 b.button.button = SDL_BUTTON_LEFT;
@@ -2676,7 +2750,11 @@ int App::run() {
                 b.button.clicks = 1;
                 b.button.x = cx;
                 b.button.y = cy;
-                ui_->handleEvent(b);
+                if (testBattle) {
+                    char key=0;
+                    if (std::sscanf(click,"%*f,%*f,%*d,%c",&key)==1 && key=='R') b.button.button=SDL_BUTTON_RIGHT;
+                    session_->handleEvent(b);
+                } else ui_->handleEvent(b);
                 SDL_Log("Test click %s at %.0f,%.0f (frame %d)", frameNo == at ? "down" : "up", cx, cy, frameNo);
             }
             ++frameNo;

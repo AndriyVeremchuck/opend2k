@@ -436,7 +436,7 @@ void testLargeFlights() {
         };
         LargeMapTestAccess::ornithopters(w, 0, hx, hy, tx, ty);
         const auto orn = count();
-        CHECK(orn.size() == 3);
+        CHECK(w.sides()[0].house==0 && orn.size()==4);
         for (std::size_t a = 0; a < orn.size(); ++a) {
             const int ex = orn[a]->posX >> 21, ey = orn[a]->posY >> 21;
             const int d = std::max(std::abs(ex - tx), std::abs(ey - ty));

@@ -3,6 +3,7 @@
 
 #include "platform/ui.hpp"
 #include "render/sprites.hpp"
+#include "render/build_icons.hpp"
 #include "render/ui_text.hpp"
 
 #include <algorithm>
@@ -117,7 +118,7 @@ std::vector<CheatMenu::Cell> CheatMenu::buildingCells() const {
 
 template <class Badge, class Tint>
 int CheatMenu::grid(Ui& ui, const SDL_FRect& area, const std::vector<Cell>& cells, float& scroll,
-                    render::SpriteCache* icons, int house, Badge badge, Tint tint, int& hovered) {
+                    render::SpriteCache* icons, const game::World& world, Badge badge, Tint tint, int& hovered) {
     SDL_Renderer* r = ui.renderer();
     hovered = -1;
     const float s = ui.bodyScale;
@@ -144,13 +145,15 @@ int CheatMenu::grid(Ui& ui, const SDL_FRect& area, const std::vector<Cell>& cell
         const Cell& cell = cells[static_cast<std::size_t>(i)];
         const int frame = cell.building ? t_.firstBuildingIconFrame + cell.type : t_.firstUnitIconFrame + cell.type;
         ui.fill(c, Colour{24, 18, 12, 230});
-        if (const render::Sprite* sp = icons ? icons->get(frame, house) : nullptr) {
+        const auto portrait = render::buildPortrait(icons ? icons->artPack() : nullptr, world, side_, frame,
+            cell.building, cell.building ? 0 : t_.bin.units[cell.type].specialBehavior);
+        if (const render::Sprite* sp = icons ? icons->get(portrait.frame, portrait.colour) : nullptr) {
             const float k = std::min(c.w / sp->width, c.h / sp->height);
             const SDL_FRect d{c.x + (c.w - sp->width * k) / 2, c.y + (c.h - sp->height * k) / 2, sp->width * k,
                               sp->height * k};
             SDL_ScaleMode prev = SDL_SCALEMODE_NEAREST;
             SDL_GetTextureScaleMode(sp->texture, &prev);
-            SDL_SetTextureScaleMode(sp->texture, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureScaleMode(sp->texture, SDL_SCALEMODE_NEAREST);
             SDL_RenderTexture(r, sp->texture, nullptr, &d);
             SDL_SetTextureScaleMode(sp->texture, prev);
         } else {
@@ -365,7 +368,7 @@ void CheatMenu::drawBuild(Ui& ui, game::World& w, const SDL_FRect& a, float s, r
     };
     int hovered = -1;
     const int clicked = grid(
-        ui, g, cells, scroll_[0], icons, colourOf(w, side_),
+        ui, g, cells, scroll_[0], icons, w,
         [&](int i) {
             const int m = mode(cells[i]);
             return m == 1 ? std::string(tr("ON")) : m == 2 ? std::string(tr("OFF")) : std::string();
@@ -408,7 +411,7 @@ void CheatMenu::drawDeliver(Ui& ui, game::World& w, const SDL_FRect& a, float s,
     deliverCount_.resize(formats::kMaxUnitTypes, 0);
     int hovered = -1;
     const int clicked = grid(
-        ui, g, cells, scroll_[1], icons, colourOf(w, side_),
+        ui, g, cells, scroll_[1], icons, w,
         [&](int i) {
             const int n = deliverCount_[static_cast<std::size_t>(cells[i].type)];
             return n ? std::to_string(n) : std::string();
@@ -487,7 +490,7 @@ bool CheatMenu::drawSpawn(Ui& ui, game::World& w, const SDL_FRect& a, float s, r
     const std::vector<Cell> cells = spawnBuildings_ ? buildingCells() : unitCells(false);
     int hovered = -1;
     const int clicked = grid(
-        ui, g, cells, scroll_[2], icons, colourOf(w, side_), [&](int) { return std::string(); },
+        ui, g, cells, scroll_[2], icons, w, [&](int) { return std::string(); },
         [&](int i) { return cells[i].type == spawn_.type ? Colour{240, 184, 80, 255} : Colour{0, 0, 0, 0}; }, hovered);
     if (clicked >= 0) spawn_.type = cells[static_cast<std::size_t>(clicked)].type;
     if (hovered >= 0) ui.text(ui.ellipsize(name(cells[static_cast<std::size_t>(hovered)]), a.w, ui.bodyScale), a.x, g.y + g.h + 4 * s, theme::kText, ui.bodyScale);
@@ -577,7 +580,7 @@ bool CheatMenu::drawReinforce(Ui& ui, game::World& w, const SDL_FRect& a, float 
     const std::vector<Cell> cells = unitCells(true);
     int hovered = -1;
     const int clicked = grid(
-        ui, g, cells, scroll_[3], icons, colourOf(w, side_),
+        ui, g, cells, scroll_[3], icons, w,
         [&](int i) {
             const int n = reinfCount_[static_cast<std::size_t>(cells[i].type)];
             return n ? std::to_string(n) : std::string();

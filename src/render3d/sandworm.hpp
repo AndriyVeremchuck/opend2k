@@ -21,6 +21,7 @@ struct Strike {
     std::uint32_t seed = 0;
     bool visibleVictim = false;
     float nearSide = 1;  // side of the first surface discharge, chosen once
+    float feedingScale = 1;
     bool retreating = false;  // accelerate a dive when the next meal is already waiting
 };
 
@@ -47,7 +48,7 @@ struct Pose {
     Vec3 dir;
     float age, bend, shoulder, gape, lift, crush, swallow, grip;
     bool caught;
-    float twist = 0;
+    float twist = 0, feedingScale = 1;
     Section section(float s) const;  // arc length s back from the lip
     Vec3 carry(Vec3 from, float halfHeight) const;  // starts at the actual unit, also next to the mouth
     Vec3 prey(float halfHeight) const;  // centre of the swallowed model

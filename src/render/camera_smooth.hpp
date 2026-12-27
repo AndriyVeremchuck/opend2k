@@ -17,12 +17,11 @@ namespace d2k::render {
 
 // The player's zoom range (wheel / pinch / the saved Settings::lastZoom), in points (screen points per
 // world px; the session multiplies by the display's pixel density). 2D sprites blur when magnified, so the
-// Enhanced 2D view stops at 4x; the 3D view goes closer (6x, as close as the 0.0.3 trailer's shots; X3M
-// 2026-11-25). --zoom on the command line is not limited.
+// Enhanced 2D view stops at 5.6x and the 3D view at 8.4x. --zoom is independent.
 constexpr float kMinZoom = 0.25f;
 constexpr float kMinZoom3D = 0.3f;
-constexpr float kMaxZoom2D = 4.0f;
-constexpr float kMaxZoom3D = 6.0f;
+constexpr float kMaxZoom2D = 5.6f;
+constexpr float kMaxZoom3D = 8.4f;
 constexpr float maxZoom(bool threeD) { return threeD ? kMaxZoom3D : kMaxZoom2D; }
 // A saved zoom (settings.ini lastZoom) for a view: clamped to that view's range.
 constexpr float clampZoom(float z, bool threeD) {

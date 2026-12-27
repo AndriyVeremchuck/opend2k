@@ -9,6 +9,7 @@
 #include "platform/game_data.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,16 @@ struct SaveSlot {
     bool valid = false;    // ... and its header/metadata could be read
     game::SaveMeta meta;
     std::string error;     // why an existing file is not valid
+    std::filesystem::file_time_type modified{};
+    std::uintmax_t bytes = 0;
+};
+
+class Ui;
+struct SaveDelete {
+    SaveSlot target;
+    bool pending = false, failed = false;
+    bool request(Ui& ui, const SaveSlot* selected, bool clicked);
+    bool draw(Ui& ui);  // true: refresh the list after a confirmed attempt
 };
 
 // Folder holding the slots ("" when there is no pref path). `overrideDir` replaces it (--saves-dir).
@@ -33,6 +44,8 @@ void setSavesDirOverride(const std::string& dir);
 std::string savesDir();
 std::string slotPath(int slot);
 std::vector<SaveSlot> listSaveSlots(bool withAutoSaves = false);  // withAutoSaves: the 3 autosave slots after the 10
+// Menu rows are independent of physical save and autosave indices.
+std::vector<SaveSlot> menuSaveSlots(bool withAutoSaves = false);
 // The autosave slot to write next: an empty one, else the oldest.
 int nextAutoSaveSlot();
 

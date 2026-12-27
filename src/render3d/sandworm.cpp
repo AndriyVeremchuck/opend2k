@@ -68,7 +68,7 @@ void Sequence::update(const game::World& w, int viewer, bool enabled, bool shrou
         const auto& u = m.victim;
         const bool seen = !hidden(u.posX >> 16, u.posY >> 16) && !(u.flags & game::unit_flags::kNotDrawn) &&
                           !render::cloakedFrom(u, viewer);
-        strikes_.push_back({m, dir, -delay, seed, seen, -bank});
+        strikes_.push_back({m, dir, -delay, seed, seen, -bank, w.unitTemplate(u).isInfantry ? 1.f : .5f});
     }
 }
 
@@ -106,7 +106,11 @@ Section Pose::section(float s) const {
     const Vec3 up{0, 1, 0};
     const Vec3 p = dir * (kRadius * (1 - c)) + up * (shoulder + kRadius * h - std::max(0.0f, s - kRadius * bend));
     const Vec3 axis = dir * h + up * c;
-    return {p + axis * extension, axis, {dir.z, 0, -dir.x}, up * h - dir * c};
+    // The spine drives through the bite. Continue past the recoil, then
+    // sink ahead of the original hole. Prey, jaws and the thrown arc use the
+    // same analytic frame, including when a second bite accelerates the dive.
+    const float advance = 104.f * ease(.04f, 3.02f, age);
+    return {p + axis * extension + dir * advance, axis, {dir.z, 0, -dir.x}, up * h - dir * c};
 }
 
 namespace {
@@ -116,8 +120,8 @@ Pose motion(Vec3 dir, float t, bool seen) {
     // Build pressure before breaking through. A brief recoil meets the load,
     // the bolus travels down the neck, then the head pitches past horizontal.
     const float lift = ease(0.15f, 0.98f, t);
-    const float bend = 1.17f * ease(0.31f, 1.22f, t) + 0.50f * ease(1.11f, 1.39f, t)
-                       - 0.195f * ease(1.38f, 1.78f, t) + 1.044f * ease(1.81f, 2.85f, t);
+    const float bend = 1.17f * ease(0.31f, 1.22f, t) + .43f * ease(1.07f, 1.55f, t)
+                       + .919f * ease(1.43f, 2.85f, t);
     const float shoulder = -11 + 12 * ease(0.02f, 0.26f, t) + 29 * ease(0.16f, 0.93f, t)
                            - 7 * ease(1.06f, 1.39f, t) + 5 * ease(1.39f, 1.70f, t) - 165 * ease(1.88f, 3.03f, t);
     const float gape = (0.41f + 0.59f * ease(0.02f, 0.39f, t) - 0.17f * ease(1.06f, 1.28f, t)
@@ -138,12 +142,13 @@ Vec3 supported(const Pose& p, float halfHeight) {
 
 Pose pose(const Strike& strike, float t) {
     auto p = motion(strike.dir, t, strike.visibleVictim);
+    p.feedingScale = strike.feedingScale;
     p.twist = 0.32f + (strike.seed & 7) * 0.052f;
     return p;
 }
 
 Vec3 Pose::carry(Vec3 from, float halfHeight) const {
-    return prey(halfHeight) + from * (1 - ease(0.03f, 0.41f, age));
+    return prey(halfHeight / feedingScale) * feedingScale + from * (1 - ease(0.03f, 0.41f, age));
 }
 
 Vec3 Pose::prey(float halfHeight) const {

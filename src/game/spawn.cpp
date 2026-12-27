@@ -5,9 +5,12 @@
 // (spice blooms, concrete tiles).
 
 #include "game/coop.hpp"
+#include "game/detection.hpp"
 #include "game/geometry.hpp"
 #include "game/spice_tables.hpp"
 #include "game/world.hpp"
+#include "game/mortar.hpp"
+#include "game/rotation.hpp"
 #include "game/your_house.hpp"
 
 #include <algorithm>
@@ -377,14 +380,14 @@ int World::addUnit(int side, int type, int x, int y, int tx, int ty, int pxOffX,
     u.side = side;
     u.type = type;
     u.bornTick = gameTicks_;
-    u.health = static_cast<std::int32_t>(t.hitPoints);
+    u.health = static_cast<std::int32_t>(unitMaxHealth(unitTemplate(u)));
     u.flags = t.flags;
     u.state = UnitState::Idle;
     u.oldState = UnitState::None;
     u.selected = false;
     u.turnDelay = t.unitRotationSpeed;
     u.turretTurnDelay = t.barrelRotationSpeed;
-    u.reloadDelay = t.primaryWeaponLongDelay;
+    u.reloadDelay = mortar::armed(rules_.templates->bin,t) ? 8 : t.primaryWeaponLongDelay;
     u.stealthTimer = 0;
     u.animFrame = 0;
     u.animDelay = 0;
@@ -530,8 +533,8 @@ void World::addConcrete(int side, int type, int x, int y, std::uint32_t mask) {
 }
 
 // GetBuildingOnConcreteCount 0x44dac0 (also zeroes terrain damage under the whole footprint).
-void World::buildingConcreteCount(int type, int x, int y, int& total, int& onConcrete) {
-    const auto& t = rules_.templates->bin.buildings[type];
+void World::buildingConcreteCount(int type, int x, int y, int& total, int& onConcrete, int turns) {
+    const auto& t = placementTemplate(type, turns);
     total = onConcrete = 0;
     std::uint32_t bit = 1;
     for (int r = 0; r < 4; ++r)
@@ -548,8 +551,101 @@ void World::buildingConcreteCount(int type, int x, int y, int& total, int& onCon
 }
 
 // ModelAddBuilding 0x4563b0.
+int World::findYardGroup() const {
+    const auto& bin = rules_.templates->bin;
+    for (int i = 0; i < bin.buildingCount; ++i) {
+        const auto& t = bin.buildings[i];
+        if (t.specialBehavior == building_behaviour::kConstructionYard &&
+            unsigned(t.buildingGroup) < formats::kMaxBuildingTypes) return t.buildingGroup;
+    }
+    return -1;
+}
+
+// A reference stays valid when the owner or upgrade changes. Include both
+// multipliers in the key so the old max is still available during capture.
+const formats::BuildingTemplate& World::fortifiedTemplate(
+        const Building& b, const formats::BuildingTemplate& t, int level) const {
+    const bool turret = (t.specialBehavior == building_behaviour::kTurret || t.actLikeTurret) &&
+                        (t.primaryWeapon >= 0 || t.secondaryWeapon >= 0);
+    const int pct = !turret ? 100 : b.side == mySide() ? 130 : diplomacy(mySide(), b.side) == 1 ? 120 : 100;
+    // Every local structure also gets the same durability factor after upgrades.
+    const int key = ((pct * 4 + level) * formats::kMaxBuildingTypes + b.type) * 4 + (b.turns & 3);
+    auto [it, fresh] = towerTemplates_.try_emplace(key, t);
+    if (fresh) {
+        const auto base = (std::uint64_t(t.hitPoints) * pct + 50) / 100;
+        const auto previous = (base * (10 + level) + 5) / 10;
+        it->second.hitPoints = std::min<std::uint64_t>(INT32_MAX, (previous * 13 + 5) / 10);
+    }
+    return it->second;
+}
+
+void World::rescaleBuildings(int side, int previousLevel, bool hadTowerBonus) {
+    auto& s = sides_[side];
+    for (int i = s.firstBuilding; i >= 0; i = s.nextObject(i)) {
+        auto& b = s.buildings[i];
+        if (!b.alive || b.state == 17 || b.health <= 0) continue;
+        const auto& t = placementTemplate(b.type, b.turns);
+        const auto oldHP = hadTowerBonus ? fortifiedTemplate(b, t, previousLevel).hitPoints : t.hitPoints;
+        const auto newHP = buildingTemplate(b).hitPoints;
+        if (oldHP && newHP != oldHP)
+            b.health = std::max(1, int((std::int64_t(b.health) * newHP + oldHP/2) / oldHP));
+    }
+}
+
+void World::setUpgradeLevel(int side, int group, int level) {
+    const int oldLevel = yardLevel(side);
+    sides_[side].upgrades[group] = static_cast<std::uint8_t>(level);
+    if (group == yardGroup_ && oldLevel != yardLevel(side)) rescaleBuildings(side, oldLevel, true);
+}
+
+// Keep the damage fraction when a side changes allegiance, a Deviator
+// captures a vehicle, or an older campaign save gains armour for the first time.
+void World::rescaleVehicle(Unit& u, bool previouslyHostile) const {
+    if (!u.alive || u.health <= 0 || u.state == UnitState::Dead ||
+        u.type < 0 || u.type >= formats::kMaxUnitTypes || previouslyHostile == hostileArmour(u.side)) return;
+    const auto& t = *rules_.templates;
+    const auto before = previouslyHostile ? t.hostileVehicles[u.type].hitPoints : t.bin.units[u.type].hitPoints;
+    const auto after = unitTemplate(u).hitPoints;
+    if (before && before != after)
+        u.health = std::max(1, int((std::int64_t(u.health) * after + before / 2) / before));
+}
+
+void World::rescaleSideVehicles(int side, bool previouslyHostile) {
+    if (previouslyHostile != hostileArmour(side))
+        for (auto& u : sides_[side].units) rescaleVehicle(u, previouslyHostile);
+}
+
+void World::setDiplomacy(int observer, int other, std::uint8_t v) {
+    other &= 7;
+    const bool before = hostileArmour(other);
+    diplomacy_[observer & 7][other] = v;
+    rescaleSideVehicles(other, before);
+}
+
+// Applied once to mission spawns and pre-bonus saves. Preserve damage and missing concrete.
+void World::enableTowerBonus() {
+    if (multiplayer() || yardGroup_ >= 0) return;
+    const bool hadTowerBonus = towerBonus_;
+    towerBonus_ = true;
+    yardGroup_ = findYardGroup();
+    for (int side = 0; side < kMaxSides; ++side)
+        if (!hadTowerBonus || yardLevel(side)) rescaleBuildings(side, 0, hadTowerBonus);
+}
+
+const formats::BuildingTemplate& World::placementTemplate(int type, int turns) const {
+    const auto& source = rules_.templates->bin.buildings[type];
+    if (!(turns & 3)) return source;
+    if (turnedBuildings_.empty()) {
+        turnedBuildings_.resize(3 * formats::kMaxBuildingTypes);
+        for (int i = 0; i < formats::kMaxBuildingTypes; ++i)
+            for (int r = 1; r <= 3; ++r)
+                turnedBuildings_[3*i+r-1] = rotateBuilding(rules_.templates->bin.buildings[i], r);
+    }
+    return turnedBuildings_[3*type+(turns & 3)-1];
+}
+
 int World::addBuilding(int side, int type, int x, int y, bool placeConcrete, bool noFreeHarvester,
-                       bool noConyardAnim) {
+                       bool noConyardAnim, int turns) {
     const auto& T = *rules_.templates;
     if (side < 0 || side >= kMaxSides || type < 0 || type >= formats::kMaxBuildingTypes) return -1;
     Side& s = sides_[side];
@@ -559,29 +655,31 @@ int World::addBuilding(int side, int type, int x, int y, bool placeConcrete, boo
         messages_.push_back({kTextReachedUnitLimit, gameTicks_});
         return -1;
     }
-    const auto& t = T.bin.buildings[type];
+    if (!rotatable(T.bin.buildings[type])) turns = 0;
+    const auto& t = placementTemplate(type, turns);
     ++s.buildingsBuilt;
     ++s.buildingsBuiltPerType[type];
     Building& b = s.buildings[idx];
     b = Building{};
+    b.turns = turns & 3;
     b.alive = true;
     b.index = idx;
     b.type = type;
     b.state = 2;
     b.selected = false;
-    b.health = static_cast<std::int32_t>(t.hitPoints);
+    b.side = side;
+    b.health = static_cast<std::int32_t>(buildingTemplate(b).hitPoints);
     b.turretTurnDelay = t.barrelRotationSpeed;
     b.reloadDelay = t.primaryWeaponLongDelay;
     b.enemySide = side;
     b.enemyIndex = kNoIndex;
-    b.side = side;
     b.attackerIndex = kNoIndex;
     b.attackerSide = 0xFF;
     // (Not original: "Concrete: Not needed" lays no concrete under start / mission buildings or a free refinery.)
     if (!(t.flags & 0x400000) && (placeConcrete || (t.specialBehavior == 2 && !noFreeHarvester)) && !noBuildingDecay_)
         addConcrete(side, type, x, y, t.tilesOccupiedAll);
     int total = 0, onConcrete = 0;
-    buildingConcreteCount(type, x, y, total, onConcrete);
+    buildingConcreteCount(type, x, y, total, onConcrete, turns);
     b.flags = t.flags;
     if (!(t.flags & 0x400000) && !noBuildingDecay_) {  // (not original: "Concrete: Not needed" keeps full health)
         const std::uint32_t hp = static_cast<std::uint32_t>(b.health);
@@ -635,8 +733,9 @@ int World::addBuilding(int side, int type, int x, int y, bool placeConcrete, boo
     }
     if (!placeConcrete && s.primaryBuilding[0] != kNoIndex && !noConyardAnim)
         s.buildings[s.primaryBuilding[0]].flags |= 0x20;  // conyard animates once
-    if (isHuman(side)) revealBuildingType(side, type, x, y);  // FUN_0044e330
-    markBuildingTiles(side, type, x, y);
+    if (isHuman(side)) revealBuildingType(side, type, x, y, turns);  // FUN_0044e330
+    detection::exploreBase(*this, b);
+    markBuildingTiles(side, type, x, y, turns);
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)
             if ((t.tilesOccupiedSolid >> (r * 4 + c)) & 1)
@@ -646,15 +745,29 @@ int World::addBuilding(int side, int type, int x, int y, bool placeConcrete, boo
                 }
     // A refinery gets a free harvester, delivered by carryall to its dock (also at mission start).
     if (t.specialBehavior == building_behaviour::kRefinery && !noFreeHarvester)
-        queueDelivery(s, x + 2, y + 1, static_cast<std::uint8_t>(T.bin.groupIds[group_ids::kHarvester]), 1, 4);
+        queueDelivery(s, x + t.exitPoint1X, y + t.exitPoint1Y, static_cast<std::uint8_t>(T.bin.groupIds[group_ids::kHarvester]), 1, 4);
     // TODO(buildings): wall/turret frame (FUN_0044e580/0x44e6d0).
     if (t.flags & building_flags::kHasSkirt) placeBuildingSkirt(x, y, type);  // Map__PlaceBuildingSkirt 0x44f1b0
     return idx;
 }
 
 // MarkBuildingTiles 0x44dbd0.
-void World::markBuildingTiles(int side, int type, int x, int y) {
-    const auto& t = rules_.templates->bin.buildings[type];
+void World::markBuildingTiles(int side, int type, int x, int y, int turns) {
+    const auto& t = placementTemplate(type, turns);
+    // The drivable factory deck is a solid cell and can differ from the
+    // unit's exit destination. Rotate it with the footprint.
+    const bool heavy = t.specialBehavior == building_behaviour::kHeavyFactory;
+    const bool factory = heavy || t.specialBehavior == building_behaviour::kLightFactory;
+    int deckX = heavy ? 0 : 2, deckY = heavy ? 2 : 1;
+    if (factory && turns && rotatable(t)) {
+        const auto& original = rules_.templates->bin.buildings[type];
+        for (int n = 0; n < (turns & 3); ++n) {
+            const int h = ((n & 1) ? original.artWidth : original.artHeight) / 32;
+            const int oldX = deckX;
+            deckX = h - 1 - deckY;
+            deckY = oldX;
+        }
+    }
     std::uint32_t bit = 1;
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c, bit <<= 1)
@@ -683,10 +796,7 @@ void World::markBuildingTiles(int side, int type, int x, int y) {
             if (!f) continue;
             *f = (*f & 0xFFFF7FF8u) | static_cast<std::uint32_t>(side) | kBuilding;
             if (t.specialBehavior == 6 && !(c == 1 && r == 1)) *f |= kExitTile;  // repair pad
-            if (t.specialBehavior == 8 && c == 0 && r == 2)
-                if (std::uint32_t* e = linearCellFlags(x, y + 2)) *e |= kExitTile;
-            if (t.specialBehavior == 7 && c == 2 && r == 1)
-                if (std::uint32_t* e = linearCellFlags(x + 2, y + 1)) *e |= kExitTile;
+            if (factory && c == deckX && r == deckY) *f |= kExitTile;
             // (radar pixel in side colour: renderer's business)
         }
     if (t.specialBehavior == 14 || t.specialBehavior == 16)

@@ -2209,11 +2209,11 @@ MenuResult Menu::pageLobby() {
         bool changed = false, resetReady = true;
         const bool editable = host && !set.loading();  // (a saved game keeps its own rules)
         bool gameChanged = false;                      // the host picked another game: this frame's copy is stale
-        auto row = [&](const char* label, int& idx, const std::vector<std::string>& opts) {
+        auto row = [&](const char* label, int& idx, const std::vector<std::string>& opts, bool wrap = true) {
             const SDL_FRect r = st_.r(434, y, 176, 17);
             y += 18;
             if (editable && opts.size() > 1) {
-                if (ui_.choice(r, tr(label), idx, opts)) changed = true;
+                if (ui_.choice(r, tr(label), idx, opts, wrap)) changed = true;
                 return;
             }
             ui_.text(ui_.ellipsize(tr(label), r.w * 0.58f, rs), r.x + 4 * s, r.y + (r.h - ui_.textHeight(rs)) / 2, theme::kDim, rs);
@@ -2414,7 +2414,7 @@ MenuResult Menu::pageLobby() {
         }
         const int previousSpeed = Settings::speedStep(edit.gameSpeed);
         int speed = previousSpeed;
-        row("Game speed", speed, Settings::speedLabels());
+        row("Game speed", speed, Settings::speedLabels(), false);
         if (speed != previousSpeed) edit.gameSpeed = Settings::speedValues[speed];
         flag("Unit movement", game::mp_rules::kModernMovement, "Original", "Modern");
         flag("Fog of war", game::mp_rules::kFogOfWar, "Off", "On");  // (Mihail, Discord; snowgoos and strategyfun)

@@ -65,7 +65,9 @@ public:
                     t.shown = false;
                     t.u = u;
                 } else {
-                    if (!known) t.born = now - kFade;  // (new in sight, or the first frame: no fade)
+                    // A visible target taking fire must not start at zero opacity.
+                    if (!known || (!w.multiplayer() && (u.flags & game::unit_flags::kAttacked)))
+                        t.born = now - kFade;
                     else if (!t.shown) t.born = now;  // came into sight
                     t.shown = true;
                     t.u = u;

@@ -596,6 +596,56 @@ void Effects::spawnExplosion(ExClass c, float x, float y, float z, float age, co
     // Reimagined: the cinematic particles draw this blast (render3d/cinematic_fx.*); tag its sprites.
     if (recordEvents_ && (c == ExClass::Huge || c == ExClass::Big || c == ExClass::Medium || c == ExClass::Artillery))
         for (std::size_t i = first; i < particles_.size(); ++i) particles_[i].fx |= kFxBlast;
+    // Scale only the non-cinematic blast sprites and their spread. The
+    // 3D replacement uses its own radius; leave damage and craters intact.
+    if (c == ExClass::Huge || c == ExClass::Big || c == ExClass::Medium || c == ExClass::Artillery) {
+        for (std::size_t i = first; i < particles_.size(); ++i) {
+            auto& p = particles_[i];
+            p.x = x + (p.x - x) * .5f;
+            p.y = y + (p.y - y) * .5f;
+            p.z = z + (p.z - z) * .5f;
+            p.size0 *= .5f;
+            p.size1 *= .5f;
+            p.vx *= .5f;
+            p.vy *= .5f;
+            p.vz *= .5f;
+        }
+    }
+    if ((blastEvent==FxEvent::BombImpact || blastEvent==FxEvent::DeathHand) && age<=.05f && !recordEvents_) {
+        const bool palace=blastEvent==FxEvent::DeathHand;
+        const int count=palace?18:7;
+        for (int i=0;i<count;++i) {
+            Particle p=P(kSpark,Blend::Add);
+            const float a=(i+rnd(-.17f,.17f))*2*kPi/count;
+            const float speed=palace?rnd(125,215):rnd(54,105);
+            p.vx=std::cos(a)*speed;
+            p.vy=std::sin(a)*speed;
+            p.vz=rnd(45,120);
+            p.age=-rnd(.05f,.21f);
+            p.gravity=-270; p.drag=1.15f;
+            p.life=rnd(.31f,.56f);
+            p.size0=3; p.size1=1;
+            p.c0=rgba(255,245,190,245);
+            p.c1=rgba(247,83,17,0);
+            add(p);
+        }
+    }
+    // The 2D / sprite path uses the same rising flash timing as the 3D column.
+    if (blastEvent == FxEvent::DeathHand && age <= 0.05f && !recordEvents_) {
+        addFlash(x, y - z, z, 940, rgba(255, 216, 147, 205), 1.31f, 0.10f);
+        for (int i = 0; i < 6; ++i) {
+            Particle p = P(kGlow, Blend::Add);
+            p.z += 30 * i;
+            p.age = -0.106f * i;
+            p.vz = 30;
+            p.life = 0.94f;
+            p.size0 = 56;
+            p.size1 = i == 5 ? 235 : 115;
+            p.c0 = rgba(255, 243, 199, 250);
+            p.c1 = rgba(255, 128, 32, 0);
+            add(p);
+        }
+    }
     // Pre-aged spawn (the first frame of a view: the explosion was already running).
     preAge(first, age);
 }
@@ -1080,6 +1130,14 @@ bool Effects::muzzlePoints(const game::World& w, int s, int unit, std::vector<Ef
 void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponClass c) {
     if (c == WeaponClass::None || c == WeaponClass::Bomb || c == WeaponClass::Debris || c == WeaponClass::Spice) return;
     const auto& side = w.sides()[std::size_t(e.side)];
+    int pulse=0;
+    if (c==WeaponClass::Gun && e.firer>=0 && e.firer<int(side.links.size()) &&
+        side.links[e.firer].kind==game::SlotKind::Unit &&
+        w.unitTemplate(side.units[e.firer]).specialBehavior==game::behaviour::kSardaukar) {
+        const auto& name=t_.bin.weaponNames[e.weapon];
+        if (name[0]=='M' && name[1]=='_' && name[3]=='M' && name[4]=='G' && name[5]==0)
+            pulse=name[2]=='L'?1:name[2]=='H'?2:0;
+    }
     float x = float(e.srcX), y = float(e.srcY);
     float extra = 0, z = 6;
     if (e.firer >= 0 && e.firer < int(side.links.size())) {
@@ -1136,7 +1194,7 @@ void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponCl
                 last.at.y = (muzzleTmp_[0].y + muzzleTmp_[1].y) * 0.5f;
                 last.at.z = (muzzleTmp_[0].z + muzzleTmp_[1].z) * 0.5f;
             }
-            if (c == WeaponClass::Gun) spawnTracer(m.x, m.y, m.z, float(e.dstX), float(e.dstY), 0);
+            if (c == WeaponClass::Gun) spawnTracer(m.x, m.y, m.z, float(e.dstX), float(e.dstY), 0, pulse);
             return;
         }
         if (kind == game::SlotKind::Unit) {
@@ -1165,18 +1223,19 @@ void Effects::spawnShot(const game::World& w, const game::ShotEvent& e, WeaponCl
     } else {
         spawnMuzzle(c, x, y, z, dx, dy, side.house);
     }
-    if (c == WeaponClass::Gun) spawnTracer(x, y, z, float(e.dstX), float(e.dstY), 0);
+    if (c == WeaponClass::Gun) spawnTracer(x, y, z, float(e.dstX), float(e.dstY), 0, pulse);
 }
 
 // A machine-gun tracer: a short bright streak flying from the muzzle to the target (the gun
 // bullets reach their target within one tick, so the tracer carries the shot).
-void Effects::spawnTracer(float x, float y, float z, float tx, float ty, float tz) {
+void Effects::spawnTracer(float x, float y, float z, float tx, float ty, float tz, int pulse) {
     EventScope ev(*this);  // transient (effects intensity)
     const float dx = tx - x, dy = ty - y, dz = tz - z, dist = std::hypot(dx, dy);
     if (dist < 6) return;
     if (recordEvents_) {  // the cinematic particles (render3d/cinematic_fx.*)
         FxEvent fe;
         fe.kind = FxEvent::Tracer;
+        fe.pulse=pulse;
         fe.x = x;
         fe.y = y;
         fe.z = z;
@@ -1185,6 +1244,26 @@ void Effects::spawnTracer(float x, float y, float z, float tx, float ty, float t
         fe.tz = tz;
         fe.weapon = WeaponClass::Gun;
         noteEvent(fe);
+    }
+    if (pulse) {
+        const int parts=pulse==1?1:3;
+        for(int i=0;i<parts;i++) {
+            Particle ray{};
+            float t=(i+.5f)/parts;
+            ray.x=x+t*dx; ray.y=y+t*dy; ray.z=z+t*dz;
+            ray.life=.115f+.018f*i;
+            ray.tex=kLine; ray.aligned=true; ray.blend=Blend::Add;
+            ray.rot=std::atan2(dy,dx);
+            ray.len=dist*(pulse==1?1.f:.205f);
+            ray.size0=6; ray.size1=2;
+            ray.c0=pulse==1?rgba(255,49,24,195):rgba(28,177,255,230);
+            ray.c1=rgba(80,60,105,0);
+            add(ray);
+            ray.size0=2; ray.size1=.85f;
+            ray.c0=rgba(255,253,242,255); ray.life*=.81f;
+            add(ray);
+        }
+        return;
     }
     constexpr float kSpeed = 1100;  // px / s
     const float life = std::clamp(dist / kSpeed, 0.05f, 0.16f);
@@ -1203,7 +1282,7 @@ void Effects::spawnTracer(float x, float y, float z, float tx, float ty, float t
     p.aligned = true;
     p.rot = std::atan2(uy, ux);
     p.len = L;
-    p.size0 = p.size1 = 3.0f;
+    p.size0 = p.size1 = 3.8f;
     p.c0 = rgba(255, 244, 205, 255);
     p.c1 = rgba(255, 214, 150, 210);
     add(p);
@@ -1284,7 +1363,8 @@ void Effects::projectileLook(WeaponClass c, float x, float y, float z, float vx,
             put(kGlow, Blend::Alpha, 15, 0, 0, false, rgba(140, 30, 215, 120), bx, by, z);  // the colour on bright sand
             put(kStreak, Blend::Add, 6 * f2, 14, ang, true, rgba(235, 130, 255, 200), bx - ux * 6, by - uy * 6, z);
             put(kGlow, Blend::Add, 17 * f2, 0, 0, false, rgba(235, 120, 255, 220), bx, by, z);
-            put(kGlow, Blend::Add, 7.5f, 0, 0, false, rgba(255, 245, 255, 255), bx, by, z);
+            put(kStreak, Blend::Add, 3.3f, 11*f2, ang, true, rgba(255,218,255,245), bx+ux*2, by+uy*2, z);
+            put(kGlow, Blend::Add, 8.5f*f2, 0, 0, false, rgba(255, 245, 255, 255), bx, by, z);
         }
         break;
     }

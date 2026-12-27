@@ -70,7 +70,8 @@ void Session::drawRadarTools() {
         }
     }
     if (!padPanel_ || !radar.aim.active) return;
-    auto p = view.project(radar.aim.tile.x, radar.aim.tile.y);
+    const auto aim = view.project(radar.aim.tile.x, radar.aim.tile.y);
+    const auto p = minimap_->orientation().project(aim.x, aim.y);
     const float t = std::max(1.f, skin_->px(1));
     const float x = float(std::round(p.x)), y = float(std::round(p.y));
     for (float a : {2.f, 1.f}) {
@@ -87,7 +88,14 @@ void Session::cancelRadarDrag() {
 }
 
 bool Session::handleRadarEvent(const SDL_Event& e) {
-    if (!minimap_->large()) return false;
+    if (!minimap_->large()) {
+        if (e.type != SDL_EVENT_MOUSE_WHEEL || !minimapLive() ||
+            !inside(e.wheel.mouse_x, e.wheel.mouse_y, minimapArea_) ||
+            (phone_ && hud_->inDrawer(e.wheel.mouse_x, e.wheel.mouse_y))) return false;
+        const float delta = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+        minimap_->zoomAt(std::exp2(std::clamp(delta, -6.f, 6.f) * .5), e.wheel.mouse_x, e.wheel.mouse_y);
+        return true;
+    }
     auto& radar = *minimap_->large();
     auto& view = radar.view;
     if (!zoomableRadar()) {
@@ -96,7 +104,8 @@ bool Session::handleRadarEvent(const SDL_Event& e) {
     }
     if (e.type == SDL_EVENT_MOUSE_WHEEL && inside(e.wheel.mouse_x, e.wheel.mouse_y, minimapArea_)) {
         const float delta = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
-        view.zoomAt(std::exp2(std::clamp(delta, -6.f, 6.f) * .5), e.wheel.mouse_x, e.wheel.mouse_y);
+        const auto p = minimap_->orientation().inverse(e.wheel.mouse_x, e.wheel.mouse_y);
+        view.zoomAt(std::exp2(std::clamp(delta, -6.f, 6.f) * .5), p.x, p.y);
         return true;
     }
     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -112,25 +121,24 @@ bool Session::handleRadarEvent(const SDL_Event& e) {
             }
             return true;
         }
-        if (e.button.button == SDL_BUTTON_LEFT && inside(x, y, minimapArea_)) {
-            // Defer a zoomed click so dragging can never issue an order.
+        if (e.button.button == SDL_BUTTON_LEFT && inside(x, y, minimapArea_) && (SDL_GetModState() & SDL_KMOD_ALT)) {
+            // Alt-drag pans the magnified overview. Plain drag moves the camera.
             hudActiveNs_ = SDL_GetTicksNS();
-            return radar.pointer.start(view, x, y, std::max(3.f, ppp_ * 4)) || !view.contains(x, y);
+            const auto& turn = minimap_->orientation();
+            const auto p = turn.inverse(x, y);
+            return radar.pointer.start(view, p.x, p.y, std::max(3.f, ppp_ * 4) / turn.scale) || !view.contains(p.x, p.y);
         }
     }
     if (!radar.pointer.held()) return false;
     if (e.type == SDL_EVENT_MOUSE_MOTION) {
-        radar.pointer.move(view, e.motion.x, e.motion.y);
+        const auto p = minimap_->orientation().inverse(e.motion.x, e.motion.y);
+        radar.pointer.move(view, p.x, p.y);
         return true;
     }
     if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
         const float x = e.button.x, y = e.button.y;
-        if (radar.pointer.finish(view, x, y)) {
-            float wx, wy;
-            if (radarOn() && (originalControls() || attackMoveActive()) && anyUnitSelected() && minimapPoint(x, y, wx, wy))
-                minimapOrder(wx, wy, false);
-            else if (centreFromMinimap(x, y)) view.setFollowing(true);
-        }
+        const auto p = minimap_->orientation().inverse(x, y);
+        if (radar.pointer.finish(view, p.x, p.y) && centreFromMinimap(x, y)) view.setFollowing(true);
         return true;
     }
     return false;
@@ -140,7 +148,8 @@ void Session::touchRadarPan(float x, float y, float dx, float dy) {
     if (!zoomableRadar()) return;
     hudActiveNs_ = SDL_GetTicksNS();
     auto& view = minimap_->large()->view;
-    if (view.zoom() > 1) view.pan(dx, dy);
+    const auto d = minimap_->orientation().delta(dx, dy);
+    if (view.zoom() > 1) view.pan(d.x, d.y);
     else centreFromMinimap(x, y);
 }
 
@@ -149,8 +158,11 @@ void Session::touchRadarPinch(float factor, float x, float y, float dx, float dy
     auto& v = minimap_->large()->view;
     const auto r = v.destination();
     if (r.w <= 0 || r.h <= 0) return;
-    v.zoomAt(factor, std::clamp(double(x - dx), r.x, r.x + r.w * .99999), std::clamp(double(y - dy), r.y, r.y + r.h * .99999));
-    v.pan(dx, dy);
+    const auto& turn = minimap_->orientation();
+    const auto p = turn.inverse(x - dx, y - dy);
+    const auto d = turn.delta(dx, dy);
+    v.zoomAt(factor, std::clamp(p.x, r.x, r.x + r.w * .99999), std::clamp(p.y, r.y, r.y + r.h * .99999));
+    v.pan(d.x, d.y);
 }
 
 void Session::gamepadRadarFocus(bool on) {

@@ -197,6 +197,9 @@ private:
     // The territory map's SAVE / LOAD pages (Save.uil, Load.uil and their prompts), drawn over it.
     std::unique_ptr<InGamePages> dialog_;
     bool dialogOpen_ = false;
+    std::string houseCouncil(const formats::UilPage& page);
+    SDL_Texture* houseArt_ = nullptr;
+    bool houseArtTried_ = false;
     SDL_Texture* mapTex_ = nullptr;  // DUNEMAP + territory pictures (640x400 target)
     bool mapSmooth_ = false;
     Uint64 lastNs_ = 0;

@@ -3,6 +3,9 @@
 #include "formats/aud.hpp"
 #include "formats/io.hpp"
 #include "platform/audio.hpp"
+#include "platform/user_data.hpp"
+#include <algorithm>
+#include <cstring>
 
 #include <SDL3/SDL.h>
 
@@ -43,6 +46,8 @@ bool MusicPlayer::trackForHouse(int house, const std::string& file) {
 }
 
 void MusicPlayer::play(const std::string& track, int house) {
+    score_ = false;
+    cues_ = {};
     current_ = lower(track);
     house_ = house;
     restart_ = true;
@@ -53,12 +58,73 @@ void MusicPlayer::play(const std::string& track, int house) {
     }
 }
 
+// Optional local PCM masters. Read at mission entry, never in the combat loop.
+void MusicPlayer::beginCampaignScore(int house) {
+    if (house<0 || house>3 || prefPath().empty()) return;
+    const char* houses[]={"atreides","harkonnen","ordos","emperor"};
+    const auto dir=std::filesystem::path(prefPath())/"soundtracks"/houses[house];
+    std::array<formats::AudClip,2> loaded;
+    for (int i=0;i<2;++i) {
+        const auto file=dir/(i?"02-combat.wav":"01-calm.wav");
+        std::error_code ec;
+        const auto size=std::filesystem::file_size(file,ec);
+        if(ec || size>48*1024*1024 || size<45) {
+            if (!i) return;
+            break;
+        }
+        SDL_AudioSpec spec{};
+        Uint8* bytes=nullptr;
+        Uint32 n=0;
+        if(!SDL_LoadWAV(file.string().c_str(),&spec,&bytes,&n)) {
+            SDL_Log("Score: unreadable WAV slot %d", i+1);
+            if (!i) return;
+            break;
+        }
+        const bool ok=spec.format==SDL_AUDIO_S16LE && (spec.channels==1 || spec.channels==2) &&
+            spec.freq>=8000 && spec.freq<=96000 && n>0 && n<=48*1024*1024 && n%(2*spec.channels)==0;
+        if(ok) {
+            auto& clip=loaded[i]; clip.sampleRate=spec.freq;clip.channels=spec.channels;
+            clip.samples.resize(n/2);std::memcpy(clip.samples.data(),bytes,n);
+        }
+        SDL_free(bytes);
+        if(!ok) {
+            SDL_Log("Score: expected 16-bit PCM WAV slot %d", i+1);
+            if(!i) return;
+        }
+    }
+    cues_=std::move(loaded);
+    score_=restart_=true; battle_=wanted_=false;
+    lastThreat_=changeAt_=fadeInAt_=0;
+    current_="01-calm";
+    SDL_Log("Score house %s cues %d",houses[house],cues_[1].samples.empty()?1:2);
+}
+
+void MusicPlayer::tension(bool danger) {
+    if(!score_ || cues_[1].samples.empty()) return;
+    const Uint64 now=SDL_GetTicks();
+    if(danger) lastThreat_=now;
+    const bool target=danger || (lastThreat_ && now-lastThreat_<14000);
+    if(target!=wanted_) {
+        wanted_=target;
+        changeAt_=target==battle_?0:now;
+    }
+}
+
 void MusicPlayer::stop() {
+    score_=false;
+    cues_={};
     current_.clear();
     restart_ = true;
 }
 
 std::string MusicPlayer::next() {
+    if(score_) {
+        if(cues_[1].samples.empty()) return {};
+        wanted_=!battle_;
+        lastThreat_=wanted_?SDL_GetTicks():0;
+        changeAt_=SDL_GetTicks();
+        return wanted_?"02 Combat":"01 Calm";
+    }
     if (files_.empty()) return {};
     const std::string before = current_;
     const std::string pick = pickRandom();
@@ -118,6 +184,23 @@ std::string MusicPlayer::pickRandom() {
 void MusicPlayer::update(Audio& audio, float volume) {
     silenced_ = false;
     if (!audio.ok()) return;
+    if(score_) {
+        const auto now=SDL_GetTicks();
+        if(changeAt_ && now-changeAt_>=650) {
+            battle_=wanted_;changeAt_=0;restart_=true;
+        }
+        if(restart_ || !audio.musicPlaying()) {
+            current_=battle_?"02-combat":"01-calm";
+            audio.playMusic(cues_[battle_?1:0],0);
+            fadeInAt_=now;restart_=false;
+            SDL_Log("Score playing %s", current_.c_str());
+        }
+        const float gain=std::min(1.f,float(now-fadeInAt_)/700.f) *
+            (changeAt_?std::max(0.f,1.f-float(now-changeAt_)/650.f):1.f);
+        audio.setMusicVolume(volume*gain);
+        volume_=-1;
+        return;
+    }
     if (volume != volume_) {
         audio.setMusicVolume(volume);
         volume_ = volume;

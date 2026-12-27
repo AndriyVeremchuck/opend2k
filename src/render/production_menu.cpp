@@ -1,3 +1,4 @@
+#include "game/captured_barracks.hpp"
 #include "render/production_menu.hpp"
 #include "render/compact_style.hpp"
 #include "render/ui_text.hpp"
@@ -12,7 +13,7 @@ std::vector<BuildRingItem> siteItems(const Sidebar& sidebar, const game::World& 
         std::erase_if(list, [&](const auto& it) {
             return it.kind != BuildRingItem::Unit || !w.canProduceAt(side, it.type, id);
         });
-        if (w.factoryQueues())
+        if (game::privateLine(w, side, id))
             for (auto& it : list) it.factory = id;
     }
     return list;
@@ -39,12 +40,14 @@ void ProductionMenu::draw(UiSkin& skin, Sidebar& sidebar, const game::World& wor
     const int count = int(options_.size());
     layout_ = ProductionLayout::place(view, object, count, skin.k(), neighbours);
     const auto& l = layout_;
+    bounds_ = {};
     const int n = l.capacity();
     if (!n) return;
     pages_ = (count + n - 1) / n;
     page_ = std::clamp(page_, 0, pages_ - 1);
     const int start = page_ * n;
     const auto panel = l.panel;
+    bounds_ = panel;
     const auto oldScale = skin.k();
     skin.setScale(l.scale);
     const float d = std::max(1.f, skin.px(.55f));
@@ -83,7 +86,7 @@ void ProductionMenu::draw(UiSkin& skin, Sidebar& sidebar, const game::World& wor
     const float endTitle = port ? l.cancel().x : yard && !ready ? panel.x + panel.w - l.gap : pr.x;
     const SDL_FRect title{l.footer.x, pr.y, endTitle - l.footer.x - l.gap, pr.h};
     auto name = sidebar.buildingName(world, b.type);
-    if (units && world.factoryQueues()) {
+    if (units && game::privateLine(world, side, building)) {
         const auto number = siteNumber(world, side, building);
         if (!number.empty()) name += "  " + number;
     }
@@ -117,7 +120,7 @@ void ProductionMenu::draw(UiSkin& skin, Sidebar& sidebar, const game::World& wor
     if (yard) active = buildingOrder;
     for (int i = 0; i < count; ++i) {
         const auto& it = options_[i];
-        const int factory = world.factoryQueues() ? building : game::kNoIndex;
+        const int factory = game::privateLine(world, side, building) ? building : game::kNoIndex;
         if (units && !active.active) active = world.unitQueueFor(side, it.type, factory);
         if (i < start || i >= start + n) continue;
         const auto cell = l.cell(i - start);
@@ -145,7 +148,7 @@ void ProductionMenu::draw(UiSkin& skin, Sidebar& sidebar, const game::World& wor
         foot.x += foot.h;
         foot.w -= 2 * foot.h;
     }
-    const auto mode = world.factoryQueues() ? tr("Independent") : tr("Shared");
+    const auto mode = game::privateLine(world, side, building) ? tr("Independent") : tr("Shared");
     // A hover may describe another unit. Never show the current order's
     // percentage next to the name of the hovered unit.
     const bool showOrder = active.active && (over < 0 || over == active.type || l.single);
@@ -222,18 +225,20 @@ void ProductionMenu::draw(UiSkin& skin, Sidebar& sidebar, const game::World& wor
         if (!facts.empty()) {
             std::vector<UiSkin::TipLine> lines;
             if (keyboard) sidebar.productionHints(lines, world, side, card->type, yard, false);
-            const float hintScale = std::max(1.f, ts * .90f);
-            const float pad = 2 * l.gap;
-            const float row = std::ceil(skin.textH(hintScale) + l.gap);
-            float width = std::max(panel.w, std::ceil(skin.textW(facts, ts, true)) + 2 * pad);
+            const float hintScale = 2.f * std::max(1.f, ts * .90f);
+            const float factsScale = 2.f * ts;
+            const float pad = 4 * l.gap;
+            const float row = std::ceil(skin.textH(hintScale) + 2 * l.gap);
+            float width = std::max(panel.w, std::ceil(skin.textW(facts, factsScale, true)) + 2 * pad);
             for (const auto& line : lines) width = std::max(width, std::ceil(skin.textW(line.text, hintScale)) + 2 * pad);
-            const float height = foot.h + (lines.empty() ? 0.f : row * lines.size() + pad);
+            const float height = (2 * foot.h) + (lines.empty() ? 0.f : row * lines.size() + pad);
             const auto band = l.details(view, object, width, height);
             const float ratio = std::min(band.w / width, band.h / height);
+            SDL_GetRectUnionFloat(&panel, &band, &bounds_);
             skin.fill(band, alpha(kInk, 244));
             skin.outline(band, alpha(kAmber, 135), d);
-            centre(skin, {band.x + d, band.y, band.w - 2 * d, foot.h * ratio}, facts, kIvory, ts * ratio);
-            float y = band.y + foot.h * ratio;
+            centre(skin, {band.x + d, band.y, band.w - 2 * d, (2 * foot.h) * ratio}, facts, kIvory, factsScale * ratio);
+            float y = band.y + (2 * foot.h) * ratio;
             if (!lines.empty()) skin.fill({band.x + pad, y, band.w - 2 * pad, d}, alpha(kAmber, 74));
             y += l.gap * ratio;
             for (const auto& line : lines) {

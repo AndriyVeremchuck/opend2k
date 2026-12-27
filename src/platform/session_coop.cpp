@@ -180,7 +180,8 @@ void Session::coopAfterTick(const game::World& world) {
 
 // The notices without a network game (hot-seat): the same place and look as drawNetOverlay's.
 void Session::drawCoopNotices(Ui& ui) {
-    if (net_ || netNotices_.empty()) return;
+    const auto& storm = world_->tornado();
+    if (net_ || (netNotices_.empty() && !storm.age)) return;
     int ow = 0, oh = 0;
     d2k::platform::currentRenderOutputSize(r_, &ow, &oh);
     SDL_Rect vp{};
@@ -194,14 +195,20 @@ void Session::drawCoopNotices(Ui& ui) {
     float y = oh * 0.60f;
     const float lineH = ui.textHeight(s) + 6 * s;
     const float maxW = std::min(ow * 0.55f, 640 * s);
-    for (const NetNotice& n : netNotices_) {
-        const std::string t = ui.ellipsize(n.text, maxW - 16 * s, s);
+    auto banner = [&](const std::string& text) {
+        const std::string t = ui.ellipsize(text, maxW - 16 * s, s);
         const SDL_FRect r{12 * s, y, ui.textWidth(t, s) + 16 * s, lineH};
         ui.fill(r, Colour{20, 13, 8, 190});
         ui.fill({r.x, r.y, 3 * s, r.h}, Colour{230, 160, 60, 255});
         ui.text(t, r.x + 9 * s, r.y + 3 * s, Colour{255, 232, 180, 255}, s);
         y += lineH + 3 * s;
+    };
+    if (storm.age) {
+        const bool east = storm.x >= world_->width()*16, south = storm.y >= world_->height()*16;
+        banner(south ? (east ? tr("Tornado - southeast") : tr("Tornado - southwest"))
+                     : (east ? tr("Tornado - northeast") : tr("Tornado - northwest")));
     }
+    for (const NetNotice& n : netNotices_) banner(n.text);
     SDL_SetRenderScale(r_, rsx, rsy);
     SDL_SetRenderViewport(r_, &vp);
 }

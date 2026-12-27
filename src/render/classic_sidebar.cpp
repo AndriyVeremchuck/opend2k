@@ -1,3 +1,7 @@
+#include "game/specialists.hpp"
+#include <string>
+#include <vector>
+#include "launcher/launcher_wrap.inl"
 #include "render/classic_sidebar.hpp"
 #include "render/large_radar.hpp"
 
@@ -456,6 +460,7 @@ void ClassicSidebar::drawRadar(const game::World& w, int side, float camX, float
         const formats::Rgba kSpice = rgb24(0x646464), kSand = rgb24(0x1e1e1e), kDrive = rgb24(0x3c3232),
                             kRock = rgb24(0x464646), kWorm = rgb24(0xc6b5a5);
         auto sideColour = [&](int s) {
+            if (radar::enemyContact(w, side, s)) return radar::kEnemyRed;
             int house = ::d2k::render::sideColour(w, s);
             if (house < 0 || house >= formats::kColourRows) house = 0;
             return assets_.colours[house][8];  // FUN_00461fb0: COLOURS.BIN shade 8
@@ -467,27 +472,31 @@ void ClassicSidebar::drawRadar(const game::World& w, int side, float camX, float
                 if ((c.shroud & 0xF) == 1) continue;
                 const std::uint32_t f = c.flags;
                 formats::Rgba col;
-                if (f & game::cell_flags::kBuilding) col = sideColour(int(f & game::cell_flags::kOwnerMask));
+                const int owner = int(f & game::cell_flags::kOwnerMask);
+                if ((f & game::cell_flags::kBuilding) && (!radar::enemyContact(w, side, owner) ||
+                    radar::SightScope::sees(x, y))) col = sideColour(owner);
                 else if (f & game::cell_flags::kSpiceMask) col = kSpice;
                 else if (f & game::cell_flags::kSand) col = kSand;
                 else if (f & game::cell_flags::kDriveOn) col = kDrive;
                 else col = kRock;
                 radarPx_[std::size_t(y) * mw + x] = col;
             }
-        // Units: side colour (sandworms their own), only where the whole shroud byte is 0 (cell +8 == 0,
-        // not the low nibble), enemy cloaked units
-        // hidden, flying units only when ornithopters.
+        // Match the enhanced radar on explored cells. Cloaked enemies stay hidden.
         for (int s = 0; s < int(w.sides().size()); ++s) {
             const auto& sd = w.sides()[s];
             const formats::Rgba col = sideColour(s);
+            const bool enemy = radar::enemyContact(w, side, s);
             for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
                 const auto& u = sd.units[i];
                 const int x = u.tileX(), y = u.tileY();
-                if (x < 0 || y < 0 || x >= mw || y >= mh || w.cell(x, y).shroud != 0) continue;
+                if (x < 0 || y < 0 || x >= mw || y >= mh || !u.alive) continue;
+                const int shroud = w.cell(x, y).shroud;
+                if (enemy ? !radar::visible(shroud) : shroud != 0) continue;
+                if (enemy && (!radar::SightScope::sees(x, y) || radar::absent(u))) continue;
                 if (s != side && (u.flags & game::unit_flags::kCloaked)) continue;
                 const int beh = w.unitTemplate(u).specialBehavior;
                 if (beh == game::behaviour::kSandworm) radarPx_[std::size_t(y) * mw + x] = kWorm;
-                else if (!(u.flags & game::unit_flags::kFlying) || beh == game::behaviour::kOrnithopter)
+                else if (radar::mark(0,u.flags,beh,false,s==side,enemy)!=radar::Mark::None)
                     radarPx_[std::size_t(y) * mw + x] = col;
             }
         }
@@ -541,12 +550,12 @@ int ClassicSidebar::textWidth(const std::string& text) const {
     return assets_.fontCol->textWidth(cp == formats::lang::kUtf8 ? formats::lang::forBitmapFont(text, 1252) : text);
 }
 
-void ClassicSidebar::drawText(const std::string& text, int x, int y, const SDL_Color* tint) {
+void ClassicSidebar::drawText(const std::string& text, int x, int y, const SDL_Color* tint, int mag) {
     const formats::Font* f = assets_.fontCol;
     if (TtfFont::needsBitmapFallback(text)) {
         if (!unicode_) unicode_ = TtfFont::makeRegular(r_);
         const Colour colour = tint ? Colour{tint->r, tint->g, tint->b, tint->a} : Colour{255, 235, 180, 255};
-        const float height = f ? float(f->height) : 12.0f;
+        const float height = mag*(f ? float(f->height) : 12.0f);
         if (!tint) unicode_->draw(text, float(x + 1), float(y + 1), height, {0, 0, 0, 200});
         unicode_->draw(text, float(x), float(y), height, colour);
         return;
@@ -558,10 +567,12 @@ void ClassicSidebar::drawText(const std::string& text, int x, int y, const SDL_C
     const auto bytes = cp == formats::lang::kUtf8 ? formats::lang::forBitmapFont(text, 1252) : text;
     for (unsigned char ch : bytes) {
         const formats::Glyph* g = f->glyphFor(ch);
-        if (!g) { x += f->spaceWidth; continue; }
+        if (!g) { x += mag*f->spaceWidth; continue; }
         const SDL_Rect& rc = glyphRects_[std::size_t(g - f->glyphs.data())];
-        blitPart(atlas, rc.x, rc.y, rc.w, rc.h, x, y);
-        x += g->width + f->spacing;
+        const SDL_FRect src{float(rc.x),float(rc.y),float(rc.w),float(rc.h)};
+        const SDL_FRect dst{float(x),float(y),float(rc.w*mag),float(rc.h*mag)};
+        SDL_RenderTexture(r_,atlas.t,&src,&dst);
+        x += mag*(g->width + f->spacing);
     }
     if (tint) SDL_SetTextureColorMod(atlas.t, 255, 255, 255);
 }
@@ -653,6 +664,8 @@ void ClassicSidebar::drawStrips(const game::World& w, int side) {
 // infinity mark (two 4x5 loops, the digits have no such glyph) with a dark outline. Shown in
 // Extended mode for any queued type; in Original mode only while the type has queue entries.
 void ClassicSidebar::drawQueueCount(const game::World& w, int side, int type, int house, int x, int y) {
+    if(game::specialists::role(w.rules().templates->bin,type)>=0)
+        drawText("II",x+kIconW-textWidth("II")-3,y+2);
     const game::AutoQueueState st = w.autoQueueFor(side, type, w.selectedProducer(side, type));
     if (!st.infinite && (st.count == 0 || (!extendedQueue && st.count <= 1))) return;
     drawCount(st, house, x, y);
@@ -701,11 +714,13 @@ void ClassicSidebar::drawUpgradePage(const game::World& w, int side) {
         if (i >= int(list.size())) { blit(icon(kDataFrameEmptyIcon, -1, false), x, y); continue; }
         const auto& opt = list[std::size_t(i)];
         if (!q.active) blit(icon(opt.iconFrame, house, false), x, y);
-        else if (opt.type != q.type) blit(icon(opt.iconFrame, house, true), x, y);
+        else if (opt.type != q.type) blit(icon(opt.iconFrame, house, w.multiplayer()), x, y);
         else {
             blit(workIcon(kUpgradeClock, opt.iconFrame, house, q.progress >> 6), x, y);
             if (q.onHold) drawText(assets_.holdText, x + (kIconW - textWidth(assets_.holdText)) / 2, y + 0x10);
         }
+        int pos=0;
+        if (w.upgradeWaiting(side,opt.group,&pos)) drawText(std::to_string(pos),x+3,y+2);
     }
 }
 
@@ -795,12 +810,13 @@ void ClassicSidebar::drawRingIcon(const BuildRingItem& it, int x, int y, const g
 // at or above limitY and left so the right edge stays at or left of limitX.
 void ClassicSidebar::drawTooltipBox(const std::string& name, int price, int x0, int y0, int limitX, int limitY,
                                     SDL_Color c) {
-    const int fh = assets_.fontCol ? assets_.fontCol->height : 12;
+    const int mag=textWidth(name)*2+12<=limitX?2:1;
+    const int fh = mag*(assets_.fontCol ? assets_.fontCol->height : 12);
     const std::string priceText = price > 0 ? "$" + std::to_string(price) : std::string();  // 0 = no price
-    const int nameR = x0 + textWidth(name) + 5;
+    const int nameR = x0 + mag*(textWidth(name) + 5);
     int nameB = y0 + fh + 2, priceT = nameB - 1, priceR = x0, bottom = nameB;
     if (!priceText.empty()) {
-        priceR = x0 + textWidth(priceText) + 5;
+        priceR = x0 + mag*(textWidth(priceText) + 5);
         bottom = priceT + fh;
     }
     const int right = priceText.empty() ? nameR : std::max(nameR, priceR);
@@ -821,9 +837,9 @@ void ClassicSidebar::drawTooltipBox(const std::string& name, int price, int x0, 
     if (!priceText.empty()) {
         box(x, priceT, priceR + dx, bottom);
         fill(x + 1, priceT, std::min(priceR - x0, nameR - x0) - 2, 1, {0, 0, 0, 255});
-        drawText(priceText, x + 3, priceT, &c);
+        drawText(priceText, x + 3*mag, priceT, &c, mag);
     }
-    drawText(name, x + 3, y0, &c);
+    drawText(name, x + 3*mag, y0, &c, mag);
 }
 
 // FUN_0044b5c0 (ToolTips, called from the main loop while no page is open) + FUN_00423b40.
@@ -867,6 +883,10 @@ void ClassicSidebar::drawTooltip(const game::World& w, int side, float camX, flo
         return assets_.text->entries[std::size_t(id)].second;
     };
     auto unitName = [&](int type) {
+        if (const int r=game::specialists::role(T,type);r>=0) {
+            const auto& d=game::specialists::designs[r];
+            return formats::lang::toCodepage(uiLanguage()==5?d.uk:d.en,formats::lang::activeCodepage());
+        }
         if (T.units[type].specialBehavior == game::behaviour::kSardaukarDrop)  // (not original: no Text.UIB entry)
             return formats::lang::toCodepage(tr("Sardaukar drop"), formats::lang::activeCodepage());
         return text(T.unitGroupNames[T.units[type].unitGroup]);
@@ -1009,14 +1029,22 @@ void ClassicSidebar::draw(const game::World& w, int side, float camX, float camY
     drawButtons();
     if (tooltips) drawTooltip(w, side, camX, camY, mouseX, mouseY);
     // Display__DrawMissionTimer 0x4255e0: timer, then the message lines (newest first).
-    if (w.missionTimer() >= 0) {
-        const int t = w.missionTimer();
+    if (w.hudTimer() >= 0) {
+        const int t = w.hudTimer();
         char buf[32];
         std::snprintf(buf, sizeof buf, "%02d:%02d", t / 0x5dc, (t / 0x19) % 0x3c);
         drawText(buf, kTimerX + dx_, kOptionsBarH + 4);
     }
     int y = kOptionsBarH + 4;
-    for (auto it = messages.rbegin(); it != messages.rend(); ++it, y += 0x14) drawText(*it, 8, y);
+    for (auto it=messages.rbegin();it!=messages.rend();++it) {
+        const float width=float(kTimerX+dx_-16);
+        auto measure=[&](const std::string& str){return 2.f*textWidth(str);};
+        for(const auto& part:launcher::wrapText(*it,width,measure)) {
+            if(y+30>gh_) break;
+            drawText(part,8,y,nullptr,2);
+            y+=2*(assets_.fontCol?assets_.fontCol->height:12)+4;
+        }
+    }
     if (cursorMode == 2 || cursorMode == 3) {
         const int mx = int(mouseX) / scale_ + 10, my = int(mouseY) / scale_ + 10;
         if (cursorMode == 2) blit(icon(kDataFrameRepairIcon, -1, false), mx, my);

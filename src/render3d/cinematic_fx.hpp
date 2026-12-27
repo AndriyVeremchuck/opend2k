@@ -52,6 +52,7 @@
 
 namespace d2k::game {
 class World;
+struct Tornado;
 }
 namespace d2k::render {
 class Effects;
@@ -158,7 +159,7 @@ public:
     // first fills that depth with the terrain, rocks and models) and is then blended over the resolved scene
     // (composite). Without that pass (halfOk false) draw() draws both sets in the scene pass.
     void prepare(SDL_GPUCommandBuffer* cmd, const Frame& f, const render::Effects* fx, const Terrain& terr,
-                 const Hidden& hidden);
+                 const Hidden& hidden, const game::Tornado& storm);
     int draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const Frame& f);
     int count() const { return int(parts_.size()); }
     // The half-resolution pass: wanted this frame (prepare() found puffs); its targets for a w x h scene with
@@ -227,6 +228,7 @@ private:
     Part& add(const Part& p);  // (the stored particle: valid until the next add; a thinned-out one: a scratch copy)
     // Effects intensity (render/fx_budget.hpp; a copy of the Modern effects' budget, refreshed every update).
     render::FxBudget budget_;
+    float particleDetail_ = 1.f;
     float areaK_ = 1;
     bool lasting_ = false;     // spawning a lasting column (burning wreck / building): not budgeted as an event
     bool onVehicle_ = false;   // the explosion being spawned hit a ground vehicle (its column rises off the hull)
@@ -254,7 +256,7 @@ private:
     void artillery(const Terrain& terr, float x, float y, float z, float k, bool sand, bool armour);
     void muzzle(const Terrain& terr, float x, float y, float z, float dx, float dy, int weapon, float scale,
                 render::FlashSource source);
-    void tracer(const Terrain& terr, float x, float y, float z, float tx, float ty, float tz);
+    void tracer(const Terrain& terr, float x, float y, float z, float tx, float ty, float tz, int pulse);
     void dropIn(const Terrain& terr, float x0, float y0, float x1, float y1, std::uint32_t sand, bool fromGround);
     // Smoke by kind (docs/3d-mode.md "Lit smoke"): soot of a blast / a burning ruin (brown-black, ageing to warm
     // grey), a burning building's dense brown-grey column, a hulk's thinner column, a damaged vehicle's thin grey wisp.

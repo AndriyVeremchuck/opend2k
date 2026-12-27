@@ -1,5 +1,7 @@
 #include "render/effects.hpp"
+#include "game/mortar.hpp"
 #include "render/cloak.hpp"
+#include "render/fog_view.hpp"
 
 #include "render/death_hand_flight.hpp"
 #include "render/effects_internal.hpp"
@@ -84,6 +86,10 @@ Effects::~Effects() {
 }
 
 void Effects::reset() {
+    events_.clear();
+    lastShotTick_ = 0;
+    time_ = 0;
+    rng_ = 0x9E3779B9u;
     particles_.clear();
     treads_.assign(kMaxTreads, Tread{});
     treadSerial_ = 0;
@@ -469,7 +475,7 @@ void Effects::classify() {
         else if (n.find("ROCKET") != std::string::npos || n == "BAZOOKA" || n == "NON HOMING" || startsWith(n, "MTANK") ||
                  n == "HYDRA")
             c = WeaponClass::Rocket;
-        else if (startsWith(n, "155MM") || n == "GRENADE" || n == "SPICEEXPL") c = WeaponClass::Artillery;
+        else if (startsWith(n, "155MM") || n == "GRENADE" || n == "THUMPER MORTAR" || n == "SPICEEXPL") c = WeaponClass::Artillery;
         else if (n.find("MM GUN") != std::string::npos || n == "BULLET14") c = WeaponClass::Cannon;
         else if (startsWith(n, "DEBRIS")) c = WeaponClass::Debris;
         else if (n == "ORNIBOMB" || n == "DHBOMB") c = WeaponClass::Bomb;
@@ -650,7 +656,7 @@ void Effects::emitContinuous(const game::World& w, const TileAtlas& atlas, float
         for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
             const auto& u = side.units[i];
             if (!u.alive || u.type < 0 || u.type >= formats::kMaxUnitTypes) continue;
-            const auto& tp = t_.bin.units[u.type];
+            const auto& tp = w.unitTemplate(u);
             UnitVisual& v = vis[i];
             const float x = float(u.posX) / 65536.0f, y = float(u.posY) / 65536.0f;
             const bool ground = !tp.isInfantry && !(u.flags & 0x200140) && tp.specialBehavior != game::behaviour::kSandworm;
@@ -808,8 +814,33 @@ void Effects::emitContinuous(const game::World& w, const TileAtlas& atlas, float
                     add(p);
                 }
             }
-            // Damage smoke: not from health thresholds - it follows the original's own smoke
-            // events (EX_SMOKE3 every ~4 ticks while the unit's smoke timer runs, spawnDamageSmoke).
+            // Persistent damage beyond the short smoke timer, with no
+            // extra searching through the unit pool. Repair stops emission.
+            if (u.health > 0 && tp.hitPoints > 0 && u.state != game::UnitState::Dead &&
+                !(u.flags & (game::unit_flags::kCloaked | game::unit_flags::kGone)) && !u.stealthTimer &&
+                std::int64_t(u.health) * 2 < tp.hitPoints && w.inBounds(tx, ty) &&
+                (!currentFog() || !currentFog()->hidesUnit(w, u))) {
+                const float hp = float(u.health) / float(tp.hitPoints);
+                const float damage = 1.f - 2.f * hp;
+                v.damageAcc += dt * (1.4f + 5.6f * damage) * detail_;
+                if (v.damageAcc >= 1.f) {
+                    v.damageAcc -= std::floor(v.damageAcc);
+                    if (!u.smokeTimer) {
+                        if (recordEvents_) note(FxEvent::Smoke, w, x, y, 12, hp, false);
+                        else {
+                            Particle p{};
+                            p.x = x; p.y = y; p.z = 12;
+                            p.vx = kWindX; p.vy = kWindY; p.vz = 17;
+                            p.life = 1.2f; p.size0 = 6; p.size1 = 14 + 9 * damage;
+                            p.c0 = rgba(55, 49, 43, int(85 + 100 * damage));
+                            p.c1 = rgba(100, 92, 82, 0);
+                            p.tex = kSmoke; p.blend = Blend::Alpha;
+                            add(p);
+                        }
+                    }
+                    if (hp < .25f) spawnFlame(w, x, y, 10);
+                }
+            } else v.damageAcc = 0;
         }
     }
 
@@ -1840,12 +1871,16 @@ void Effects::note(FxEvent::Kind k, const game::World& w, float x, float y, floa
 
 void Effects::smokeSources(std::vector<SmokeSource>& out) const {
     out.clear();
-    for (const BurnSite& s : burns_)
+    for (const BurnSite& s : burns_) {
+        if (!s.emitting) continue;
+        const float damage = std::clamp((0.5f - s.hp) / 0.4f, 0.f, 1.f);
         for (int i = 0; i < s.points; ++i) {
             const BurnPoint& p = s.pt[i];
             if (p.heat <= 0.02f) continue;
-            out.push_back({s.gx[i], s.gy[i], s.gz[i], p.heat * (p.flame ? 1.0f : 0.7f), p.seed ^ std::uint32_t(i * 7919)});
+            const float strength = p.heat * (p.flame ? 1.f : 0.78f) * (0.50f + 0.50f * damage);
+            out.push_back({s.gx[i], s.gy[i], s.gz[i], strength, p.seed ^ std::uint32_t(i * 7919)});
         }
+    }
 }
 
 // Fades the lingering lights (Light::tail) in over kTailIn and, when one stops, out over kTailOut: an explosion's glow
@@ -2012,7 +2047,10 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
                     continue;
                 }
             }
-            const Wreck* wk = c == ExClass::Huge ? inWreck(x, y) : nullptr;
+            // A palace impact can coincide with a collapsing structure. Its
+            // flash belongs to the missile and must survive wreck merging.
+            const bool deathHand = c == ExClass::Huge && t_.explosionNames[e.type] == "EX_DEATHHAND";
+            const Wreck* wk = c == ExClass::Huge && !deathHand ? inWreck(x, y) : nullptr;
             const bool wreck = wk != nullptr;
             if (c == ExClass::HarvDust) {  // (render/effects_events.cpp)
                 // A burst when the load step's dust appears, a trickle while its animation runs.
@@ -2023,7 +2061,7 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
             if (fresh && c != ExClass::None) {
                 // Original non-weapon events (render/effects_events.cpp).
                 // A damaged building's smoke / flame point feeds its fire (render/effects_fire.cpp).
-                if ((c == ExClass::Smoke || c == ExClass::Flame) && feedBurn(w, x, y - z, c == ExClass::Flame)) {
+                if ((c == ExClass::Smoke || c == ExClass::Flame) && feedBurn(w, s, x, y - z, c == ExClass::Flame)) {
                     ss.done = true;
                     continue;
                 }
@@ -2089,7 +2127,9 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
                                           std::abs(float(cu.posY) / 65536.0f - y) < 2.5f;
                         }
                     }
-                    spawnExplosion(c, x, y, z, age, cam, viewW, viewH, atlas, w, big && crowd(bursts, x, y), side.house, scale, 0.0f);
+                    spawnExplosion(c, x, y, z, age, cam, viewW, viewH, atlas, w, big && !deathHand && crowd(bursts, x, y),
+                                   side.house, scale, 0.0f, deathHand ? FxEvent::DeathHand :
+                                   w.bombImpact(e) ? FxEvent::BombImpact : FxEvent::Explosion);
                     flyerFlash_ = false;  // no shake: the original shakes only for buildings (owner 2026-11-14)
                 }
             }
@@ -2196,7 +2236,7 @@ void Effects::update(const game::World& w, const TileAtlas& atlas, float dt, con
             }
             ss.key = key;
             ss.a = b.moveSteps;
-            if (b.delay != 0) continue;
+            if (b.delay != 0 || game::mortar::shell(t_.bin,b.type)) continue;
             const WeaponClass c = weaponClass_[b.type];
             if (c == WeaponClass::Sonic) {
                 // The sonic ribbon spans from where the shot was first seen to its head.

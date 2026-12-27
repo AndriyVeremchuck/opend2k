@@ -1,6 +1,7 @@
 #include "render/soft_shroud.hpp"
+#include "render/building_light.hpp"
 
-#include "game/world.hpp"
+#include "game/detection.hpp"
 #include "render/fog_view.hpp"
 #include "render/map_renderer.hpp"
 #include "render/shroud_haze.hpp"
@@ -41,6 +42,7 @@ ShroudField::Tuning tuning() {
 SoftShroud::SoftShroud(SDL_Renderer* r) : r_(r) {}
 
 SoftShroud::~SoftShroud() {
+    if (glow_) SDL_DestroyTexture(glow_);
     if (tex_) SDL_DestroyTexture(tex_);
 }
 
@@ -57,7 +59,7 @@ void SoftShroud::collectSources(const game::World& w) {
         const std::uint32_t base = std::uint32_t(std::size_t(s) * pool_);
         for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
             const game::Unit& u = sd.units[std::size_t(i)];
-            if ((u.flags & (game::unit_flags::kExcluded | game::unit_flags::kNotDrawn)) || w.unitTemplate(u).sightRadius == 0) continue;
+            if (!game::detection::scout(w,u) && ((u.flags & (game::unit_flags::kExcluded | game::unit_flags::kNotDrawn)) || w.unitTemplate(u).sightRadius == 0)) continue;
             const float x = float(double(u.posX) / 65536.0), y = float(double(u.posY) / 65536.0);
             sources_.push_back({base + std::uint32_t(i), x, y, x, y});
         }
@@ -71,7 +73,94 @@ void SoftShroud::collectSources(const game::World& w) {
     }
 }
 
-void SoftShroud::sync(const game::World& w, bool sandstorm) {
+// A maximum, not a sum, keeps adjoining structures and tight formations
+// from washing out the terrain. One extra tile fades to the normal light.
+void SoftShroud::baseLight(const game::World& w, std::vector<ShroudField::Rect>& dirty, bool for3D) {
+    const int k = kTexelsPerCell;
+    lightCells_.assign(std::size_t(cw_)*ch_, 0);
+    auto add = [&](int x,int y,int strength) {
+        for (int j=std::max(0,y-1); j<=std::min(ch_-1,y+1); ++j)
+            for (int i=std::max(0,x-1); i<=std::min(cw_-1,x+1); ++i) {
+                auto& v=lightCells_[std::size_t(j)*cw_+i];
+                const int d=(x-i)*(x-i)+(y-j)*(y-j);
+                v=std::max(v,std::uint8_t(d==0 ? strength : d==1 ? strength*3/5 : strength*2/5));
+            }
+    };
+    // Round-edged pools overlap under and between nearby buildings.
+    // The innermost tiles share a plateau. No additive hotspots.
+    auto pool = [&](int x,int y,int r,int strength) {
+        for (int j=std::max(0,y-r);j<=std::min(ch_-1,y+r);++j)
+            for (int i=std::max(0,x-r);i<=std::min(cw_-1,x+r);++i) {
+                const int d=(x-i)*(x-i)+(y-j)*(y-j);
+                if (d>r*r) continue;
+                auto& v=lightCells_[std::size_t(j)*cw_+i];
+                v=std::max(v,std::uint8_t(strength*std::min(1.f,(r*r+3-d)/float(r*r))));
+            }
+    };
+    const auto& own=w.sides()[w.mySide() & 7];
+    const float night = buildingLightFade(lamps_);
+    const float home=homeLightFade(lamps_);
+    const int brightness=int(100.f * home + .5f);
+    // Slabs are cells, not persistent buildings. Check the concrete owner
+    // separately from the owner of any passing unit. Max blending avoids
+    // bleaching a continuous paved apron or a foundation beneath a building.
+    const int pavement=int(70.f * home + .5f);
+    if (pavement) {
+        using namespace game::cell_flags;
+        const auto ours=kConcrete | (unsigned(w.mySide()&7)<<kConcreteOwnerShift);
+        for (int y=0;y<ch_;++y) for (int x=0;x<cw_;++x) {
+            const auto flags=w.cell(x,y).flags;
+            if ((flags & (kConcrete | kConcreteOwnerMask | kBuilding))==ours)
+                add(x,y,pavement);
+        }
+    }
+    for (int i=own.firstBuilding; brightness && i>=0; i=own.nextObject(i)) {
+        const auto& b=own.buildings[i];
+        if (!b.alive || b.health<=0 || b.state==17) continue;
+        const auto& t=w.buildingTemplate(b);
+        if (t.specialBehavior==game::building_behaviour::kConcrete) continue;
+        const auto footprint=t.tilesOccupiedAll ? t.tilesOccupiedAll : t.tilesOccupiedSolid;
+        for(int n=0;n<16;++n)
+            if (footprint & (1u<<n)) pool(b.tileX+n%4,b.tileY+n/4,4,brightness);
+    }
+    for(int i=own.firstUnit; night>0 && i>=0; i=own.nextObject(i)) {
+        const auto& u=own.units[i];
+        if (game::detection::scout(w,u)) {
+            if (w.inBounds(u.tileX(),u.tileY())) pool(u.tileX(),u.tileY(),game::detection::scoutRadius,int(76.f*night+.5f));
+            continue;
+        }
+        if (!u.alive || u.health<=0 || u.posZ || u.state==game::UnitState::Dead ||
+            (u.flags & (game::unit_flags::kExcluded | game::unit_flags::kNotDrawn))) continue;
+        add(u.tileX(),u.tileY(),int(55.f*night+.5f));
+    }
+    if (lastLight_==lightCells_) return;
+    if (!for3D) {
+        if (!glow_) {
+            glow_=SDL_CreateTexture(r_,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,cw_,ch_);
+            if (!glow_) return;
+            SDL_SetTextureBlendMode(glow_,SDL_BLENDMODE_ADD);
+            SDL_SetTextureScaleMode(glow_,SDL_SCALEMODE_LINEAR);
+        }
+        lightPixels_.resize(lightCells_.size());
+        for (std::size_t i=0;i<lightCells_.size();++i)
+            lightPixels_[i]=0xff000000u | ((lightCells_[i]/9)*0x010101u);
+        SDL_UpdateTexture(glow_,nullptr,lightPixels_.data(),cw_*4);
+    } else if (!lastLight_.empty()) {
+        // Batch changes in blocks to bound upload count on large battlefields.
+        for(int y=0;y<ch_;y+=16) for(int x=0;x<cw_;x+=16) {
+            const int end=std::min(cw_,x+16), bottom=std::min(ch_,y+16);
+            for(int j=y;j<bottom;++j) {
+                const int start=j*cw_+x;
+                if (std::equal(lightCells_.begin()+start,lightCells_.begin()+start+end-x,lastLight_.begin()+start)) continue;
+                dirty.push_back({std::max(0,x-1)*k,std::max(0,y-1)*k,std::min(cw_,end+1)*k,std::min(ch_,bottom+1)*k});
+                break;
+            }
+        }
+    }
+    lastLight_.swap(lightCells_);
+}
+
+void SoftShroud::sync(const game::World& w, bool sandstorm, bool for3D) {
     const int cw = w.width(), ch = w.height();
     const auto& sides = w.sides();
     std::size_t pool = 0;
@@ -79,6 +168,9 @@ void SoftShroud::sync(const game::World& w, bool sandstorm) {
     bool snap = false;
     if (&w != world_ || cw != cw_ || ch != ch_ || pool != pool_ || !tex_) {
         world_ = &w;
+        if (glow_) SDL_DestroyTexture(glow_);
+        glow_=nullptr;
+        lastLight_.clear();
         cw_ = cw;
         ch_ = ch;
         pool_ = pool;
@@ -150,14 +242,33 @@ void SoftShroud::sync(const game::World& w, bool sandstorm) {
             px = out_.data();
         }
     }
-    if (fresh) {  // a new texture: everything
-        SDL_UpdateTexture(tex_, nullptr, px, tw * 4);
-    } else {
-        for (const ShroudField::Rect& d : dirty) {
-            if (d.x1 <= d.x0 || d.y1 <= d.y0) continue;
-            const SDL_Rect rect{d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0};
-            SDL_UpdateTexture(tex_, &rect, px + std::size_t(d.y0) * std::size_t(tw) + std::size_t(d.x0), tw * 4);
+    if (!w.multiplayer()) baseLight(w,dirty,for3D);
+    if (fresh) dirty.assign(1,{0,0,tw,field_.height()});
+    for (const ShroudField::Rect& d : dirty) {
+        if (d.x1 <= d.x0 || d.y1 <= d.y0) continue;
+        const SDL_Rect rect{d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0};
+        if (!for3D || w.multiplayer()) {
+            SDL_UpdateTexture(tex_, &rect, px + std::size_t(d.y0)*tw+d.x0, tw*4);
+            continue;
         }
+        // Green is unused by fog (red) and shroud (alpha). Reuse the
+        // same GPU sample for ambient fill, without allocating a lamp per tile.
+        lightPixels_.resize(std::size_t(rect.w)*rect.h);
+        for(int y=d.y0;y<d.y1;++y) {
+            const float v=(y+.5f)/kTexelsPerCell-.5f;
+            const int row=int(std::floor(v));
+            const int a=std::max(0,row)*cw_, b=std::min(ch_-1,row+1)*cw_;
+            const float fy=v-row;
+            for(int x=d.x0;x<d.x1;++x) {
+                const float u=(x+.5f)/kTexelsPerCell-.5f;
+                const int col=int(std::floor(u)), l=std::max(0,col), r=std::min(cw_-1,col+1);
+                const float fx=u-col;
+                const auto lum=std::uint32_t((lastLight_[a+l]*(1-fx)+lastLight_[a+r]*fx)*(1-fy)+
+                                            (lastLight_[b+l]*(1-fx)+lastLight_[b+r]*fx)*fy+.5f);
+                lightPixels_[std::size_t(y-d.y0)*rect.w+x-d.x0]=px[std::size_t(y)*tw+x] | (lum<<8);
+            }
+        }
+        SDL_UpdateTexture(tex_, &rect, lightPixels_.data(),rect.w*4);
     }
     // D2K_SHROUD_DUMP=<file.pgm>: the mask (255 = black) as it is now, rewritten every 60 frames.
     if (static const char* dump = std::getenv("D2K_SHROUD_DUMP"); dump && *dump) {
@@ -225,6 +336,7 @@ bool SoftShroud::draw(const game::World& w, const Camera& cam, int viewW, int vi
     const double z = cam.zoom;
     const double ox = std::round(cam.x * z), oy = std::round(cam.y * z);
     const SDL_FRect dst{float(-ox), float(-oy), float(std::round(cw_ * 32 * z)), float(std::round(ch_ * 32 * z))};
+    if (glow_ && !w.multiplayer()) SDL_RenderTexture(r_,glow_,nullptr,&dst);
     if (haze && look) {
         const SDL_FRect view{0, 0, float(viewW), float(viewH)};
         auto frame = *look;

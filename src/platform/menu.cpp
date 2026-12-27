@@ -1,3 +1,4 @@
+#include "platform/siege_reel.hpp"
 #include "platform/menu.hpp"
 #include "platform/menu_starts.hpp"
 #include "platform/map_labels.hpp"
@@ -97,6 +98,8 @@ std::string playAsLabel(const std::vector<PlayAsOption>& v, std::size_t i) {
 
 // The modern Movies page title of a gallery entry (Movies::gallery() keeps the English).
 std::string movieTitle(const Movies::Entry& e) {
+    if (e.name == "imperial_descent" || e.name == "imperial_coronation")
+        return std::string(tr("Emperor")) + " · " + tr(e.name == "imperial_descent" ? "Introduction" : "Victory");
     static const char* const kHouse[3] = {"Atreides", "Harkonnen", "Ordos"};
     const int h = std::clamp(e.house, 0, 2);
     const std::string hn = kHouse[h];
@@ -225,12 +228,10 @@ void Menu::open(MenuPage p) {
         graphicsScroll_ = 0;
     }
     if (p == MenuPage::Load) {
-        slots_ = listSaveSlots(true);  // (with the autosaves)
+        saveDelete_ = {};
+        slots_ = menuSaveSlots(true);  // (with the autosaves)
         slotScroll_ = 0;
         slotSel_ = 0;  // the newest save
-        std::int64_t newest = INT64_MIN;
-        for (const SaveSlot& sl : slots_)
-            if (sl.valid && sl.meta.savedAt > newest) { newest = sl.meta.savedAt; slotSel_ = sl.index; }
     } else {
         loadError.clear();
     }
@@ -580,6 +581,11 @@ void Menu::returnFromGame(const GameStart& start, bool won, const game::ScoreInp
     open(MenuPage::Main);
 }
 
+bool Menu::pumpSiegeAudio(unsigned device, bool music) {
+    return page_ == MenuPage::Main && siege_ &&
+        siege_->sound(device, settings_.soundVolume, music ? settings_.musicVolume : 0.f);
+}
+
 std::string Menu::musicTrack() const {
     if (page_ == MenuPage::Options && optionsTab_ == static_cast<int>(OptionsTab::General)) {
         if (musicPreview_ == 1) return {};
@@ -799,6 +805,7 @@ MenuResult Menu::frame() {
     }
     drawNotice();
     ui_.endFrame();
+    if (page_ != MenuPage::Main || res.kind != MenuResult::None) siege_.reset();
     return res;
 }
 
@@ -832,7 +839,13 @@ void Menu::drawNotice() {
 }
 
 MenuResult Menu::pageMain() {
-    backdrop(title_);
+    const char* opt = SDL_getenv("D2K_MENU_FILM");
+    const bool enabled = settings_.cutscenes && !phoneUi() && (!opt || SDL_strcmp(opt, "0"));
+    if (enabled && !siege_) siege_ = std::make_shared<SiegeReel>(r_);
+    if (!enabled) siege_.reset();
+    auto* film = siege_ ? siege_->frame() : nullptr;
+    if (film) backdrop(render::Texture{});
+    else backdrop(title_);
     MenuResult res;
     if (phoneUi()) {  // a 2 x 4 grid of large buttons under the title picture's logo
         int w = 0, h = 0;
@@ -866,7 +879,7 @@ MenuResult Menu::pageMain() {
         if (ui_.takeBack() && !kTVOS) res.kind = MenuResult::Quit;  // (Apple TV: Menu never quits; the TV button goes Home)
         // The version (ROADMAP 0.0.4), small in the bottom-right corner as on the desktop layout.
         const float vs = std::max(1.0f, std::round(10 * d / 8)), m = std::round(8 * d);
-        const std::string ver = std::string("OpenD2K v") + appVersion();
+        const std::string ver = "Dusha fork OpenD2K v0.0.1";
         const SDL_FRect sa = safeArea();
         const float vx = sa.x + sa.w - m, vy = sa.y + sa.h - m - ui_.textHeight(vs);
         ui_.text(ver, vx + 1, vy + 1, Colour{0, 0, 0, 150}, vs, Align::Right);
@@ -875,10 +888,48 @@ MenuResult Menu::pageMain() {
     }
     // Buttons inside the empty frame of the title picture (inner area ~232..406 x 167..317).
     const bool showEditor = hasData() && !kDevicePlatform;
-    const float x = 240, w = 158, h = showEditor ? 13.25f : 14.5f, gap = showEditor ? 1.5f : 1.75f;
-    float y = 169;
-    const SDL_FRect frame = st_.r(232, 167, 175, 151);
-    ui_.fill(frame, Colour{0, 0, 0, 120});
+    int sw = 0, shh = 0;
+    currentRenderOutputSize(r_, &sw, &shh);
+    const float scale = st_.s;
+    const float x = film ? (sw * .037f - st_.x) / scale + 12 : 240;
+    const float w = film ? 176 : 158, h = film ? 21 : (showEditor ? 13.25f : 14.5f);
+    const float gap = film ? 3.5f : (showEditor ? 1.5f : 1.75f);
+    float y = film ? (showEditor ? 102 : 114) : 169;
+    if (film) {
+        const auto panel = st_.r(x-12, 40, w+24, 320);
+        const float edge = panel.x + panel.w;
+        const float k = std::max((sw-edge+16*scale)/1280.f, shh/720.f);
+        ui_.image(film, {(sw+edge-16*scale)*.5f-640*k, shh*.5f-360*k, 1280*k, 720*k});
+        ui_.fill({0,0,edge-1, float(shh)}, Colour{14,12,12,255});
+        ui_.gradient({0,0,float(sw),shh*.15f}, Colour{12,8,6,95}, Colour{12,8,6,0});
+        ui_.gradient({0,shh*.78f,float(sw),shh*.22f}, Colour{12,8,6,0}, Colour{12,8,6,145});
+        // Whole pixel boundaries avoid gaps and double blending at fractional UI scales.
+        const int feather = std::max(1, int(std::round(scale * 83)));
+        const float left = std::floor(edge - 1);
+        for (int j=0; j<feather; ++j) {
+            const float fade = 1.f - float(j)/feather;
+            ui_.fill({left+j, 0, 1, float(shh)}, Colour{14,12,12,Uint8(255*fade*fade)});
+        }
+        ui_.gradient(panel, Colour{54,35,21,255}, Colour{22,17,14,255});
+        ui_.outline(panel, Colour{188,133,70,255}, std::max(1.f,.65f*scale));
+        ui_.outline(st_.r(x-9,43,w+18,314), Colour{112,76,46,255}, std::max(1.f,.4f*scale));
+        const auto center = st_.r(x+w/2, 68, 0, 0);
+        const float titleScale = 2.35f*scale;
+        {
+            Ui::BoldScope bold(ui_);
+            ui_.text("OpenD2K", center.x, center.y-ui_.textHeight(titleScale)*.5f,
+                     Colour{255,210,133,255}, titleScale, Align::Centre);
+        }
+        for (float sign : {-1.f,1.f}) {
+            ui_.fill(st_.r(x+w/2+(sign<0?-71:8),89,63,.75f),Colour{194,133,63,220});
+        }
+        const int jewel = std::max(1, int(std::round(4*scale)));
+        for (int j=1-jewel; j<jewel; ++j) {
+            const float radius = float(jewel-std::abs(j));
+            ui_.fill({std::round(center.x)-radius, std::round(st_.y+89*scale)+j, radius*2, 1},
+                     j <= 0 ? Colour{248,190,95,255} : Colour{202,129,46,255});
+        }
+    } else ui_.fill(st_.r(232,167,175,151), Colour{0,0,0,120});
     // The rows are fixed by the picture's frame, so the label is sized to the row (about 80 % of its height, in quarter steps,
     // rasterised at that size: crisp at 4K) instead of the page-wide label size. Issue #33.
     struct ScaleBack { Ui& u; float v; ~ScaleBack() { u.textScale = v; } } scaleBack{ui_, ui_.textScale};
@@ -911,14 +962,14 @@ MenuResult Menu::pageMain() {
     y += h + gap;
     if (ui_.button(st_.r(x, y, w, h), tr("Quit"))) res.kind = MenuResult::Quit;
     if (ui_.takeBack() && !kTVOS) res.kind = MenuResult::Quit;  // (Apple TV: Menu never quits; the TV button goes Home)
-    const SDL_FRect foot = st_.r(632, 388, 0, 0);
+    const SDL_FRect foot = film ? SDL_FRect{sw-10*scale,shh-8*scale,0,0} : st_.r(632, 388, 0, 0);
     // The version (ROADMAP 0.0.4: the owner could not find it; also on Options -> Updates): under the label, a
     // little larger and with a soft shadow so it reads over the bright sand.
-    const std::string ver = std::string("OpenD2K v") + appVersion();
-    const float vs = ts_ * 2.1f, vh = ui_.textHeight(vs), sh = std::max(1.0f, std::round(st_.s * 0.5f));
+    const std::string ver = "Dusha fork OpenD2K v0.0.1";
+    const float vs = film ? scale * .97f : ts_ * 1.28f, vh = ui_.textHeight(vs), sh = std::max(1.0f, std::round(st_.s * 0.5f));
     ui_.text(ver, foot.x + sh, foot.y - vh + sh, Colour{0, 0, 0, 150}, vs, Align::Right);
     ui_.text(ver, foot.x, foot.y - vh, Colour{235, 215, 180, 230}, vs, Align::Right);
-    ui_.text(tr("native rebuild"), foot.x, foot.y - vh - ui_.textHeight(ts_), Colour{200, 180, 150, 160}, ts_, Align::Right);
+    if (!film) ui_.text(tr("native rebuild"), foot.x, foot.y - vh - ui_.textHeight(ts_), Colour{200, 180, 150, 160}, ts_, Align::Right);
     return res;
 }
 
@@ -1001,12 +1052,20 @@ MenuResult Menu::pageLoad() {
     MenuResult res;
     backdrop(back_, 0.45f);
     title(tr("Load game"), 24, 16);
+    if (saveDelete_.pending) {
+        if (saveDelete_.draw(ui_)) {
+            slots_ = menuSaveSlots(true);
+            slotScroll_ = Ui::kShowSelected;
+            loadError.clear();
+        }
+        return res;
+    }
     std::vector<ListRow> rows;
     // Detail column: what the slot holds ("Campaign map" / "Battle") and when it was saved.
     for (const SaveSlot& sl : slots_) {
         std::string detail = slotDetail(sl);
         if (sl.valid) detail = slotKindLabel(sl, true) + std::string("  ") + detail;
-        rows.push_back({slotTitle(sl, true), detail, sl.valid});
+        rows.push_back({slotTitle(sl, true), detail, sl.used});
     }
     const SDL_FRect listR = st_.r(20, 60, 360, 296);
     const SDL_FRect info = st_.r(392, 60, 228, 296);
@@ -1059,9 +1118,11 @@ MenuResult Menu::pageLoad() {
             open(MenuPage::Main);
         }
     }
+    const bool erase = ui_.button(st_.r(248, 366, 144, 22), tr("Delete"), ButtonStyle::Normal, sel && sel->used);
+    if (page_ != MenuPage::Load || saveDelete_.request(ui_, sel, erase)) return res;
     if (ui_.button(st_.r(476, 366, 144, 22), tr("Load"), ButtonStyle::Primary, canLoad) || (activated >= 0 && canLoad)) {
         res.kind = MenuResult::Load;
-        res.slot = slotSel_;
+        res.slot = sel->index;
     }
     return res;
 }
@@ -2122,8 +2183,13 @@ MenuResult Menu::pageGraphics() {
     const GP active = settings_.activePreset();
     // 3D needs an installed OpenD2K 3D art pack: without one its tab only explains that (no preset applied).
     const bool can3d = Settings::modelPackInstalled();
-    // Tabs: big enough to tap (24 page px = 48+ points on an iPad).
-    {
+    if (settings_.lookLocked) {
+        graphicsTab_ = kCustomTab;
+        const SDL_FRect bar = st_.r(px + 8, 63 + dy, pw - 16, 24);
+        const std::string caption = std::string("3D   /   Reimagined   /   ") + tr("Faithful") + "   /   " + tr("Clean");
+        ui_.text(caption, bar.x + bar.w / 2, bar.y + (bar.h - ui_.textHeight(ui_.textScale)) / 2,
+                 theme::kAccent, ui_.textScale, Align::Centre);
+    } else {
         const float tx = px + 8, tw = pw - 16, th = 24, tgap = 6;
         const float each = (tw - (kTabs - 1) * tgap) / kTabs;
         for (int i = 0; i < kTabs; ++i) {

@@ -31,6 +31,10 @@ struct PointLights {
 // here - black where the mask is black (full shroud: nothing hidden ever shows), nothing from 80 % down, 1 - x^2 of
 // the way between - and the storm's own edge covers the rest: lit ground between its dust instead of a dark rim
 // (haze3d_fs knows this rule: hazeFloor).
+// Green is local fill. Never change shroud coverage or fog-of-war visibility.
+float3 baseFill(float3 rgb, float mask) {
+    return rgb + (0.29 * rgb + float3(0.048, 0.044, 0.038)) * mask * (1.0 - clamp(rgb, 0.0, 1.0));
+}
 float shroudLit(constant PointLights& L, float s) {
     const float x = saturate((1.0 - s) * 5.0);
     return L.storm.x > 0.5 ? 1.0 - x * x : s;

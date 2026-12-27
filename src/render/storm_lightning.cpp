@@ -31,7 +31,7 @@ float smooth(float e0, float e1, float x) {
 }  // namespace
 
 double StormLightning::startOf(std::int64_t slot) { return double(slot) * kSlot + kLead + kJitter * double(hash01(slot, 1)); }
-bool StormLightning::hasBolt(std::int64_t slot) { return hash01(slot, 2) < 0.30f; }
+bool StormLightning::hasBolt(std::int64_t slot) { return hash01(slot, 2) < 0.60f; }  // more channels, same smooth pulse schedule
 
 float StormLightning::glowAt(double age) {
     if (age <= 0 || age >= kDuration) return 0;

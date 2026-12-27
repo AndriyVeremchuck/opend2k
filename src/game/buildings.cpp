@@ -43,7 +43,7 @@ void World::buildingFireAt(Building& b, int tx, int ty, int targetSide, int targ
     const std::uint32_t oy = static_cast<std::uint32_t>(px16(b.posY) - t.artHeight + 16);
     const int want = getFacing(static_cast<int>(ox & 0xffff), static_cast<int>(oy & 0xffff), tx, ty);
     // Turrets need power >= 100 % unless the template's requireEnoughPower is 0.
-    if (!t.actLikeTurret || (sides_[b.side].powerPercent < 100 && t.requireEnoughPower)) return;
+    if (!t.actLikeTurret || (t.requireEnoughPower && !turretPowered(b))) return;
     if (b.facing != want) {
         rotateBuildingTurret(b, want);
         return;
@@ -74,12 +74,16 @@ void World::buildingFireAt(Building& b, int tx, int ty, int targetSide, int targ
         if (sh && inBounds(cx, cy)) sh.at(static_cast<std::size_t>(cy) * width_ + cx) = 0;
         updateShroudInRegionOf(targetSide, cx - 2, cy - 2, cx + 2, cy + 2);  // UpdateShroudInRegion 0x44cd10
     }
-    if (kind != 1) {
-        targetSide = -1;
-        targetIndex = kNoIndex;
-    }
-    addBullet(b.side, w, 0, b.index, static_cast<int>(ox & 0xffff), static_cast<int>(oy & 0xffff),
-              static_cast<int>(utx & 0xffff), static_cast<int>(uty & 0xffff), targetIndex, targetSide);
+    // Do not leave a black shroud cell over an actual ranged hit.
+    if (!multiplayer() && b.side == mySide() && (kind == 1 || kind == 2) &&
+        inBounds(tx >> 5, ty >> 5) && (shroudOf(mySide(), tx >> 5, ty >> 5) & 15) == 1)
+        revealCircleOf(mySide(), tx >> 5, ty >> 5, 1);
+    // Buildings do not home. Retain their identity separately so the
+    // defenders can respond at launch instead of waiting for damage.
+    const int shot = addBullet(b.side, w, 0, b.index, static_cast<int>(ox & 0xffff), static_cast<int>(oy & 0xffff),
+                               static_cast<int>(utx & 0xffff), static_cast<int>(uty & 0xffff),
+                               kind == 1 ? targetIndex : kNoIndex, kind == 1 ? targetSide : -1);
+    if (shot >= 0 && kind == 2) alertBuildingUnderFire(targetSide, targetIndex, tx, ty, b.side, b.index);
     b.reloadDelay = t.primaryWeaponLongDelay;
 }
 
@@ -287,6 +291,7 @@ bool World::updateBuilding(Building& b) {
             if (kind == SlotKind::Unit) {
                 const Unit& e = es.units[b.enemyIndex];
                 keep = e.state != UnitState::Dead && !(e.flags & 0x200004) &&
+                       (multiplayer() || b.side != mySide() || !unitIsHiddenStealth(e)) &&
                        (!(e.flags & unit_flags::kCarried) || (e.flags & unit_flags::kFlying));
             } else if (kind == SlotKind::Building) {
                 keep = es.buildings[b.enemyIndex].state != 17;

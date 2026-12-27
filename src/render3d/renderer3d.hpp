@@ -140,6 +140,8 @@ struct ModelFrame {
     // Emission of the models' glowing surfaces (docs/3d-models.md "Emission"): the time of day's lamp
     // strength (render::SceneLight::lamps; 0 = none, Day + Classic) and the effect clock (s) for pulses.
     float lamps = 0;
+    bool unitClarity = false, metalContrast = false;
+    int graphicsLoad = 0;
     double time = 0;
     // Building life (docs/3d-mode.md "Building life"; Reimagined + Modern effects): spinning parts by node name,
     // the idle turrets' scan. frameDt = real seconds since the last frame (frozen while the game is paused).
@@ -331,6 +333,7 @@ public:
         // Settings "Sun shadows": a real shadow map (terrain, rocks and models cast; everything
         // receives); false = the baked heightfield shadows of stage 1.
         bool shadowMap = true;
+        int graphicsLoad = 0;
         // Settings "Reimagined (experimental)" (docs/3d-mode.md "Reimagined"): with the faithful terrain taller
         // cliffs, a lower sun, procedural terrain detail; with Modern effects the cinematic particles
         // (render3d/cinematic_fx.*).
@@ -366,6 +369,7 @@ public:
         // ground palette, rust spice, darker models with sand dust, the filmic grade of the picture, ground
         // occlusion round buildings and under vehicles. D2K_GRADE_OFF=1 switches it off.
         bool naturalGrade = true;
+        bool unitClarity = false, metalContrast = false, casSharp = false, smaaLite = false;
         // Settings "Photo terrain" (docs/3d-mode.md "Photo terrain"; Reimagined terrain only): real photographed
         // ground (the photo terrain pack's CC0 scans) instead of the procedural detail; without the pack the
         // procedural look stays. D2K_PHOTO_OFF=1 switches it off.
@@ -471,7 +475,7 @@ public:
     // (ModelHook::fixedYaw) = the full tilt range, the yaw back at its default (the nearest whole
     // turn, so a turned camera eases back the short way). Clamps in place.
     void constrainPose(float& yaw, float& tilt) const;
-    bool yawUnlocked() const { return models_ && models_->active() && !models_->fixedYaw(); }
+    bool yawUnlocked() const { return awaitingRotatablePack_ || (models_ && models_->active() && !models_->fixedYaw()); }
     // PS1 models: the original sprite cache (no art pack) for the types without a model
     // (ModelHook::originalFallback; the session owns it), also the infantry's with Options::infantrySprites.
     // nullptr = none.
@@ -486,7 +490,8 @@ public:
     // The model's models.ini glow = blink; a building drawn as a pack sprite card: the pack's.
     int buildingGlowBlink(int buildingType) const override;
     bool wormSurfaced(int side, int unit) const override { return breaches_.surfaced(side, unit); }
-    void setModelHook(ModelHook* hook) {
+    void setModelHook(ModelHook* hook, bool awaitingRotatablePack = false) {
+        awaitingRotatablePack_ = awaitingRotatablePack;
         models_ = hook;
         if (hook) hook->setDecor(decor_);  // (decoration props: the layer outlives a model reload)
     }
@@ -524,7 +529,7 @@ private:
     void collect(const game::World& w, const Options& o);
     void addUnit(const game::World& w, const game::Unit& u, const Options& o);
     int buildingFirstFrame(const game::World& w, const game::Building& b) const;
-    void addBuilding(const game::World& w, const game::Building& b);
+    void addBuilding(const game::World& w, const game::Building& b, int viewer);
     void addFlyers(const game::World& w);
     // Shots and blasts at an aircraft (presentation only; docs/3d-mode.md "Flyers"): the simulation puts them at the
     // aircraft's 2D altitude over the plain ground, the 3D flyer is drawn higher (render3d/flight.hpp: flight ground).
@@ -550,6 +555,7 @@ private:
         Pipe pipe = kAlpha;
         bool billboard = false;  // camera-facing: the whole quad at the depth of `anchor`
         bool air = false;        // a flyer's card: sprite_fs keeps the lamps below it off its top
+        unsigned char infantryRole = 0;
         Vec3 c[4];               // corners: top-left, top-right, bottom-left, bottom-right
         Vec3 anchor;             // billboards: depth anchor
         Vec3 s[4];               // per corner: the world point whose sun shadow applies
@@ -707,6 +713,8 @@ private:
     void addHeadlightBeams(const render::SceneLights& l, float strength, double time);
     // Weld flashes at the building models' fx_weld anchors while they work (render/weld_fx.hpp).
     void addWeldFlashes(const game::World& w);
+    SDL_Texture* stormEye_ = nullptr;
+    bool triedStormEye_ = false;
     SDL_Texture* weldTex_ = nullptr;
     const render::EffectAnchors* packAnchors_ = nullptr;  // this frame's Options::packAnchors
     std::vector<render::EffectAnchor> weldTmp_;
@@ -790,6 +798,7 @@ private:
     int tw_ = 0, th_ = 0;
     int rw_ = 0, rh_ = 0;        // the part of the targets this frame renders (renderScale)
 
+    bool awaitingRotatablePack_ = false;
     ModelHook* models_ = nullptr;
     const render::VehicleMotion* vm_ = nullptr;
     const game::World* frameWorld_ = nullptr;  // the world collect() is drawing
@@ -882,6 +891,17 @@ private:
     // screen-space culls of prepareFrame (billboards, decals, tracks, lights, the shadow fit) - and in NDC x.
     float cullMarginPx_ = 0, cullMarginNdc_ = 0;
 public:
+    // A load may move the game clock forward or leave it unchanged.
+    // Discard transient battle state even then, retaining the GPU resources.
+    void resetMissionEffects() {
+        if (cine_) cine_->reset();
+        wrecks_.reset();
+        breachLights_.clear();
+        cineLights_.clear();
+        lightCand_.clear();
+        gridLights_.clear();
+        lightsU_.clear();
+    }
     int lastCinematicParticles() const { return cine_ ? cine_->count() : 0; }
 private:
 };

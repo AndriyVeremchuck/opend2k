@@ -45,6 +45,8 @@ float Wrecks::rnd() {
 }
 
 void Wrecks::reset() {
+    lastTick_ = serial_ = 0;
+    rng_ = 0x9E3779B9u;
     for (Hulk& h : hulks_) h.used = false;
     count_ = 0;
     stall_ = 0;

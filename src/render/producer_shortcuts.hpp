@@ -1,6 +1,7 @@
 #pragma once
 // Local Field orders shortcuts. All production still goes through the normal
 // order stream. A menu opened from here can target an offscreen producer.
+#include "game/captured_barracks.hpp"
 #include "render/production_menu.hpp"
 
 #include <algorithm>
@@ -96,7 +97,7 @@ struct ProducerStrip {
             return -1;
         }
         if (!list && tile.unit >= 0 && w.canProduceAt(side, tile.unit, tile.site.id) &&
-            (w.factoryQueues() || w.primaryProducer(side, tile.unit) == tile.site.id)) {
+            (game::privateLine(w, side, tile.site.id) || w.primaryProducer(side, tile.unit) == tile.site.id)) {
             for (const auto& opt : w.buildableUnits(side))
                 if (opt.type == tile.unit) {
                     if (open.id != tile.site.id) open = {};
@@ -136,6 +137,8 @@ struct ProducerStrip {
                     })) sites.push_back(id);
             }
         } else {
+            for (int id = s.firstBuilding; id >= 0; id = s.nextObject(id))
+                if (game::trophyBarracks(w, side, id)) sites.push_back(id);
             // Shared production gets a single shortcut per actual primary.
             for (const auto& opt : options) {
                 if (game::isPalacePower(w.rules().templates->bin.units[opt.type].specialBehavior)) continue;
@@ -171,10 +174,10 @@ struct ProducerStrip {
             tile.area = {dock.x + (j % cols) * (width + gap), dock.y + (j / cols) * (height + gap), width, height};
             tile.icon = w.rules().templates->firstBuildingIconFrame + b.type;
             auto accepts = [&](int type) {
-                return w.canProduceAt(side, type, id) && (w.factoryQueues() || primary(type) == id);
+                return w.canProduceAt(side, type, id) && (game::privateLine(w, side, id) || primary(type) == id);
             };
             for (const auto& q : active) {
-                if (w.factoryQueues() ? q.factory == id : accepts(q.type)) {
+                if (game::privateLine(w, side, id) ? q.factory == id : q.factory == game::kNoIndex && accepts(q.type)) {
                     tile.queue = q;
                     tile.unit = q.type;
                     tile.count = 1;
@@ -186,14 +189,14 @@ struct ProducerStrip {
                     if (h.site.matches(b)) tile.unit = h.unit;
             auto add = [&](const auto& runs) {
                 for (const auto& run : runs) {
-                    if (!w.factoryQueues() && !accepts(run.type)) continue;
+                    if (!game::privateLine(w, side, id) && !accepts(run.type)) continue;
                     if (run.repeating()) {
                         tile.infinite = true;
                         if (run.type == tile.unit) ++tile.repeats;
                     } else tile.count += run.remaining;
                 }
             };
-            if (w.factoryQueues()) {
+            if (game::privateLine(w, side, id)) {
                 for (const auto& line : w.factoryLines(side))
                     if (line.factory == id) add(line.runs);
             } else add(s.autoQueue);

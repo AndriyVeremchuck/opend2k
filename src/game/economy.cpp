@@ -35,6 +35,14 @@ constexpr std::uint32_t kLeaving = 0x4000;    // done: fly off the map
 // Credits
 
 // FUN_0046c720 "Spend": spice is used before cash; the change goes into the drips.
+bool World::spendForProduction(int side, int amount) {
+    const auto& s = sides_[side];
+    const int reserve = reservedCredits(side);
+    if (reserve && amount > 0 && std::int64_t(s.cash) + s.cashDrip + s.spice + s.spiceDrip < amount + std::int64_t(reserve))
+        return false;
+    return spend(side, amount);
+}
+
 bool World::spend(int side, std::int32_t amount) {
     Side& s = sides_[side];
     const std::int32_t sd = s.spiceDrip, sr = s.spice;
@@ -115,6 +123,38 @@ void World::updateStorage() {
 // Power: FUN_0044aae0 calls FUN_0046ca00 for all sides, then plays the local player's
 // power-down / power-up / radar-online sounds.
 
+// Allocate real generation to turrets before industry. The original
+// 200/200 smoothing term is not a power source. Buildings are linked in
+// deterministic order. A disabled or unaffordable turret reserves nothing.
+int World::allocatedDefence(int side, int wanted) const {
+    const auto& s = sides_[side];
+    if (!basePlan_.defencePower || basePlan_.owner != side || side != mySide() ||
+        s.powerPercent >= 100 || s.powerOutput <= 200) return 0;
+    int used = 0;
+    for (int i = s.firstBuilding; i >= 0; i = s.nextObject(i)) {
+        const auto& b = s.buildings[i];
+        const auto& t = buildingTemplate(b);
+        if (!t.actLikeTurret || !t.requireEnoughPower || b.health <= 0 || b.state == 17 ||
+            (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup))) continue;
+        const int need = std::max(0, int(t.powerConsumption));
+        if (need + used > int(s.powerOutput) - 200) continue;
+        if (wanted == i) return 1;
+        used += need;
+    }
+    return wanted == kNoIndex ? used : 0;
+}
+
+bool World::turretPowered(const Building& b) const {
+    return sides_[b.side].powerPercent >= 100 || allocatedDefence(b.side, b.index) != 0;
+}
+
+int World::productionPower(int side) const {
+    const auto& s = sides_[side];
+    const int used = allocatedDefence(side, kNoIndex);
+    return used && int(s.powerDemand) > used ?
+        100 * (int(s.powerOutput) - used) / (int(s.powerDemand) - used) : int(s.powerPercent);
+}
+
 void World::updatePower() {
     for (auto& s : sides_) {
         s.powerOutput = s.powerDemand = s.powerPercent = 0;
@@ -175,8 +215,13 @@ void World::updateBuildingRepair() {
     const std::int32_t v = static_cast<std::int32_t>(vars().buildingRepairValue);
     for (int i = s.firstBuilding; i != -1; i = s.nextObject(i)) {
         Building& b = s.buildings[i];
-        if (!(b.flags & building_flags::kRepairing)) continue;
         const auto& t = buildingTemplate(b);
+        if (basePlan_.autoRepair && sideId == basePlan_.owner && sideId == mySide() &&
+            b.health > 0 && b.state != 17 && !(b.flags & (building_flags::kSelling |
+            building_flags::kSold | building_flags::kBuildup)) && repairable(b) &&
+            std::int64_t(b.health) * 10 < std::int64_t(t.hitPoints) * 7)
+            b.flags |= building_flags::kRepairing;
+        if (!(b.flags & building_flags::kRepairing)) continue;
         if (b.health < static_cast<std::int32_t>(t.hitPoints)) {
             const std::uint32_t cost = buildingCost(b.type, 0, sideId);
             std::uint32_t amount = ((cost * static_cast<std::uint32_t>(v)) >> 1) / t.hitPoints;
@@ -191,7 +236,10 @@ void World::updateBuildingRepair() {
             if (static_cast<std::uint32_t>(s.cash + s.spice) < amount) {
                 b.flags &= ~building_flags::kRepairing;
             } else {
-                spend(sideId, static_cast<std::int32_t>(amount));  // ("DoRepairs") result ignored
+                // The local ledger includes other debits this tick. A repair
+                // that could not be paid must not restore health for free.
+                const bool paid = spend(sideId, static_cast<std::int32_t>(amount));
+                if (!paid && towerBonus_) continue;
                 b.health += heal;
                 if (static_cast<std::int32_t>(t.hitPoints) <= b.health) {
                     b.health = static_cast<std::int32_t>(t.hitPoints);
@@ -247,7 +295,7 @@ Building* World::nearestBuildingWithBehaviour(int x, int y, int side, int beh, i
         const auto& t = buildingTemplate(b);
         if (t.specialBehavior != beh) continue;
         if (operationalOnly && (!b.alive || b.health <= 0 || b.state == 17 ||
-                                (b.flags & (building_flags::kSelling | building_flags::kBuildup)))) continue;
+                                (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup)))) continue;
         const int d = std::abs(coords().t8(b.maxY) - coords().t8(y)) + std::abs(coords().t8(b.maxX) - coords().t8(x));
         if (static_cast<std::uint16_t>(d) < static_cast<std::uint16_t>(bestD)) {
             ox = coords().t8(b.tileX + t.exitPoint1X);
@@ -271,6 +319,26 @@ void World::refineryDock(const Building& b, int& x, int& y) const {
 // test compares against the already updated position.
 bool World::betterSpiceNearby(int& x, int& y) const {
     const std::uint32_t lvl = cell(x, y).flags & kSpiceMask;
+    // In local games, enriched spice (levels 5..7) is itself harvestable.
+    // Never bounce between equally rich cells or wait on an occupied one.
+    // Keep the original scan for network/replay compatibility.
+    if (towerBonus_ && !multiplayer()) {
+        if (lvl >= 0x300000) return false;
+        int best = 2, bx = x, by = y;
+        for (int yy = std::max(0, y - 1); yy <= std::min(height_ - 1, y + 1); ++yy) {
+            for (int xx = std::max(0, x - 1); xx <= std::min(width_ - 1, x + 1); ++xx) {
+                const auto& c = cell(xx, yy);
+                if (c.spice() <= best || (c.flags & (kOccupied | kDriveOn)) != kDriveOn) continue;
+                best = c.spice();
+                bx = xx;
+                by = yy;
+            }
+        }
+        if (best == 2) return false;
+        x = bx;
+        y = by;
+        return true;
+    }
     if (lvl == 0x300000 || lvl == 0x400000) return false;
     const int x0 = std::max(x - 1, 0), x1 = std::min(x + 2, width_);
     const int y0 = std::max(y - 1, 0), y1 = std::min(y + 2, height_);
@@ -340,8 +408,24 @@ void World::updateIdleHarvesters() {
 // units/buildings) nearest to it; ties go to the one nearest to the refinery. Quirk: the
 // refinery tile comes from PosY, which includes the art height offset.
 bool World::findNearestSpice(const Unit& u, int& ox, int& oy) {
-    const int rx = coords().t8(u.rememberX), ry = coords().t8(u.rememberY);
-    if (inBounds(rx, ry) && (cell(rx, ry).flags & kSpiceMask)) {
+    int rx = coords().t8(u.rememberX), ry = coords().t8(u.rememberY);
+    // Consult the refinery order at the next search, never interrupt a
+    // loaded truck. A depleted tile falls back to its closest remaining field.
+    bool directed = false;
+    if (basePlan_.owner == u.side && u.side == mySide()) {
+        for (const auto& p : basePlan_.fields) {
+            if (p.index != u.refineryIndex) continue;
+            const auto* b = building(u.side, p.index);
+            if (!b || b->timeAdded != p.built || b->health <= 0 ||
+                buildingTemplate(*b).specialBehavior != building_behaviour::kRefinery) continue;
+            rx = p.x;
+            ry = p.y;
+            directed = true;
+            break;
+        }
+    }
+    if (inBounds(rx, ry) && (cell(rx, ry).flags & kSpiceMask) &&
+        (!directed || !(cell(rx, ry).flags & kOccupied))) {
         ox = rx;
         oy = ry;
         return true;
@@ -357,7 +441,8 @@ bool World::findNearestSpice(const Unit& u, int& ox, int& oy) {
         for (int x = 0; x < width_; ++x) {
             const std::uint32_t f = cell(x, y).flags;
             if (!(f & kSpiceMask) || (f & kOccupied)) continue;
-            const int d = std::abs(ry - y) + std::abs(rx - x);
+            const int d = std::abs(ry - y) + std::abs(rx - x) -
+                (towerBonus_ && !multiplayer() && (f & kSpiceMask)>=0x600000 ? 5 : 0);
             const int tie = std::abs(refX - x) + std::abs(refY - y);
             if (d < best || (d == best && tie < bestTie)) {
                 best = d;
@@ -534,7 +619,8 @@ void World::updateHarvesting(Unit& u) {
         break;
     case 4: c.flags = rest | 0x300000; c.tile = kThickSpiceTile; break;
     case 5: c.flags = rest | 0x400000; c.tile = kThickSpiceTile; break;
-    default: c.flags = rest | 0x200000; c.tile = kThickSpiceTile; break;  // 6, 7 -> 2 (quirk)
+    default: c.flags = rest | (towerBonus_ && !multiplayer() ? lvl-0x100000 : 0x200000);
+        c.tile = kThickSpiceTile; break;
     }
     updateSpiceInRegion(u.blockFromX - 1, u.blockFromY - 1, u.blockFromX + 2, u.blockFromY + 2);
     u.animDelay = static_cast<std::uint8_t>(vars().harvestLoadSpiceDelay);
@@ -596,7 +682,7 @@ void World::updateEnteringRefinery(Unit& u) {
         int dx = 0, dy = 0;
         refineryDock(*r, dx, dy);
         if (u.blockFromX == dx && u.blockFromY == dy) {
-            if (!rotateBody(u, 12)) {  // face south-east, then play the docking animation
+            if (!rotateBody(u, (12 + 8 * r->turns) & 31)) {  // face the rotated dock
                 if (u.animDelay == 0) {
                     u.animDelay = 5;
                     u.animFrame = static_cast<std::uint8_t>(u.animFrame + 1);
@@ -763,6 +849,95 @@ void World::updatePickupQueue(Side& s) {
 // =======================================================================================
 // Deliveries (free harvester of a new refinery, reinforcements)
 
+void World::sendAtreidesWave() {
+    auto& side = sides_[0];
+    for (auto& d : side.deliveries) {
+        if (d.active) continue;
+        // Drop on the open approach west of the original barracks.
+        const int pad = width_ == 74 ? 5 : 0;
+        int x = 47 + pad, y = 53 + pad;
+        if (atreidesSeven_) {
+            // Prefer the living yard; otherwise use another surviving building.
+            int anchor=-1;
+            for (int i=side.firstBuilding;i>=0;i=side.nextObject(i)) {
+                const auto& b=side.buildings[i];
+                if (!b.alive || b.health<=0 || b.state==17 || (b.flags & (building_flags::kSold|building_flags::kSelling))) continue;
+                const auto kind=buildingTemplate(b).specialBehavior;
+                if (kind==building_behaviour::kWall || kind==building_behaviour::kConcrete) continue;
+                anchor=i;
+                if (kind==building_behaviour::kConstructionYard) break;
+            }
+            if (anchor >= 0) {
+                const auto& base = side.buildings[anchor];
+                x = (base.tileX + base.maxX) / 2;
+                y = std::min(height_ - 2, base.maxY + 3);
+            } else {
+                // If the base is lost but the mission is still active, deploy
+                // beside the remaining ground force. Prefer an undeployed MCV.
+                const Unit* column = nullptr;
+                for (int j = side.firstUnit; j >= 0; j = side.nextObject(j)) {
+                    const auto& u = side.units[j];
+                    if (!u.alive || u.health <= 0 || u.state == UnitState::Dead ||
+                        (u.flags & (unit_flags::kFlying | unit_flags::kCarried)) ||
+                        !inBounds(u.blockToX, u.blockToY)) continue;
+                    column = &u;
+                    if (unitTemplate(u).specialBehavior == behaviour::kMcv) break;
+                }
+                if (!column) return;
+                x = column->blockToX;
+                y = std::min(height_ - 2, column->blockToY + 3);
+            }
+        }
+        if (!nearestFreeTile(x,y,atreidesSeven_ ? 16 : 8)) return;
+        const auto& bin = rules_.templates->bin;
+        auto findType = [&](const char* name) {
+            for (int i=0; i<bin.unitCount; ++i)
+                if (std::string_view(bin.unitNames[i]) == name) return i;
+            return -1;
+        };
+        const int rifle=findType("LIGHT INF"), rocket=findType("TROOPER");
+        const int tank=findType("ATREIDES COMBAT TANK"), quad=findType("QUAD");
+        if (rifle<0 || rocket<0 || tank<0 || quad<0) return;
+        if (atreidesSeven_) {
+            // Draw only after reserving a free slot and finding an approach.
+            // Choose two escorts without replacement, or a mixed rifle section.
+            int escorts[]={findType("TRIKE"),quad,findType("SIEGE TANK"),findType("MISSILE TANK")};
+            const int mortar=findType("THUMPER");
+            if (escorts[0]<0 || escorts[2]<0 || escorts[3]<0 || mortar<0) return;
+            Random wave(rng_.seed() ^ (gameTicks_*0x9e3779b9u));
+            const bool foot=(wave.next()&1)!=0;
+            d=Delivery{};
+            queueDelivery(side,x,y,foot ? rifle : tank,1,0);
+            if (foot) {
+                d.units[1]=std::uint8_t(rocket);
+                int mortars=0;
+                for (int j=2;j<10;++j) {
+                    const int roll=wave.next()%10;
+                    const int type=roll<5 ? rifle : roll<9 || mortars>=2 ? rocket : mortar;
+                    if (type==mortar) ++mortars;
+                    d.units[j]=std::uint8_t(type);
+                }
+                d.units[10]=0xff;
+            } else {
+                std::swap(escorts[0],escorts[wave.next()%4]);
+                d.units[1]=std::uint8_t(escorts[0]);
+                d.units[2]=std::uint8_t(escorts[1+wave.next()%3]);
+                d.units[3]=0xff;
+            }
+            --atreidesDrops_;
+            return;
+        }
+        const bool infantry = (rng_.next() & 1) != 0;
+        d = Delivery{};
+        queueDelivery(side,x,y,infantry ? rifle : tank,1,0);
+        d.units[1] = static_cast<std::uint8_t>(infantry ? rifle : quad);
+        if (infantry) d.units[2] = d.units[3] = d.units[4] = static_cast<std::uint8_t>(rocket);
+        d.units[infantry ? 5 : 2] = 0xff;
+        --atreidesDrops_;
+        return;
+    }
+}
+
 void World::queueDelivery(Side& s, int x, int y, int unitType, int type, int deployAction) {
     int i = 0;
     while (i < 10 && s.deliveries[i].active) ++i;
@@ -771,6 +946,7 @@ void World::queueDelivery(Side& s, int x, int y, int unitType, int type, int dep
     d.veteranDrop = false;
     d.active = true;
     d.started = false;
+    palaceTargets_[s.id][i] = 0;
     d.x = coords().t8(x);
     d.y = coords().t8(y);
     d.time = gameTicks_;
@@ -866,7 +1042,15 @@ void World::updateDeliveries(Side& s) {
         if (d.type == 1) {
             idx = addUnit(s.id, static_cast<std::uint8_t>(T.groupIds[group_ids::kCarryall]), coords().off8(ex),
                           coords().off8(ey), coords().off8(ex), coords().off8(ey), 0, 0);
-            if (idx < 0) return;
+            if (idx < 0) {
+                // A full pool did not launch a carryall. Keep the payload
+                // pending and allow a retry when space becomes available.
+                if (atreidesSeven_ && s.id == mySide()) {
+                    d.started = false;
+                    d.time = gameTicks_ + 64;
+                }
+                return;
+            }
             --s.carryallCount;  // delivery carryalls are not counted
             Unit& c = s.units[idx];
             --s.unitsBuilt;
@@ -883,7 +1067,7 @@ void World::updateDeliveries(Side& s) {
             const int frigate = static_cast<std::uint8_t>(T.groupIds[group_ids::kFrigate]);
             // (Not original, "Starport order limit: 6 per starport": the loads of one purchase fly at the same time,
             // each to its own starport; a new purchase waits for all of them, starportFrigateBusy.)
-            if (s.unitsExistPerType[frigate] != 0 && !starportPerStarport()) {
+            if (s.unitsExistPerType[frigate] != 0 && !starportPerStarport() && !independentPorts()) {
                 d.started = false;
                 continue;
             }
@@ -994,9 +1178,11 @@ bool World::carryallDrop(Unit& c) {
     // Easy difficulty: every second unit of an enemy delivery is skipped.
     if (!(sideDifficulty(c.side) == 0 && (k & 1) && hostileToHuman(c.side))) {
         int lx = x, ly = y;
-        if (starportRetry_ && type == 2 && gameTicks_ < d.time) return true;
+        const bool retry = (starportRetry_ && type == 2) ||
+                           (atreidesSeven_ && type == 1 && c.side == mySide());
+        if (retry && gameTicks_ < d.time) return true;
         const int idx = addUnit(c.side, d.units[k], x, y, x, y, 0, 0);
-        if (starportRetry_ && idx < 0 && type == 2) {
+        if (retry && idx < 0) {
             d.time = gameTicks_ + 64;  // retry the same cargo item after a slot becomes available
             return true;
         }
@@ -1011,17 +1197,34 @@ bool World::carryallDrop(Unit& c) {
                 v.oldState = UnitState::MovingToHarvest;
                 if (type == 2) {
                     v.refineryIndex = getRefineryIndex(c.side);
-                } else if (Building* r = nearestBuildingWithBehaviour(lx, ly, c.side, building_behaviour::kRefinery, lx, ly)) {
-                    v.refineryIndex = r->index;
+                } else {
+                    // A blocked landing may move the carryall to a neighbouring
+                    // cell. Prefer the requested dock to the closest corner.
+                    Building* plant = nullptr;
+                    if (!multiplayer() && c.side == mySide() && d.deployAction == 4) {
+                        for (int i=s.firstBuilding; i>=0; i=s.nextObject(i)) {
+                            auto& b=s.buildings[i];
+                            if (b.health<=0 || b.state==17 || buildingTemplate(b).specialBehavior!=building_behaviour::kRefinery) continue;
+                            int dx,dy;
+                            refineryDock(b,dx,dy);
+                            if (dx==d.x && dy==d.y) { plant=&b; break; }
+                        }
+                    }
+                    if (!plant) plant=nearestBuildingWithBehaviour(lx, ly, c.side, building_behaviour::kRefinery, lx, ly);
+                    if (plant) v.refineryIndex=plant->index;
                 }
             } else {
                 v.oldState = UnitState::Idle;
             }
             if (type == 2) {
                 if (beh != behaviour::kCarryall) unitAdjustState(v, UnitState::LeavingRepairPad);
-                if (const Building* sp = building(c.side, s.primaryBuilding[7])) rallyUnitLeft(c.side, idx, *sp);  // not original
+                if (const Building* sp = building(c.side, frigateStarport(s, d))) rallyUnitLeft(c.side, idx, *sp);  // not original
             } else {
-                findDriveOnTileNear(c.side, lx, ly);
+                const int flag = palaceTargets_[c.side][di] - 1;
+                if (flag >= 0 && rallyPointsEnabled && !multiplayer()) {
+                    lx = flag % width_;
+                    ly = flag / width_;
+                } else findDriveOnTileNear(c.side, lx, ly);
                 v.targetX = lx;
                 v.targetY = ly;
                 unitAdjustState(v, UnitState::Moving);
@@ -1118,7 +1321,43 @@ bool World::flyUnit(Unit& u, bool hover) {
         if (beh == behaviour::kOrnithopter) {
             if (d2 < 0x20) {
                 if (d2 < 0x10 && (gameTicks_ & 7) == 0 && u.byte29 != 0) {
-                    addBullet(u.side, t.primaryWeapon, 0, u.index, pxX, pxY, pxX, pxY, kNoIndex, -1);
+                    // Keep the twelve release slots (including partially flown saves).
+                    // Atreides alternate single and paired drops, 18 bombs per plane.
+                    const bool spread = !multiplayer() && sides_[u.side].house == 0 &&
+                                        t.primaryWeapon >= 0 && (weapon(t.primaryWeapon).flags & weapon_flags::kFalling);
+                    const int count = spread && !(u.byte29 & 1) ? 2 : 1;
+                    for (int j = 0; j < count; ++j) {
+                        const int shot = addBullet(u.side, t.primaryWeapon, 0, u.index, pxX, pxY, pxX, pxY, kNoIndex, -1);
+                        if (!spread || shot < 0) continue;
+                        // Falling bombs land at their actual position. Drift across the
+                        // heading by about half a tile over the 60-pixel descent.
+                        auto& b = sides_[u.side].bullets[shot];
+                        const int wing = ((u.index + u.byte29 / 2 + j) & 1) ? 1 : -1;
+                        const int mag = count == 2 ? 20 : 13;
+                        b.speedX = wing * cosTable(u.facing & 31, mag);
+                        b.speedY = wing * sinTable(u.facing & 31, mag);
+                        // Only newly launched formations have a numbered wing.
+                        // A legacy sortie already in flight finishes under the old rules.
+                        const bool four = u.stepTargetY >= -8 && u.stepTargetY <= -5;
+                        if ((four || (u.stepTargetY <= -1 && u.stepTargetY >= -3)) && u.byte29 <= 12 &&
+                            inBounds(ttx, tty) && !(b.flags & (weapon_flags::kHoming | weapon_flags::kRangeLimited))) {
+                            const int slot = 12 - u.byte29;
+                            const int drop = (slot / 2) * 3 + (slot % 2 ? 2 : j);
+                            b.flags |= weapon_flags::kRaidShare;
+                            b.targetX = ttx * 32 + 16;
+                            b.targetY = tty * 32 + 16;
+                            // Falling flight reads speedX/Y, never the homing speed.
+                            b.speed = static_cast<std::uint32_t>(u.stepTargetX);
+                            // Disjoint ordnance ranges preserve both old aircraft and falling bombs.
+                            const int wingId = (four ? -5 : -1) - u.stepTargetY;
+                            b.byte1B = static_cast<std::uint8_t>((four ? 64 : 0) + wingId * 18 + drop);
+                        }
+                    }
+                    if (!multiplayer() && u.byte29 == 12 && extUi_.strikeX < 0) {
+                        extUi_.strikeX = ttx;
+                        extUi_.strikeY = tty;
+                        extUi_.strikeSide = u.side;
+                    }
                     --u.byte29;
                 }
                 noTurn = true;
@@ -1134,6 +1373,8 @@ bool World::flyUnit(Unit& u, bool hover) {
         u.flags |= 0x400;
     }
     u.speed = spd;
+    // Reduce translation only. Do not compound the speed penalty every tick.
+    if (dustStorm() && beh!=behaviour::kDeathHand && spd>0) spd-=spd/4;
     if (!noTurn) rotateFlyerBody(u, u.facingTurret);
     const int idx = (u.facing & 31) * kSinCosMags + static_cast<int>((spd & 0x7ffffff) >> 11);
     u.posX += sinTableFlat(idx);
@@ -1238,10 +1479,10 @@ void World::updateFlyingDown(Unit& u) {
                 if (!carryallDrop(u)) {
                     // ("6 per starport", not original: only once the purchase's last load is down.)
                     if (unitTemplate(u).specialBehavior == behaviour::kFrigate &&
-                        (!starportPerStarport() ||
+                        ((!starportPerStarport() && !independentPorts()) ||
                          std::none_of(s.deliveries.begin(), s.deliveries.end(), [](const Delivery& o) { return o.active && o.type == 2; }))) {
                         s.starportFrigateBusy = false;  // the starport takes orders again
-                        s.starportSpent = 0;            // CSide__ClearStarportBusy 0x46eaf0
+                        if (!independentPorts()) s.starportSpent = 0;  // CSide__ClearStarportBusy 0x46eaf0
                     }
                     unitAdjustState(u, UnitState::FlyingUp);
                     u.flags = (u.flags & ~0x300u) | kLeaving;
@@ -1411,6 +1652,44 @@ void World::updateImperialTribute(Side& s) {
 // ModelStarportPick 0x456fd0 (order 0x29): at most 6 units per order, 5 of a type, from the
 // stock; the price is paid now (LOWMONEY when it cannot be). "Starport order limit" (not original):
 // starportOrderCap(side) instead of 6 (10 / 15 / 20 / 40 = Unlimited, 6 per starport).
+void World::desertEconomy() {
+    // Concentrate one existing seam near the contested centre. Never add spice
+    // to empty maps, rock, impassable terrain or scripted no-spice missions.
+    if (gameTicks_==1 && !rulesExt().infiniteSpice) {
+        int cx=-1,cy=-1,dist=width_+height_;
+        for(int y=1;y<height_-1;++y) for(int x=1;x<width_-1;++x) {
+            const auto f=cell(x,y).flags;
+            const int d=std::abs(x-width_/2)+std::abs(y-height_/2);
+            if ((f & kSpiceMask) && !(f & kOccupied) && (f & kDriveOn) && d<dist) {
+                cx=x;cy=y;dist=d;
+            }
+        }
+        if (cx>=0) for(int y=cy-1;y<=cy+1;++y) for(int x=cx-1;x<=cx+1;++x) {
+            auto& c=cell(x,y);
+            if ((c.flags & kSpiceMask) && !(c.flags & kOccupied) && (c.flags & kDriveOn)) {
+                c.flags|=kSpiceMask;
+                c.tile=kThickSpiceTile;
+            }
+        }
+    }
+    for(size_t j=0;j<salvage_.size();) {
+        bool remove=int(gameTicks_-std::uint32_t(salvage_[j+3]))>=0;
+        for(auto& s:sides_) {
+            if (remove) break;
+            for(int i=s.firstUnit;i>=0;i=s.nextObject(i)) {
+                const auto& u=s.units[i];
+                if (u.health<=0 || (u.flags & kExcluded) || unitTemplate(u).specialBehavior!=behaviour::kEngineer ||
+                    std::abs(u.blockFromX-salvage_[j])>1 || std::abs(u.blockFromY-salvage_[j+1])>1) continue;
+                returnCredits(s.id,salvage_[j+2]);
+                remove=true;
+                break;
+            }
+        }
+        if (remove) salvage_.erase(salvage_.begin()+j,salvage_.begin()+j+4);
+        else j+=4;
+    }
+}
+
 void World::starportPick(int side, int type) {
     Side& s = sides_[side & 7];
     std::uint32_t total = 0;
@@ -1423,7 +1702,7 @@ void World::starportPick(int side, int type) {
     type &= 0xffff;
     if (type >= formats::kMaxUnitTypes) return;
     if (total >= static_cast<std::uint32_t>(starportOrderCap(side)) || s.starportStock[type] == 0 || static_cast<std::uint32_t>(s.starportOrdered[type]) >= 5) return;
-    if (!spend(side, s.starportPrice[type])) {
+    if (!spendForProduction(side, s.starportPrice[type])) {
         mentat(side, "LOWMONEY", true);
         return;
     }
@@ -1461,6 +1740,13 @@ void World::starportPurchase(int side) {
     d.active = true;
     d.started = false;
     d.x = d.y = 0;
+    if (independentPorts()) {
+        d.active = false;
+        const int port = freePort(s, true);
+        if (port == kNoIndex) return;
+        d.active = true;
+        d.x = port + 1;
+    }
     d.time = starportDelay(side) + gameTicks_;
     d.type = 2;
     int n = 0;
@@ -1475,8 +1761,14 @@ void World::starportPurchase(int side) {
         d.active = false;
         return;
     }
+    // Type 2 uses x as the assigned port and has no drop coordinate.
+    // Keep the booked amount with this flight, separate from the next cart.
+    if (independentPorts()) {
+        d.y = s.starportSpent;
+        s.starportSpent = 0;
+    }
     s.starportFrigateBusy = true;
-    if (starportPerStarport() && n > 6) splitStarportPurchase(s, i, n);
+    if (!independentPorts() && starportPerStarport() && n > 6) splitStarportPurchase(s, i, n);
 }
 
 // Not original ("Starport order limit: 6 per starport", 0.0.7, after Duke Falcon's request, forum.dune2k.com): the
@@ -1519,7 +1811,7 @@ void World::splitStarportPurchase(Side& s, int first, int n) {
 // load was given (Delivery::x - 1) while it still stands, else the primary.
 int World::frigateStarport(const Side& s, const Delivery& d) const {
     const int primary = s.primaryBuilding[7];
-    if (!starportPerStarport() || d.type != 2 || d.x <= 0 || primary == kNoIndex) return primary;
+    if ((!starportPerStarport() && !independentPorts()) || d.type != 2 || d.x <= 0 || primary == kNoIndex) return primary;
     const int b = d.x - 1;
     if (b >= static_cast<int>(s.buildings.size())) return primary;
     const Building& sp = s.buildings[static_cast<std::size_t>(b)];
@@ -1540,6 +1832,7 @@ int World::starportCount(int side) const {
 // The most units one starport order may hold: the original 6, the rule's 10 / 15 / 20, Unlimited = 40, or 6 per
 // starport the side owns (at most 40).
 int World::starportOrderCap(int side) const {
+    if (independentPorts() && starportPerStarport()) return 6;
     if (starportOrderLimit_ == kStarportPerStarport) return std::clamp(6 * starportCount(side), 6, kStarportUnlimitedCap);
     return starportOrderLimit_ <= 0 ? kStarportUnlimitedCap : std::min(starportOrderLimit_, kStarportUnlimitedCap);
 }
@@ -1567,8 +1860,14 @@ bool World::starportRefund(Side& s) {  // CSide__ReturnMoneyFromStarportOrder 0x
 void World::starportLost(Side& s) {
     s.starportFrigateBusy = false;
     starportRefund(s);
-    for (auto& d : s.deliveries)
-        if (d.type == 2) d.active = false;
+    if (independentPorts()) s.starportOrdered.fill(0);
+    for (auto& d : s.deliveries) {
+        if (d.type != 2 || !d.active) continue;
+        // Once unloading starts the purchase has been delivered to the port.
+        if (independentPorts() && d.y > 0 && d.units[0] != 0xfe)
+            returnCredits(s.id, d.y);
+        d.active = false;
+    }
 }
 
 // FUN_0046def0 (local player): "frigate arriving" countdown FRIGATEIN5..2 by the time left,
@@ -1589,7 +1888,26 @@ void World::frigateSpeech(Side& s, const Delivery& d) {
 // Starport UI API (queries + order generation with the UI-side filters)
 
 bool World::starportOpen(int side) const { return side >= 0 && side < kMaxSides && sides_[side].primaryBuilding[7] != kNoIndex; }
-bool World::starportBusy(int side) const { return side >= 0 && side < kMaxSides && sides_[side].starportFrigateBusy; }
+int World::freePort(const Side& s, bool selection) const {
+    int first = kNoIndex;
+    for (int i=s.firstBuilding; i>=0; i=s.nextObject(i)) {
+        const auto& b=s.buildings[i];
+        if (b.state==17 || b.health<=0 || !b.alive || buildingTemplate(b).specialBehavior!=building_behaviour::kStarport ||
+            (b.flags & (building_flags::kBuildup | building_flags::kSelling | building_flags::kSold))) continue;
+        const bool busy=std::any_of(s.deliveries.begin(),s.deliveries.end(),[&](const Delivery& d){
+            return d.active && d.type==2 && frigateStarport(s,d)==i;
+        });
+        if (selection && b.selected) return busy ? kNoIndex : i;
+        if (!busy && (first==kNoIndex || i==s.primaryBuilding[7])) first=i;
+    }
+    return first;
+}
+
+bool World::starportBusy(int side) const {
+    if (side < 0 || side >= kMaxSides) return false;
+    const auto& s=sides_[side];
+    return independentPorts() ? freePort(s,true)==kNoIndex : s.starportFrigateBusy;
+}
 
 int World::starportPickedTotal(int side) const {
     if (side < 0 || side >= kMaxSides) return 0;
@@ -1613,7 +1931,7 @@ std::vector<StarportOption> World::starportUnits(int side) const {
             o.price = s.starportPrice[t];
             o.stock = s.starportStock[t];
             o.ordered = s.starportOrdered[t];
-            o.available = o.stock != 0 && !s.starportFrigateBusy && total < starportOrderCap(side);  // (original: total <= 5)
+            o.available = o.stock != 0 && !starportBusy(side) && total < starportOrderCap(side);  // (original: total <= 5)
         }
         out.push_back(o);
     }
@@ -1625,14 +1943,14 @@ std::vector<StarportOption> World::starportUnits(int side) const {
 bool World::orderStarportPick(int side, int type) {
     if (side < 0 || side >= kMaxSides || type < 0 || type >= formats::kMaxUnitTypes) return false;
     const Side& s = sides_[side];
-    if (s.starportFrigateBusy || s.starportPurchasePending) return false;
+    if (starportBusy(side) || s.starportPurchasePending) return false;
     orders_.push_back({Order::StarportPick, side, kNoIndex, type, 0});
     return true;
 }
 
 bool World::orderStarportUnpick(int side, int type) {
     if (side < 0 || side >= kMaxSides || type < 0 || type >= formats::kMaxUnitTypes) return false;
-    if (sides_[side].starportFrigateBusy) return false;  // (0x4433a0: right click only while idle)
+    if (starportBusy(side) && !independentPorts()) return false;  // (0x4433a0: right click only while idle)
     orders_.push_back({Order::StarportUnpick, side, kNoIndex, type, 0});
     return true;
 }
@@ -1641,7 +1959,7 @@ bool World::orderStarportUnpick(int side, int type) {
 bool World::orderStarportPurchase(int side) {
     if (side < 0 || side >= kMaxSides) return false;
     Side& s = sides_[side];
-    if (s.starportPurchasePending) return false;
+    if (s.starportPurchasePending || (independentPorts() && starportBusy(side))) return false;
     bool any = false;
     for (int v : s.starportOrdered) any = any || v != 0;
     if (!any) return false;

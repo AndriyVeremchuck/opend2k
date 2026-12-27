@@ -33,12 +33,12 @@ namespace d2k::platform {
 
 namespace {
 
-// The side controlled by the local player in the movement/combat checks.
-constexpr int kPlayerSide = 0;
+
 
 // Headless combat check (part of --simtest): the player's first armed ground unit attacks the
 // nearest enemy unit; tick until something dies and log shots, hits and deaths.
 bool runCombatTest(const GameData& g) {
+    const int kPlayerSide = g.playerSide;
     using namespace d2k::game;
     World world(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
     Unit* attacker = nullptr;
@@ -142,6 +142,26 @@ int buildAndPlace(d2k::game::World& world, int type, int& px, int& py) {
     }
     const Side& me = world.sides()[kPlayerSide];
     if (!world.buildingQueue(kPlayerSide).ready || me.firstBuilding == -1) return -1;
+    // A crowded deployment zone may be blocked by our own starting army.
+    // Move it with ordinary orders before retrying placement once.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+    if (attempt) {
+        const auto& yard=me.buildings[me.firstBuilding];
+        int n=0;
+        for(int j=me.firstUnit;j>=0;j=me.nextObject(j)) {
+            const auto& u=me.units[j];
+            if (world.unitTemplate(u).primaryWeapon<0 || (u.flags & unit_flags::kFlying) ||
+                std::max(std::abs(u.blockFromX-yard.tileX),std::abs(u.blockFromY-yard.tileY))>8) continue;
+            const int dx=yard.tileX<world.width()/2 ? 1 : -1;
+            const int dy=yard.tileY<world.height()/2 ? 1 : -1;
+            world.orderMove(kPlayerSide,j,yard.tileX+dx*(8+n%4),yard.tileY+dy*(7+n/4));
+            ++n;
+        }
+        SDL_Log("simtest: clearing deployment area with %d move orders",n);
+        for(int k=0;k<550;++k)world.tick();
+        t+=550;
+        if(!world.buildingQueue(kPlayerSide).ready || me.firstBuilding<0)return -1;
+    }
     for (int r = 0; r < 14; ++r)
         for (int bi = me.firstBuilding; bi != -1; bi = me.nextObject(bi)) {
             const Building& c = me.buildings[bi];
@@ -156,6 +176,7 @@ int buildAndPlace(d2k::game::World& world, int type, int& px, int& py) {
                     return t + 1;
                 }
         }
+    }
     SDL_Log("simtest: no valid placement for building type %d near the base", type);
     return -1;
 }
@@ -167,6 +188,50 @@ int sidebarBuilding(const d2k::game::World& world, int behaviour) {
     return -1;
 }
 
+// A8 starts with a mobile construction yard. Use the player's real deploy order
+// before probing the sidebar, and fail if deployment does not produce a yard.
+static bool deployTestYard(d2k::game::World& w) {
+    using namespace d2k::game;
+    const auto& me = w.sides()[w.mySide()];
+    // Scripted starts can give control only after the introductory events.
+    for (int tick=0;tick<1500 && me.firstBuilding<0;++tick) {
+        bool hasMcv=false;
+        for (int j=me.firstUnit; j>=0; j=me.nextObject(j))
+            if (w.unitTemplate(me.units[j]).specialBehavior==behaviour::kMcv) hasMcv=true;
+        if(hasMcv || w.gameEndState()!=GameEnd::None)break;
+        w.tick();
+    }
+    if (me.firstBuilding >= 0) return true;
+    for (int i=me.firstUnit; i>=0; i=me.nextObject(i)) {
+        if (w.unitTemplate(me.units[i]).specialBehavior != behaviour::kMcv) continue;
+        const auto& mcv=me.units[i];
+        if (!w.canDeployMcv(w.mySide(),i)) {
+            bool moving=false;
+            for (int r=1;r<=24 && !moving;++r)
+                for (int dy=-r;dy<=r && !moving;++dy)
+                    for (int dx=-r;dx<=r && !moving;++dx) {
+                        const int x=mcv.blockFromX+dx,y=mcv.blockFromY+dy;
+                        if (std::max(std::abs(dx),std::abs(dy))!=r || y<2) continue;
+                        bool ok=true;
+                        for(int a=x-1;a<=x+1;++a) for(int b=y-1;b<=y+1;++b)
+                            if (!w.inBounds(a,b) || !(w.cell(a,b).flags & cell_flags::kBuildOn) ||
+                                (w.cell(a,b).flags & cell_flags::kOccupied)) ok=false;
+                        if (ok) { w.orderMove(w.mySide(),i,x,y); moving=true; }
+                    }
+            for (int n=0; moving && n<1500 && me.units[i].alive; ++n) {
+                w.tick();
+                if (!mcv.posSteps && w.canDeployMcv(w.mySide(),i)) break;
+            }
+        }
+        if (!w.orderDeploy(w.mySide(), i)) return false;
+        for (int t=0; t<250 && w.buildableBuildings(w.mySide()).empty(); ++t) w.tick();
+        SDL_Log("simtest: MCV deployment at tick %u, icons %zu", w.gameTicks(), w.buildableBuildings(w.mySide()).size());
+        return me.firstBuilding >= 0 && !w.buildableBuildings(w.mySide()).empty();
+    }
+    SDL_Log("simtest: no construction yard or MCV after opening, tick %u, end %d",w.gameTicks(),int(w.gameEndState()));
+    return false;
+}
+
 // Headless economy check (part of --simtest): run the mission and log the player's credits,
 // storage, power and harvester activity; succeeds when harvesters unload spice. Without a
 // refinery the player first builds a wind trap and a refinery (whose free harvester arrives
@@ -176,6 +241,7 @@ bool runEconomyTest(const GameData& g) {
     const int kPlayerSide = g.playerSide;
     World world(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
     const Side& me = world.sides()[kPlayerSide];
+    if (!deployTestYard(world)) return false;
     const auto e0 = world.economy(kPlayerSide);
     SDL_Log("simtest: economy: start credits %d (cash %d spice %d), storage %d", e0.credits, e0.cash, e0.spice,
             e0.storage);
@@ -248,6 +314,7 @@ bool runProductionTest(const GameData& g) {
     using namespace d2k::game;
     const int kPlayerSide = g.playerSide;
     World world(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
+    if (!deployTestYard(world)) return false;
     world.sides()[kPlayerSide].cash += 20000;  // enough for anything on the sidebar
     world.tick();
     SDL_Log("simtest: production: %zu buildings and %zu units on the sidebar, credits %d",
@@ -340,6 +407,10 @@ bool runModernTest(const GameData& g) {
     {
         auto wp = make();
         World& w = *wp;
+        // The battle below tests deaths. Here require an actual arrival,
+        // without an enemy killing the group on its way to the chosen cell.
+        for(int a=0;a<kMaxSides;++a) for(int b=0;b<kMaxSides;++b)
+            if(a!=b) w.setDiplomacy(a,b,2);
         std::vector<int> group;
         const Side& me = w.sides()[side];
         for (int i = me.firstUnit; i != -1 && group.size() < 10; i = me.nextObject(i))
@@ -382,7 +453,7 @@ bool runModernTest(const GameData& g) {
                 if (const Unit* u = w.unit(side, i); u && std::max(std::abs(u->blockFromX - bx), std::abs(u->blockFromY - by)) <= 4) ++near;
             SDL_Log("simtest: modern: %zu vehicles %d,%d -> %d,%d (%d tiles): %s after %d ticks, %d within 4 tiles of the target",
                     group.size(), sx, sy, bx, by, best, done > 0 ? "all stopped" : "STILL MOVING", done, near);
-            ok = ok && done > 0;
+            ok = ok && done > 0 && near > 0;
         }
     }
     {
@@ -423,6 +494,7 @@ bool runModernTest(const GameData& g) {
 // the battle demo orders) tick in lockstep, one with apply()/restore() between ticks; every
 // unit/bullet/explosion position and the RNG must stay identical.
 bool runMotionTest(const GameData& g) {
+    const int kPlayerSide = g.playerSide;
     using namespace d2k::game;
     World a(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
     World b(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
@@ -464,20 +536,135 @@ bool runMotionTest(const GameData& g) {
     return true;
 }
 
-int runSimTest(const GameData& g) {
+// The Guild supplies the Emperor in mission five. Exercise the actual
+// purchase and disembarkation instead of trying to build a refinery here.
+static bool testGuildPort(const GameData& g) {
     using namespace d2k::game;
-    World world(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
+    const int side = g.playerSide;
+    World w(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), side, -1, 1);
+    const auto& team = w.sides()[side];
+    if (w.starportCount(side) != 1 || !w.buildableBuildings(side).empty()) return false;
+    const auto guards = [&]() {
+        int count = 0;
+        for (int i = team.firstUnit; i >= 0; i = team.nextObject(i)) {
+            const auto& u = team.units[i];
+            if (u.alive && w.unitTemplate(u).specialBehavior == behaviour::kSardaukar &&
+                !(u.flags & unit_flags::kExcluded)) ++count;
+        }
+        return count;
+    };
+    const int initial = guards();
+    if (initial < 1) return false;
+    int type = -1;
+    bool ordered = false, paid = false;
+    for (int k = 0; k < 6000 && w.gameEndState() == GameEnd::None; ++k) {
+        w.tick();
+        if (!w.starportCount(side)) return false;
+        if (type < 0) {
+            for (const auto& o : w.starportUnits(side)) {
+                if (o.type < 0 || !o.available || o.price <= 0 || o.price > w.credits(side) ||
+                    g.templates.bin.units[o.type].specialBehavior != behaviour::kSardaukar) continue;
+                type = o.type;
+                if (!w.orderStarportPick(side, type)) return false;
+                break;
+            }
+        } else if (!ordered) {
+            if (team.starportOrdered[type] != 1 || !w.orderStarportPurchase(side)) return false;
+            ordered = true;
+        } else {
+            paid |= w.starportBusy(side) && team.starportSpent > 0;
+            if (paid && guards() > initial) {
+                SDL_Log("simtest: Guild port: paid Sardaukar delivered at tick %u, guards %d -> %d",
+                        w.gameTicks(), initial, guards());
+                return true;
+            }
+        }
+    }
+    SDL_Log("simtest: Guild delivery failed: type %d, ordered %d, paid %d, guards %d -> %d",
+            type, int(ordered), int(paid), initial, guards());
+    return false;
+}
+
+// Neither mission starts with a yard. Verify the opening that replaces
+// ordinary production, using the actual map, orders and mission triggers.
+static bool testScriptedOpening(const GameData& g, bool capture) {
+    using namespace d2k::game;
+    const int side=g.playerSide;
+    World w(g.map,g.mission,g.tileAtr,g.tileData,rulesOf(g),side,-1,1);
+    w.enableTowerBonus();
+    w.setModernMovement(true);
+    w.setModernAi(true);
+    auto& team=w.sides()[side];
+    if(team.firstBuilding>=0) return false;
+    int target=-1, owner=-1;
+    for(int h=0;h<kMaxSides;++h) {
+        if(w.diplomacy(side,h)!=1)continue;
+        const auto& enemy=w.sides()[h];
+        for(int j=enemy.firstBuilding;j>=0;j=enemy.nextObject(j)) {
+            const auto& b=enemy.buildings[j];
+            if(capture ? w.buildingTemplate(b).specialBehavior==building_behaviour::kStarport :
+               g.templates.buildingName(b.type)=="ATREIDES HIGH TECH FACTORY") {
+                target=j;
+                owner=h;
+            }
+        }
+    }
+    if(target<0)return false;
+    const auto& b=w.sides()[owner].buildings[target];
+    int engineers=0, initial=0;
+    for(int j=team.firstUnit;j>=0;j=team.nextObject(j)){
+        const auto& t=w.unitTemplate(team.units[j]);
+        if(t.specialBehavior==behaviour::kMcv)return false;
+        if(t.specialBehavior==behaviour::kEngineer) {
+            ++engineers;
+            if(capture)w.orderAttackBuilding(side,j,owner,target);
+        } else if(t.primaryWeapon>=0) {
+            ++initial;
+            if(capture)w.orderAttackMove(side,j,b.tileX+3,b.tileY+2);
+        }
+    }
+    if(!engineers||!initial)return false;
+    for(int k=0;k<2600&&w.gameEndState()==GameEnd::None;++k) {
+        w.tick();
+        int armed=0;
+        bool mcv=false;
+        for(int j=team.firstUnit;j>=0;j=team.nextObject(j)){
+            const auto& t=w.unitTemplate(team.units[j]);
+            if(t.specialBehavior==behaviour::kMcv)mcv=true;
+            if(t.primaryWeapon>=0 && !(team.units[j].flags&unit_flags::kFlying))++armed;
+        }
+        if (capture ? w.starportCount(side)>0 && mcv : armed>initial) {
+            SDL_Log("simtest: scripted opening (no initial yard): %s at tick %u, armed %d -> %d",
+                    capture ? "starport captured and MCV received" : "enemy high tech factory located and reinforcements received",
+                    w.gameTicks(),initial,armed);
+            return true;
+        }
+    }
+    SDL_Log("simtest: scripted opening failed at tick %u",w.gameTicks());
+    return false;
+}
+
+int runSimTest(const GameData& g) {
+    const int kPlayerSide = g.playerSide;
+    using namespace d2k::game;
     int failures = 0, tested = 0;
+    // Independent movement trials. In the shared world, the second probe
+    // could select a casualty, or an enemy redirected by its own AI.
     for (int wantInfantry = 0; wantInfantry < 2; ++wantInfantry) {
+        World world(g.map, g.mission, g.tileAtr, g.tileData, rulesOf(g), kPlayerSide);
+        for(int a=0;a<kMaxSides;++a) for(int b=0;b<kMaxSides;++b)
+            if(a!=b) world.setDiplomacy(a,b,2);
         Unit* pick = nullptr;
-        for (int s = 0; s < kMaxSides && !pick; ++s) {
+        for (int step = 0; step < kMaxSides && !pick; ++step) {
+            const int s=(kPlayerSide+step)%kMaxSides;
+            world.ai(s).raw[1]=0;
             auto& side = world.sides()[s];
             for (int i = side.firstUnit; i != -1 && !pick; i = side.nextObject(i)) {
                 Unit& u = side.units[i];
                 const auto& t = world.unitTemplate(u);
                 const int beh = t.specialBehavior;
                 if (beh == 2 || beh == 5 || beh == 8 || beh == 9 || beh == 10 || beh == 15) continue;
-                if ((t.isInfantry != 0) == (wantInfantry != 0) && (u.flags & 0x40) == 0) pick = &u;
+                if (u.alive && u.health > 0 && (t.isInfantry != 0) == (wantInfantry != 0) && (u.flags & 0x40) == 0) pick = &u;
             }
         }
         if (!pick) continue;
@@ -532,8 +719,17 @@ int runSimTest(const GameData& g) {
         return 1;
     }
     if (!runCombatTest(g)) ++failures;
-    if (!runEconomyTest(g)) ++failures;
-    if (!runProductionTest(g)) ++failures;
+    std::string name = g.start.map;
+    for (char& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (!g.start.skirmish && g.start.mapFile.empty() && name == "E5V1.MAP" && g.playerSide == 3) {
+        if (!testGuildPort(g)) ++failures;
+    } else if (!g.start.skirmish && g.start.mapFile.empty() &&
+        ((name=="O5V1.MAP" && g.playerSide==2) || (name=="H7V1.MAP" && g.playerSide==1))) {
+        if (!testScriptedOpening(g, name=="O5V1.MAP")) ++failures;
+    } else {
+        if (!runEconomyTest(g)) ++failures;
+        if (!runProductionTest(g)) ++failures;
+    }
     if (!runMotionTest(g)) ++failures;
     if (!runSaveTest(g)) ++failures;
     if (!runModernTest(g)) ++failures;  // not original: Modern movement
@@ -2934,7 +3130,18 @@ int runMpSelfTest(const GameData& g) {
         guided.write(afterGuide);
         const auto opened = Settings::read(afterGuide);
         layoutOk &= opened.setupGuideVersion == "0.0.7" && opened.presetValues() == guided.presetValues() && opened.controls == layout.controls;
-        layoutOk &= Settings::speedLabels() == std::vector<std::string>{"40%", "50%", "60%", "75%", "100%", "125%", "300%"};
+        layoutOk &= Settings::speedLabels() == std::vector<std::string>{
+            "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%", "225%", "250%", "275%", "300%"};
+        for (int i = 0; i < int(Settings::speedValues.size()); ++i) {
+            Settings speed;
+            speed.gameSpeed = Settings::speedValues[i];
+            std::stringstream saved;
+            speed.write(saved);
+            const auto restored = Settings::read(saved);
+            layoutOk &= Settings::speedStep(restored.gameSpeed) == i && restored.ticksPerSecond() == (i + 1) * 5;
+        }
+        layoutOk &= Settings::gameTicksPerSecond(75) == 20 && Settings::gameTicksPerSecond(80) == 25 &&
+                    Settings::gameTicksPerSecond(100) == 60;
         for (int i = 0; i <= 100; ++i) {
             const int pos = Settings::speedStep(i);
             layoutOk &= pos >= 0 && pos < int(Settings::speedValues.size()) &&

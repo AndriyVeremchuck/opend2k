@@ -29,6 +29,34 @@ struct Rect {
     double x = 0, y = 0, w = 0, h = 0;
 };
 
+// BAL-55. Camera yaw turns screen-up clockwise in world space. Rotate the
+// north-up radar by the opposite angle. Use one fit for the composited
+// image, labels, hit tests and drag deltas, including non-square maps.
+struct Orientation {
+    Point centre{}, screen{};
+    double c = 1, s = 0, scale = 1;
+    static Orientation fit(Rect map, Rect panel, double yaw) {
+        if (map.w <= 0 || map.h <= 0 || panel.w <= 0 || panel.h <= 0) return {};
+        const double c = std::cos(yaw), s = std::sin(yaw);
+        const double w = std::abs(c) * map.w + std::abs(s) * map.h;
+        const double h = std::abs(s) * map.w + std::abs(c) * map.h;
+        return {{map.x + map.w * .5, map.y + map.h * .5}, {panel.x + panel.w * .5, panel.y + panel.h * .5},
+                c, s, std::min(panel.w / w, panel.h / h)};
+    }
+    Point project(double x, double y) const {
+        x -= centre.x;
+        y -= centre.y;
+        return {screen.x + scale * (c * x + s * y), screen.y + scale * (c * y - s * x)};
+    }
+    Point delta(double dx, double dy) const {
+        return {(c * dx - s * dy) / scale, (s * dx + c * dy) / scale};
+    }
+    Point inverse(double x, double y) const {
+        const auto d = delta(x - screen.x, y - screen.y);
+        return {centre.x + d.x, centre.y + d.y};
+    }
+};
+
 class View {
 public:
     void reset(int width, int height) {
@@ -46,7 +74,7 @@ public:
         follow(width_ * .5, height_ * .5);
     }
     double zoom() const { return zoom_; }
-    double maxZoom() const { return std::max(1., std::max(width_, height_) / 32.); }
+    double maxZoom() const { return std::max(4., std::max(width_, height_) / 32.); }
     bool following() const { return follow_; }
     bool ready() const { return scale_ > 0; }
     double scale() const { return scale_; }
@@ -96,6 +124,21 @@ public:
         centre_.x += before.x - after.x;
         centre_.y += before.y - after.y;
         layout();
+    }
+    // Pan at the rim even when the pointer stops generating motion events.
+    bool edgeDrag(double x, double y, double dt) {
+        if (!ready() || zoom_ <= 1 || dt <= 0) return false;
+        auto axis = [](double p, double start, double len) {
+            const double band = std::min(len * .18, 22.);
+            return std::clamp((start + band - p) / band, 0., 1.) -
+                   std::clamp((p - start - len + band) / band, 0., 1.);
+        };
+        const double step = .85 * std::min(dt, .08);
+        const auto old = src_;
+        const double dx = axis(x, dst_.x, dst_.w), dy = axis(y, dst_.y, dst_.h);
+        if (!dx && !dy) return false;
+        pan(dx * dst_.w * step, dy * dst_.h * step);
+        return src_.x != old.x || src_.y != old.y;
     }
     void pan(double dx, double dy) {
         if (!ready() || zoom_ <= 1 || !std::isfinite(dx) || !std::isfinite(dy)) return;

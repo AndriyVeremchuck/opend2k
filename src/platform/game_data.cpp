@@ -1,4 +1,10 @@
 #include "platform/game_data.hpp"
+#include "game/map_rim.hpp"
+#include "game/campaign_tech.hpp"
+#include "game/legacy_house.hpp"
+#include "game/coalition_raid.hpp"
+#include "game/sandstorm_objectives.hpp"
+#include "formats/colour_ramp.hpp"
 
 #include "platform/data_dir.hpp"
 #include "platform/language.hpp"
@@ -43,6 +49,45 @@ void applyMpTilesetOverride(const std::string& stem, formats::MisFile& mis) {
         mis.tileset = "BLOXXMAS";
         mis.tileAttributes = "TILEATR7";
     }
+}
+
+// The two stock Atreides finales have different industrial plateaus.
+// Original map coordinates, before the optional five-cell campaign border.
+// Reserve the lanes below the vehicle exits and leave the original starts intact.
+bool prepareAtreidesNine(GameData& g, bool second) {
+    struct Site { int x, y; };
+    static constexpr Site firstBase[] = {{10,104}, {15,104}, {25,106}, {19,116}, {22,116}, {25,116}};
+    static constexpr Site secondBase[] = {{46,90}, {50,87}, {51,92}, {68,98}, {71,98}, {74,98}};
+    const auto& sites = second ? secondBase : firstBase;
+    const int pad = g.expandedRim ? 5 : 0;
+    if (g.map.width != (second ? 100 : 98) + 2 * pad || g.map.height != 120 + 2 * pad) return false;
+
+    const auto& bin = g.templates.bin;
+    auto typeOf = [&](std::string_view name) {
+        for (int i = 0; i < bin.buildingCount; ++i)
+            if (name == bin.buildingNames[i]) return i;
+        return -1;
+    };
+    const int refinery = typeOf("ATREIDES REFINERY"), wind = typeOf("ATREIDES WIND TRAP");
+    const int types[] = {refinery, refinery, typeOf("ATREIDES HEAVY FACTORY"), wind, wind, wind};
+    // Validate the whole layout before adding anything to the in-memory map.
+    for (std::size_t i = 0; i < std::size(types); ++i) {
+        if (types[i] < 0 || types[i] > 127) return false;
+        const auto mask = bin.buildings[types[i]].tilesOccupiedAll;
+        const int x = sites[i].x + pad, y = sites[i].y + pad;
+        for (int k = 0; k < 16; ++k) {
+            if (k && !(mask & (1u << k))) continue;
+            const auto& cell = g.map.at(x + k % 4, y + k / 4);
+            if (cell.special || !(g.tileAtr.flagsFor(cell.tile) & game::cell_flags::kBuildOn)) return false;
+        }
+    }
+    // World::spawnMapObjects decodes 0x2000 as a side-zero building on
+    // concrete. Leaving noHarv clear requests one normal delivery per dock.
+    for (std::size_t i = 0; i < std::size(types); ++i) {
+        const auto index = (sites[i].y + pad) * g.map.width + sites[i].x + pad;
+        g.map.cells[index].special = static_cast<std::uint16_t>(0x2000 | types[i]);
+    }
+    return true;
 }
 
 // First music track of a mission (Game__MainLoopFrame 0x448550): campaign (GameType 0)
@@ -379,7 +424,7 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     };
     const auto info = formats::inspectMap(require(mapPath, "map " + start.map), false);
     if (info.width && info.height) checkMap(info.width, info.height);
-    const auto map = formats::loadMap(mapPath);
+    auto map = formats::loadMap(mapPath);
     checkMap(map.width, map.height);
 
     // The mission file names the tileset and assigns houses to sides. Campaign maps
@@ -432,6 +477,15 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     const std::string spritesPath = require(dfind("", "DATA.R16"), "DATA.R16");
     const std::string templatesPath = require(dfind("bin", "Templates.bin"), "Templates.bin");
     g.sprites = formats::loadR16(spritesPath);
+    // Normalise the in-memory mission only, before both scenario and World spawn.
+    // Keep map editor files, skirmishes, replays and network rules untouched.
+    if (!start.mp && !start.replay && !start.skirmish && !start.editorTest) {
+        for (std::size_t side = 0; side < mis.houseId.size(); ++side)
+            g.campaignRgb[side] = game::campaignRgb(mis.houseId[side]);
+        if (game::useCommunityEvents(mis)) SDL_Log("Campaign: extended events in original-size mission");
+        if (int n = game::normalizeCampaignHouses(mis))
+            SDL_Log("Campaign: restored technology for %d extended house indices", n);
+    }
     g.templates = formats::loadTemplates(templatesPath);
     g.tileData = formats::loadTileData(require(dfind("bin", "TILEDATA.BIN"), "TILEDATA.BIN"));
     if (cd106 && formats::rules106::isCdTemplates(g.templates.bin)) {
@@ -454,6 +508,9 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     }
     if (coloursPath.empty()) coloursPath = dfind("bin", "COLOURS.BIN");
     g.colours = formats::loadColours(require(coloursPath, "COLOURS.BIN"));
+    for (std::size_t side = 0; side < g.campaignRgb.size(); ++side)
+        if (g.campaignRgb[side])
+            g.colours[formats::kCustomColourRow + side] = formats::makeColourRamp(g.campaignRgb[side]);
     g.speed = formats::loadSpeed(require(dfind("bin", "SPEED.BIN"), "SPEED.BIN"));
     g.armour = formats::loadArmour(require(dfind("bin", "ARMOUR.BIN"), "ARMOUR.BIN"));
     const std::string atrName = mis.tileAttributes + ".BIN";
@@ -497,6 +554,41 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         }
         else if (in.tileAtrFromMod) SDL_Log("Mod art: none; terrain: campaign %s (designed terrain follows its flags)", atrName.c_str());
     }
+    const bool expanded = !start.mp && !start.replay && !start.editorTest && !useOverlay && start.mapFile.empty() &&
+        game::rim::expand(map,mis,g.tileAtr,start.limits,start.restoredWidth,start.restoredHeight);
+    g.expandedRim = expanded;
+    if (expanded)
+        SDL_Log("Local map border: +5 per edge, %dx%d",map.width,map.height);
+    // The stock Emperor menu also records a community progress ID. Resolve
+    // the bundled mission first, never trust a similarly named custom map.
+    const auto missionName = upper(stem);
+    const bool imperial = builtin.builtin() && missionName.size() == 4 && missionName[0] == 'E' &&
+                          missionName[1] >= '1' && missionName[1] <= '9' && missionName.substr(2) == "V1";
+    if (!start.mp && !start.replay && !start.skirmish && !start.editorTest && !useOverlay &&
+        start.mapFile.empty() && (start.communityCampaign.empty() || imperial) && modsData.empty()) {
+        g.campaignTech = game::enableCampaignTech(g.templates, stem);
+        if (g.campaignTech) SDL_Log("Campaign tech: %s yard upgrade and Thumper", stem.c_str());
+    }
+    // Render-only campaign palette. Skirmish, custom colours and lobby choices win.
+    if (!start.mp && !start.replay && !start.skirmish && !start.editorTest && !useOverlay &&
+        start.mapFile.empty() && mi.coloursFile.empty() && modsData.empty() &&
+        (imperial || formats::originalCampaignHouse(stem)>=0)) {
+        g.colours[3] = formats::makeColourRamp(0xb51036);
+        const auto gold = formats::makeColourRamp(0xe8a633);
+        for (int i=12; i<16; ++i) g.colours[3][i] = gold[i-3];
+    }
+    const bool localMission = !start.mp && !start.replay && !start.skirmish && !start.editorTest &&
+                              !useOverlay && start.mapFile.empty() && mi.present;
+    if (localMission && mi.author == "Feda" &&
+        ((upper(stem) == "SS_H6" && mi.sideId == 1) || (upper(stem) == "SS_O6" && mi.sideId == 2)) &&
+        game::restoreSandstormObjectives(mis, mi.sideId))
+        SDL_Log("WoA Sandstorm: restored victory and defeat events for %s", stem.c_str());
+    const bool coalition = localMission && mi.sideId == 2 && mi.campaignFolder == "CoalicionNobles";
+    const bool boarding = coalition && upper(stem) == "COALITION OF NOBLES 01" &&
+                          mi.modsFolder == "CoalicionNoblesBasico" && mis.extended;
+    const bool raid = coalition && upper(stem) == "COALITION OF NOBLES SEQUEL 13" &&
+                      mi.modsFolder == "CoalicionNoblesSecuela" && game::prepareCoalitionRaid(mis);
+    if (raid) SDL_Log("Coalition raid: three reserve caches, four garrisons");
     g.mission = mis;
     // [Basic] TextUib=: the mission's string table instead of Text.UIB (spawn.ini TextUib).
     std::string textPath = mi.textUib.empty() ? std::string() : dfind("UI_DATA", mi.textUib);
@@ -530,8 +622,12 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     } catch (const std::exception& e) {
         SDL_Log("FONTCOL: %s", e.what());
     }
-    g.map = map;
     g.scenario = game::buildScenario(map, mis, g.templates, g.tileData);
+    if (expanded) {
+        game::rim::closeFlanks(map,g.tileAtr,g.scenario,mis.tileset,&g.newRimSpice,&g.templates);
+        g.scenario = game::buildScenario(map, mis, g.templates, g.tileData);
+    }
+    g.map = map;
     if (const std::string p = dfind("bin", "BUILEXP.BIN"); !p.empty()) g.builExp = formats::readFile(p);
     if (const std::string p = dfind("bin", "VARS.BIN"); !p.empty()) g.vars = formats::loadVars(p);
     if (!start.skirmish && mi.present) {
@@ -544,6 +640,45 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         // .ini's own code page converted (formats/language.hpp recode).
         const int cp = formats::lang::activeCodepage();
         for (const auto& [k, v] : mi.text) g.missionText[k] = formats::lang::recode(v, mi.codepage, cp);
+        const bool uk = activeLanguage().sel.text == formats::lang::Id::Ukrainian;
+        auto localMessage = [&](int key, const char* text) {
+            g.missionText[key] = formats::lang::recode(text, formats::lang::kUtf8, cp);
+        };
+        if (raid) {
+            localMessage(9, uk ? "Казарми Бромелі попереду. Кожна схованка дає 6 девіаторів один раз."
+                               : "Bromeli Barracks ahead. Each supply cache provides 6 Deviators once.");
+            localMessage(13, uk ? "Чотири цілі знищено. Гарнізони припинили вогонь. Ведіть девіатор до евакуації."
+                                : "All targets destroyed. Garrisons have ceased fire. Bring a Deviator to extraction.");
+            if (uk) {
+                localMessage(1, "Завдання виконано. Чекаємо на евакуацію.");
+                localMessage(2, "Зачекайте. Щось виявлено...");
+                localMessage(3, "Бромелі. Перше випробування на військах.");
+                localMessage(4, "Бромелі. Друге випробування на дальність.");
+                localMessage(5, "Бромелі. Третє випробування на будівлях.");
+                localMessage(6, "Бромелі. Експеримент успішний.");
+                localMessage(7, "Нова ціль! Знищіть експериментальну зброю. Атакуйте всім загоном.");
+                localMessage(8, "Зброю знищено. Завдання виконано.");
+                localMessage(10, "Виявлено завод високих технологій.");
+                localMessage(11, "Виявлено ракетну установку.");
+                localMessage(12, "Виявлено космопорт.");
+                localMessage(14, "Казарми Бромелі знищено.");
+                localMessage(15, "Завод високих технологій знищено.");
+                localMessage(16, "Ракетну установку знищено.");
+                localMessage(17, "Космопорт знищено.");
+                localMessage(18, "Евакуація недоступна. Знищіть усі чотири цілі.");
+            }
+        }
+        if (uk && boarding) {
+            localMessage(1, "Відведіть піхоту від стін. Диверсант має підірвати турель шлюзу.");
+            localMessage(2, "Попереду ворог. Обережно просувайтеся вперед.");
+            localMessage(3, "Шлюз відкрито. Прибуло підкріплення.");
+            localMessage(4, "Прохід до першого фрегата відкрито. Союзники вже в дорозі.");
+            localMessage(5, "Другий фрегат звільнено. Союзники беруть його під контроль.");
+            localMessage(6, "Увага! Попереду ворожі казарми.");
+            localMessage(7, "Виявлено пункт збору ворога.");
+            localMessage(8, "Третій фрегат під контролем. Завдання виконано.");
+            localMessage(9, "Ордоси атакують у відповідь!");
+        }
         for (int i = 0; i < 8; ++i) g.sideNames[std::size_t(i)] = formats::lang::recode(mi.sides[std::size_t(i)], mi.codepage, cp);
         if (!mi.playersFile.empty()) {
             const std::string dir = formats::customCampaignDir(root, mi.campaignFolder);
@@ -587,6 +722,33 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         g.playerSide = start.playAsSide;
         SDL_Log("Play as side %d (house %d) instead of side %d", g.playerSide, int(g.mission.houseId[g.playerSide]),
                 g.missionSide);
+    }
+    // Use the mission template, never the live balance restored from a save.
+    // All houses, including A7 and A8, receive the same single grant from level 6.
+    const bool original = formats::originalCampaignHouse(stem) >= 0;
+    if ((original || imperial) && !g.playAs() && !start.mp && !start.replay &&
+        !start.skirmish && !start.editorTest && !useOverlay && start.mapFile.empty() &&
+        (start.communityCampaign.empty() || imperial) && modsData.empty()) {
+        auto& credits = g.mission.startingMoney[g.playerSide];
+        // Recognise saves from D2K-70 with a bonus on levels 1–5 so they
+        // still need to harvest spice. New starts there keep the MIS balance.
+        g.rulesExt.grantedStart = credits + game::RulesExt::campaignBonus;
+        if (missionName[1] >= '1' && missionName[1] <= '4') {
+            g.rulesExt.openingMission = missionName[1] - '0';
+            SDL_Log("%s: opening mission %d, first weather at 60 s", missionName.c_str(), g.rulesExt.openingMission);
+        }
+        if (missionName[1] >= '6') credits = g.rulesExt.grantedStart;
+        if ((missionName == "A9V1" || missionName == "A9V2") && g.playerSide == 0 &&
+            (start.yourHouse < 0 || start.yourHouse == 0)) {
+            // Session::restart reuses this template even after loading a save.
+            // Session::applySave restores the live world independently.
+            credits = 40000;
+            if (prepareAtreidesNine(g, missionName == "A9V2"))
+                SDL_Log("%s: starting base +2 refineries, +1 heavy factory, +3 wind traps", missionName.c_str());
+            else
+                SDL_Log("%s: incompatible starting base layout, keeping original buildings", missionName.c_str());
+        }
+        SDL_Log("%s: initial credits %u", missionName.c_str(), unsigned(credits));
     }
     g.campaignMusic = !start.skirmish;
     if (!iniMusic.empty()) g.musicTrack = iniMusic;
@@ -651,7 +813,7 @@ std::vector<PlayAsOption> playAsOptions(const std::string& dataDir, const std::s
         const auto mis = formats::loadMis(misPath);
         const auto counts = game::sideObjectCounts(formats::loadMap(mapPath), formats::loadTileData(tdPath));
         for (int s = 0; s < game::kMaxSides; ++s) {
-            const int house = mis.houseId[std::size_t(s)];
+            const int house = game::campaignSideHouse(mis, std::size_t(s));
             if (s != own && (counts[std::size_t(s)] == 0 || house == 7)) continue;  // nothing there / sandworms
             PlayAsOption o{s, house, counts[std::size_t(s)], s == own};
             if (s == own) out.insert(out.begin(), o);

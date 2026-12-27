@@ -11,7 +11,9 @@
 #include "formats/r16.hpp"
 #include "game/world.hpp"
 #include "render/map_renderer.hpp"
+#include "render/radar_view.hpp"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -41,6 +43,15 @@ public:
     };
     // Call on a new world, reload or change of viewer, even at the same size.
     void reset(const game::World& w, int side);
+    void followCamera(float wx, float wy);
+    bool dragEdge(float sx, float sy, double dt, float& wx, float& wy);
+    void zoomAt(double factor, float x, float y) {
+        const auto p = orientation_.inverse(x, y);
+        smallView_.zoomAt(factor, p.x, p.y);
+    }
+    void oriented(const SDL_FRect& area, double yaw, const std::function<void(const SDL_FRect&)>& paint);
+    const radar::Orientation& orientation() const { return orientation_; }
+    SDL_FRect paintArea() const { return paintArea_; }
     radar::Large* large() const { return large_.get(); }
     // Navigate without radar is blank, including in Detailed mode.
     void rebuild(const game::World& w, int side = 0, bool blank = false, const Ground* ground = nullptr);
@@ -60,6 +71,12 @@ public:
     bool screenToWorld(float sx, float sy, float& wx, float& wy) const;
 
 private:
+    radar::View smallView_;
+    radar::Orientation orientation_;
+    SDL_Texture* canvas_ = nullptr;
+    SDL_FRect paintArea_{};
+    void drawZoomFrame(const radar::View& view, const SDL_FRect& dst, const Camera& cam, int viewW, int viewH,
+                       float alpha, const std::vector<SDL_FPoint>* footprint);
     struct Detail;
     std::unique_ptr<Detail> detail_;
     std::unique_ptr<radar::Large> large_;

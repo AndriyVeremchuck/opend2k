@@ -1,4 +1,5 @@
 #include "render3d/infantry_atlas.hpp"
+#include "render3d/infantry_paint.hpp"
 
 #include "game/world.hpp"
 #include "render/frame_probe.hpp"
@@ -105,6 +106,7 @@ bool InfantryAtlas::gather(const ModelFrame& f, const render::Camera& cam, int w
             ModelRenderer::Draw d;
             d.model = mi;
             d.tile = int(m.draws_.size());
+            d.infantryRole = infantryRole(m.t_.bin, u.type);
             // Keep the frame-map hotspot while growing about MapRenderer's foot pivot.
             const Vec3 origin{-map.anchorX, 0, -sheet_.groundZ(map.anchorY + render::MapRenderer::kInfantryFootY)};
             d.bodyM = m.framedPlacement(u, u.type, pose, origin);

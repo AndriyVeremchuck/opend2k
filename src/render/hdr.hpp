@@ -58,6 +58,7 @@ struct Grade {
     float toe = 0;         // the filmic toe's knee (linear light): the darks below about it sink
     float cool = 0;        // 0..1: the shadows a little cooler
     float lift = 0;        // the highlights lifted by this share
+    bool casSharp = false, smaaLite = false;
     bool on() const { return desaturate > 0; }
     // The grade of the setting. day = the share of daylight in the frame (1 = day .. 0 = night: the
     // night's own blue grade keeps its colour, only the toe stays).

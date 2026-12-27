@@ -1,4 +1,5 @@
 #include "platform/movies.hpp"
+#include "platform/bundled_asset.hpp"
 
 #include "formats/io.hpp"
 #include "platform/audio.hpp"
@@ -13,6 +14,7 @@
 
 namespace d2k::platform {
 
+std::unique_ptr<MovieDecoder> openOrbitMovie(const std::string& path);
 namespace fs = std::filesystem;
 
 namespace {
@@ -184,7 +186,21 @@ std::string Movies::checkPs1Image(const std::string& image) {
     return {};
 }
 
-bool Movies::available(const std::string& name, int house) const { return !locate(stemFor(name, house)).empty(); }
+static const char* imperialFilm(const std::string& name) {
+    if (name == "imperial_descent") return "menu-art/descent.orbit";
+    if (name == "imperial_coronation") return "menu-art/coronation.orbit";
+    return nullptr;
+}
+
+static std::string filmAsset(const char* relative) {
+    auto path = findBundledAsset(relative);
+    return path.empty() ? findBundledAsset(std::filesystem::path("assets") / relative) : path;
+}
+
+bool Movies::available(const std::string& name, int house) const {
+    if (auto file = imperialFilm(name)) return !filmAsset(file).empty();
+    return !locate(stemFor(name, house)).empty();
+}
 
 std::unique_ptr<MovieDecoder> Movies::open(const std::string& where, std::string* error) const {
     if (where.rfind("ps1:", 0) == 0) return openPs1Movie(ps1Image(), where.substr(4), error);
@@ -193,6 +209,13 @@ std::unique_ptr<MovieDecoder> Movies::open(const std::string& where, std::string
 
 bool Movies::play(const std::string& name, int house, bool always) {
     if (!always && !settings_.cutscenes) return false;
+    if (auto file = imperialFilm(name)) {
+        const auto path = filmAsset(file);
+        auto film = path.empty() ? nullptr : openOrbitMovie(path);
+        const bool ok = film && player_.start(std::move(film), audio_, std::clamp(settings_.soundVolume, 0.f, 1.f));
+        SDL_Log("Movie %s %s", name.c_str(), ok ? "playing" : "unavailable");
+        return ok;
+    }
     const std::string stem = stemFor(name, house);
     const std::string where = locate(stem);
     if (where.empty()) {
@@ -245,6 +268,8 @@ const std::vector<Movies::Entry>& Movies::gallery() {
             v.push_back({"mve_lost", h, std::string(names[h]) + " defeat"});
         }
         v.push_back({"mve_sneakpeak", 0, "Tiberian Sun sneak peek"});
+        v.push_back({"imperial_descent", 3, "Emperor introduction"});
+        v.push_back({"imperial_coronation", 3, "Emperor victory"});
         return v;
     }();
     return list;

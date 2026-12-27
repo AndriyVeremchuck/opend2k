@@ -18,6 +18,33 @@ static int errors;
 static bool close(double a, double b) { return std::abs(a - b) < .00001; }
 
 int main() {
+    // BAL-55. Retain the corners of a rotated rectangle and the same
+    // command cell through zoom, camera jumps, wheel and drag transforms.
+    for (int width : {96, 224}) for (int height : {64, 125, 320})
+        for (int degrees : {-135, -90, -22, 0, 17, 45, 90, 180}) for (int zoom : {1, 2, 4}) {
+            View view;
+            view.reset(width, height);
+            view.place({0, 0, 245, 195});
+            view.zoomAt(zoom, 122, 97);
+            const auto src = view.source();
+            const double yaw = degrees * std::acos(-1.) / 180.;
+            const auto t = Orientation::fit(view.destination(), {600, 111, 245, 195}, yaw);
+            for (double x : {src.x + .5, src.x + src.w - .5})
+                for (double y : {src.y + .5, src.y + src.h - .5}) {
+                    const auto local = view.project(x, y);
+                    const auto screen = t.project(local.x, local.y);
+                    CHECK(screen.x >= 600 && screen.x < 845 && screen.y >= 111 && screen.y < 306);
+                    const auto click = t.inverse(screen.x, screen.y);
+                    CHECK(view.contains(click.x, click.y));
+                    const auto tile = view.tileAt(click.x, click.y);
+                    CHECK(close(x, tile.x) && close(y, tile.y));
+                    const auto m = t.delta(11, -7);
+                    const auto dragged = t.inverse(screen.x + 11, screen.y - 7);
+                    CHECK(close(dragged.x - click.x, m.x) && close(dragged.y - click.y, m.y));
+                }
+            const auto right = t.project(t.centre.x + std::cos(yaw), t.centre.y + std::sin(yaw));
+            CHECK(right.x > t.screen.x && close(right.y, t.screen.y));
+        }
     // On a very narrow phone map, a greedy first fit could put start 8
     // above start 5 with a leader crossing half the panel.
     {
@@ -163,6 +190,17 @@ int main() {
     CHECK(close(v.zoom(), 1));
     v.pan(NAN, 100);
     CHECK(close(v.source().x, 0));
+    v.reset(160, 120);
+    v.place({10, 10, 240, 180});
+    CHECK(!v.edgeDrag(250, 190, .05));
+    v.zoomAt(2, 130, 100);
+    CHECK(!v.edgeDrag(130, 100, .05));
+    CHECK(v.edgeDrag(249, 189, .05));
+    for (int i=0; i<80; ++i) v.edgeDrag(260, 200, .05);
+    CHECK(close(v.source().x + v.source().w, 160) && close(v.source().y + v.source().h, 120));
+    CHECK(!v.edgeDrag(249, 189, .05));
+    for (int i=0; i<80; ++i) v.edgeDrag(10, 10, .05);
+    CHECK(close(v.source().x, 0) && close(v.source().y, 0));
     v.reset(0, 0);
     CHECK(!v.contains(12, 30));
     std::printf("Radar projection checks: %d failures\n", errors);

@@ -1,5 +1,5 @@
 // Building fires for the Modern effects (render/effects.hpp, Effects: Modern; docs/enhanced-graphics.md
-// "Building fires"). Timed only by the original's own events: a building below half health whose smoke
+// "Building fires"). Normally fed by hit events, with a low-health cue on own roofs: a building below half health whose smoke
 // timer runs spawns EX_SMOKE3 / EX_FLAME at its BUILEXP.BIN points (UpdateBuilding, game/buildings.cpp;
 // each point with its own period, the points dropping out at random over the timer's last 200 ticks).
 // Every such event feeds a record of that building and point (feedBurn) instead of a one-off puff; the
@@ -33,22 +33,24 @@ constexpr float kFade = 2.6f;    // s it then takes to die down
 constexpr float kPi2 = 2 * kPi;
 
 // The damaged building whose art box holds the drawn point (x, y) (its smoke timer runs).
-bool burningAt(const game::World& w, const formats::Templates& t, float x, float y, int& side, int& index) {
-    for (int s = 0; s < int(w.sides().size()); ++s) {
-        const auto& sd = w.sides()[std::size_t(s)];
-        for (int i = sd.firstBuilding; i >= 0; i = sd.nextObject(i)) {
-            const auto& b = sd.buildings[std::size_t(i)];
-            if (!b.alive || b.smokeTimer == 0 || b.type < 0 || b.type >= formats::kMaxBuildingTypes) continue;
-            const auto& tp = t.bin.buildings[b.type];
-            const float x0 = float(b.tileX * 32) - 8, x1 = float(b.tileX * 32 + tp.artWidth) + 8;
-            const float y0 = float(b.tileY * 32) - 48, y1 = float(b.tileY * 32 + tp.artHeight) + 8;
-            if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-            side = s;
-            index = i;
-            return true;
-        }
+int burningAt(const game::World& w, int side, float x, float y) {
+    // Adjacent factories can have overlapping art boxes. The event belongs
+    // to one side, and the closest occupied rectangle wins over the margin.
+    const auto& sd = w.sides()[side];
+    int best = -1;
+    float distance = 1e9f;
+    for (int i = sd.firstBuilding; i >= 0; i = sd.nextObject(i)) {
+        const auto& b = sd.buildings[i];
+        if (!b.alive || !b.smokeTimer || b.state == 17 || b.type < 0 || b.type >= formats::kMaxBuildingTypes) continue;
+        const auto& tp = w.buildingTemplate(b);
+        const float dx = x - b.tileX * 32, dy = y - b.tileY * 32;
+        if (dx < -8 || dx > tp.artWidth + 8 || dy < -48 || dy > tp.artHeight + 8) continue;
+        const float ox = dx - std::clamp(dx, 0.f, float(tp.artWidth));
+        const float oy = dy - std::clamp(dy, 0.f, float(tp.artHeight));
+        const float d = ox * ox + oy * oy;
+        if (d < distance) { best = i; distance = d; }
     }
-    return false;
+    return best;
 }
 
 // The occupied cells' box of a building type (world px from its top-left tile corner).
@@ -79,9 +81,9 @@ void footprintBox(const formats::BuildingTemplate& tp, float& x0, float& y0, flo
 float severity(float hp) { return std::clamp((0.5f - hp) / 0.4f, 0.0f, 1.0f); }
 }  // namespace
 
-bool Effects::feedBurn(const game::World& w, float x, float y, bool flame) {
-    int side = -1, index = -1;
-    if (!burningAt(w, t_, x, y, side, index)) return false;
+bool Effects::feedBurn(const game::World& w, int side, float x, float y, bool flame, int site) {
+    const int index = site >= 0 ? site : burningAt(w, side, x, y);
+    if (index < 0) return false;
     const auto& b = w.sides()[std::size_t(side)].buildings[std::size_t(index)];
     BurnSite* s = nullptr;
     for (BurnSite& o : burns_)
@@ -95,6 +97,12 @@ bool Effects::feedBurn(const game::World& w, float x, float y, bool flame) {
         s->tileX = b.tileX;
         s->tileY = b.tileY;
         s->seed = hash32(std::uint32_t(side * 1000 + index) * 2654435761u ^ std::uint32_t(b.tileX * 131 + b.tileY));
+    }
+    if (site >= 0 && s->points) {
+        auto& core = s->pt[0];
+        core.flame = true;
+        core.since = std::min(core.since, kHold + .32f * kFade);
+        return true;
     }
     const float ox = x - float(b.tileX * 32), oy = y - float(b.tileY * 32);
     BurnPoint* p = nullptr;
@@ -124,14 +132,15 @@ bool Effects::feedBurn(const game::World& w, float x, float y, bool flame) {
 void Effects::burnPlace(const game::World& w, const BurnSite& s, int i, float& gx, float& gy, float& z) const {
     // 3D with a model that names its fire points: those; Enhanced 2D: the pack's models.ini 2d.anchor.fx_fire_* of
     // that building (PackAnchors; the gate lion's wounds, docs/3d-models.md "Emperor barracks").
-    if (anchors_ && anchors_->buildingAnchors(w, s.side, s.index, "fx_fire", anchorTmp_) && !anchorTmp_.empty()) {
-        const EffectAnchor& a = anchorTmp_[std::size_t(i) % anchorTmp_.size()];
+    if (anchors_ && anchors_->buildingAnchors(w, s.side, s.index, "fx_fire", anchorTmp_) &&
+        std::size_t(i) < anchorTmp_.size()) {
+        const EffectAnchor& a = anchorTmp_[std::size_t(i)];
         gx = a.x;
         gy = a.y;
         z = a.z;
         return;
     }
-    const auto& tp = t_.bin.buildings[s.type];
+    const auto& tp = w.buildingTemplate(w.sides()[s.side].buildings[s.index]);
     float fx0, fy0, fx1, fy1;
     footprintBox(tp, fx0, fy0, fx1, fy1);
     const float bx = float(s.tileX * 32), by = float(s.tileY * 32);
@@ -161,7 +170,7 @@ void Effects::burnPlace(const game::World& w, const BurnSite& s, int i, float& g
 
 // One flame tongue: a coloured tongue sprite (texture: white-yellow core, orange, dark red tips) that
 // leaves (x, y, z), rises with the heat, thins out, leans with the wind and flickers as it cools.
-void Effects::flameLick(float x, float y, float z, float s, float lean) {
+void Effects::flameLick(float x, float y, float z, float s, float lean, bool roof) {
     Particle p{};
     p.x = x + rnd(-2.0f, 2.0f) * s;
     p.y = y + rnd(-1, 1);
@@ -179,6 +188,17 @@ void Effects::flameLick(float x, float y, float z, float s, float lean) {
     p.c0 = rgba(255, 255, 255, int(rnd(200, 235)));
     p.c1 = rgba(255, 110, 60, 0);
     p.fx = kFxHot;
+    if (roof) {
+        p.fx |= kFxRoofFire;
+        p.size0 *= 1.24f;
+        p.size1 *= .82f;
+        p.life *= .76f;
+        p.vz *= 1.12f;
+        p.len *= rnd(.60f, .96f);
+        p.vrot *= 1.55f;
+        p.c0 = rgba(255, 239, 183, int(rnd(166, 216)));
+        p.c1 = rgba(215, 68, 24, 0);
+    }
     p.tex = rnd() < 0.5f ? kTongue : kTongue2;
     p.blend = Blend::Glow;
     // The strip is drawn centred on its point: start part of a tongue up so the base sits on (x, y, z).
@@ -186,7 +206,7 @@ void Effects::flameLick(float x, float y, float z, float s, float lean) {
     add(p);
     // The body of the fire: a billowing orange mass at the tongues' feet that darkens to red as it
     // rises (gives the flames volume between the tongues).
-    if (rnd() < 0.55f) {
+    if (rnd() < (roof ? .68f : .55f)) {
         Particle b{};
         b.x = x + rnd(-3, 3) * s;
         b.y = y + rnd(-1, 1);
@@ -196,7 +216,7 @@ void Effects::flameLick(float x, float y, float z, float s, float lean) {
         b.vz = rnd(12, 20) * std::sqrt(s);
         b.drag = 0.9f;
         b.life = rnd(0.35f, 0.55f);
-        b.size0 = rnd(9, 12) * s;
+        b.size0 = rnd(9, 12) * s * (roof ? 1.28f : 1.f);
         b.size1 = rnd(5, 8) * s;
         b.c0 = rgba(255, 168, 60, int(rnd(170, 210)));
         b.c1 = rgba(150, 34, 8, 0);
@@ -216,10 +236,29 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
         const int tx = int(x) >> 5, ty = int(y) >> 5;
         return showShroud && w.inBounds(tx, ty) && (w.cell(tx, ty).shroud & 0xF) == 1;
     };
+    // A critically damaged own roof keeps a single small hot spot after
+    // the transient hit effects fade, including when loading a saved game.
+    // Never infer enemy health or positions from this visual cue.
+    const int owner = w.mySide();
+    if (dt > 0 && owner >= 0 && owner < game::kMaxSides && owner == w.viewSide() && !w.multiplayer()) {
+        const auto& side = w.sides()[owner];
+        for (int i = side.firstBuilding; i >= 0; i = side.nextObject(i)) {
+            const auto& b = side.buildings[i];
+            if (!b.alive || b.health <= 0 || b.state == 17 || b.smokeTimer ||
+                (b.flags & (game::building_flags::kSold | game::building_flags::kSelling | game::building_flags::kBuildup))) continue;
+            const auto& t = w.buildingTemplate(b);
+            if (std::int64_t(b.health) * 4 >= t.hitPoints || t.specialBehavior == game::building_behaviour::kWall ||
+                t.specialBehavior == game::building_behaviour::kConcrete) continue;
+            const float x = (b.tileX + b.maxX + 1) * 16.f, y = (b.tileY + b.maxY + 1) * 16.f;
+            if (x < vx0 || x > vx1 || y < vy0 || y > vy1 || shrouded(x,y)) continue;
+            feedBurn(w, owner, x, y, true, i);
+        }
+    }
     const float ld = load() * detail_;
     for (std::size_t si = 0; si < burns_.size();) {
         BurnSite& s = burns_[si];
         // The building: still standing (a dying one hands over to the wreck's own fire).
+        s.emitting = false;
         s.alive = false;
         if (s.side < int(w.sides().size())) {
             const auto& sd = w.sides()[std::size_t(s.side)];
@@ -235,7 +274,7 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
         float maxHeat = 0;
         for (int i = 0; i < s.points; ++i) {
             BurnPoint& p = s.pt[i];
-            if (!s.alive) p.heat = 0;
+            if (!s.alive) { p.heat = 0; continue; }
             if (dt > 0) {
                 p.since += dt;
                 if (p.since > kHold) p.heat = std::max(0.0f, 1 - (p.since - kHold) / kFade);
@@ -254,9 +293,10 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
         }
         ++si;
         if (maxHeat <= 0) continue;
-        const auto& tp = t_.bin.buildings[s.type];
+        const auto& tp = w.buildingTemplate(w.sides()[s.side].buildings[s.index]);
         const float cxs = float(s.tileX * 32) + float(tp.artWidth) * 0.5f, cys = float(s.tileY * 32) + float(tp.artHeight) * 0.5f;
         if (cxs < vx0 || cxs > vx1 || cys < vy0 || cys > vy1 || shrouded(cxs, cys)) continue;
+        s.emitting = true;
         // The light: one flickering warm point per building at its fires' heat-weighted centre.
         float lx = 0, ly = 0, lz = 0, lw = 0, total = 0;
         for (int i = 0; i < s.points; ++i) {
@@ -269,20 +309,28 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
             s.gz[i] = gz;
             // How big this point burns: flame points by the damage; smoke points smoke, and catch
             // fire below ~30% health.
-            const float fire = p.flame ? (0.55f + 0.85f * sev) : (sev > 0.5f ? 0.35f + 0.7f * (sev - 0.5f) : 0.0f);
+            // Small vents darken first, then catch gradually. Independent
+            // surges break up repetition across several roofs in the same shot.
+            const float phase = hashf(p.seed, 23) * kPi2;
+            const float surge = .92f + .13f * std::sin(time_ * 3.4f + phase) +
+                                .08f * std::sin(time_ * 7.1f + phase * 2.f);
+            const float fire = p.flame ? .48f + .76f * sev : .69f * std::clamp((sev - .38f) / .48f, 0.f, 1.f);
             const float h = p.heat;
             const float flick = 0.82f + 0.1f * std::sin(time_ * 11.3f + float(p.seed & 63)) +
                                 0.08f * std::sin(time_ * 23.7f + float((p.seed >> 6) & 63));
             if (fire > 0 && dt > 0) {
-                const float s1 = fire * (0.6f + 0.4f * h);
+                const float s1 = fire * surge * (.25f + .75f * h);
                 const int nt = std::clamp(int(1 + ld * (1.2f + 1.6f * fire)), 1, 4);
-                const float lean = 0.2f + 0.08f * std::sin(time_ * 0.9f + float(p.seed & 15));  // a gentle wind
+                // A shared wind bends the crown. Individual hot spots flare out of phase.
+                const float gust = .5f + .5f * std::sin(time_ * 1.6f + .012f * gx);
+                const float lean = .13f + .24f * gust + .11f * std::sin(time_ * 4.1f + phase);
                 for (int k = 0; k < nt; ++k) {
-                    const float sk = s1 * (k == 0 ? 1.0f : 0.72f - 0.08f * float(k));
-                    p.lickAcc[k] += dt * (16 + 8 * fire) * ld * h * flick;
+                    const float flutter = std::sin(time_ * (6.5f + k) + phase + k * 2.4f);
+                    const float sk = s1 * (k == 0 ? 1.26f : .88f - .09f * k) * (1.f + .21f * flutter);
+                    p.lickAcc[k] += dt * (14 + 7 * fire) * ld * h * flick * (1.f + .16f * flutter);
                     while (p.lickAcc[k] >= 1) {
                         p.lickAcc[k] -= 1;
-                        flameLick(gx + p.tx[k] * s1, gy + p.ty[k] * 0.6f, gz, sk, lean);
+                        flameLick(gx + p.tx[k] * fire * 1.09f, gy + p.ty[k] * .82f, gz, sk, lean, true);
                     }
                 }
                 // The hot core: a small yellow-white glow at the base (additive: yellow + blue night
@@ -294,16 +342,16 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
                 g.life = 1;
                 g.tex = kGlow;
                 g.blend = Blend::Add;
-                g.size0 = g.size1 = 11 * s1 * flick;
+                g.size0 = g.size1 = 9 * s1 * flick;
                 g.c0 = g.c1 = rgba(255, 214, 120, int(150 * h * flick));
                 beams_.push_back(g);
                 g.blend = Blend::Glow;
                 g.z = gz + 5 * s1;
-                g.size0 = g.size1 = 26 * s1 * (0.9f + 0.1f * flick);
+                g.size0 = g.size1 = 22 * s1 * (.9f + .1f * flick);
                 g.c0 = g.c1 = rgba(255, 128, 36, int(60 * h * flick));
                 beams_.push_back(g);
                 // Embers drifting up and away.
-                p.emberAcc += dt * (1.5f + 4 * fire) * ld * h;
+                p.emberAcc += dt * (1.f + (2.f + 5.f * std::max(0.f, surge - .94f)) * fire) * ld * h;
                 while (p.emberAcc >= 1) {
                     p.emberAcc -= 1;
                     Particle e{};
@@ -312,7 +360,8 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
                     e.z = gz + rnd(4, 12) * s1;
                     e.vx = kWindX * 1.6f + rnd(-8, 8);
                     e.vy = kWindY + rnd(-4, 4);
-                    e.vz = rnd(28, 56) * std::sqrt(s1);
+                    e.vz = rnd(32, 68) * std::sqrt(s1);
+                    e.streak = true;
                     e.gravity = -14;
                     e.drag = 0.7f;
                     e.life = rnd(0.9f, 1.8f);
@@ -357,7 +406,8 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
             // The column: dark smoke rising from every point, thicker, blacker and higher with the
             // damage (just below half health: a light grey wisp).
             const float smoke = (p.flame ? 0.75f : 0.5f) + 0.9f * sev;
-            if (dt > 0) p.smokeAcc += dt * (2.2f + 3.2f * smoke) * ld * h * budget_.columnRate();  // (effects intensity)
+            // Keep a lighter fallback in case the cinematic pass is unavailable.
+            if (dt > 0) p.smokeAcc += dt * (2.f + 2.7f * smoke) * ld * h * budget_.columnRate();
             while (p.smokeAcc >= 1) {
                 p.smokeAcc -= 1;
                 Particle q{};
@@ -371,7 +421,8 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
                 q.drag = 0.25f;
                 q.life = rnd(2.4f, 3.4f) * (0.75f + 0.45f * sev);
                 q.size0 = rnd(9, 12) * (0.8f + 0.3f * fire);
-                q.size1 = rnd(36, 50) * (0.7f + 0.5f * sev);
+                q.size1 = rnd(31, 43) * (0.7f + 0.5f * sev);
+                if (recordEvents_) q.fx |= kFxBlast;
                 const int g = int(rnd(26, 40) + 62 * (1 - sev));
                 q.c0 = rgba(g + 4, g + 1, g - 2, int(rnd(150, 185) + 50 * sev));
                 q.c1 = rgba(std::min(255, g + 66), std::min(255, g + 63), std::min(255, g + 60), 0);
@@ -379,7 +430,6 @@ void Effects::updateBurns(const game::World& w, float dt, const Camera& cam, int
                 q.blend = Blend::Alpha;
                 q.rot = rnd(0, kPi2);
                 q.vrot = rnd(-0.5f, 0.5f);
-                if (recordEvents_) q.fx |= kFxBlast;  // Reimagined: the cinematic particles draw this smoke, lit
                 add(q);
             }
         }

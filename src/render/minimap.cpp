@@ -20,6 +20,7 @@ struct Minimap::Detail {
         formats::Rgba colour;
         radar::Mark kind;
         bool flash;
+        bool enemy;
     };
     std::vector<Mark> marks;
     std::vector<SDL_Vertex> dots;
@@ -208,6 +209,8 @@ struct Minimap::Detail {
             const auto& c = w.cell(i % width, i / width);
             int house = c.flags & game::cell_flags::kBuilding ? 1 + int(c.flags & game::cell_flags::kOwnerMask) : 0;
             if (fog && fog->fogged(i % width, i / width)) house = 1 + fog->rememberedSideAt(i % width, i / width);  // (fog of war)
+            if (house && radar::enemyContact(w, w.viewSide(), house - 1) &&
+                !radar::SightScope::sees(i % width, i / width)) house = 0;
             const int key = radar::visible(c.shroud) ? (c.tile & 0x0FFF) : -1;
             // Occupied tiles already carry the id used for wall linking.
             // Adjacent structures can change even if the owner stays the same.
@@ -272,28 +275,34 @@ struct Minimap::Detail {
         if (!indices.empty()) SDL_RenderGeometry(r, nullptr, dots.data(), int(dots.size()), indices.data(), int(indices.size()));
     }
 
-    void draw(SDL_Renderer* r, const SDL_FRect& dst, float scale, float alpha, SDL_Texture* fog) {
+    void draw(SDL_Renderer* r, const SDL_FRect& dst, float scale, float alpha, SDL_Texture* fog, const SDL_FRect& src) {
         SDL_SetTextureAlphaModFloat(canvas, alpha);
-        SDL_RenderTexture(r, canvas, nullptr, &dst);
+        const SDL_FRect hi{src.x * n, src.y * n, src.w * n, src.h * n};
+        SDL_RenderTexture(r, canvas, &hi, &dst);
         if (fog) {  // (fog of war: under the marks)
             SDL_SetTextureAlphaModFloat(fog, alpha);
-            SDL_RenderTexture(r, fog, nullptr, &dst);
+            SDL_RenderTexture(r, fog, &src, &dst);
         }
-        drawMarks(r, dst, scale, alpha);
+        drawMarks(r, dst, scale, alpha, src.x, src.y);
     }
 
-    void drawMarks(SDL_Renderer* r, const SDL_FRect& dst, float scale, float alpha) {
+    void drawMarks(SDL_Renderer* r, const SDL_FRect& dst, float scale, float alpha, float ox = 0, float oy = 0) {
         const float k = std::clamp(std::max(dst.w, dst.h) / 235.0f, .8f, 2.8f);
         dots.clear();
         indices.clear();
-        for (const auto& m : marks) {
+        // Keep all circles in the same batch, with red contacts on top of friendly dots.
+        for (bool enemies : {false, true}) for (const auto& m : marks) {
+            if (m.enemy != enemies) continue;
             const bool worm = m.kind == radar::Mark::Worm;
-            const float size = m.kind == radar::Mark::Infantry ? 1.65f : worm ? 3.35f : 2.45f;
+            const float size = m.enemy ? (m.kind == radar::Mark::Infantry ? 3.7f : 4.7f)
+                                       : m.kind == radar::Mark::Infantry ? 1.65f : worm ? 3.35f : 2.45f;
             const float radius = std::max(k * size, scale * size * .185f) + (m.flash ? .5f * k : 0);
-            const float cx = dst.x + m.x * scale, cy = dst.y + m.y * scale;
+            const float cx = dst.x + (m.x - ox) * scale, cy = dst.y + (m.y - oy) * scale;
             const float x0 = std::max(dst.x, cx - radius), x1 = std::min(dst.x + dst.w, cx + radius);
             const float y0 = std::max(dst.y, cy - radius), y1 = std::min(dst.y + dst.h, cy + radius);
-            const auto ink = m.flash ? 0xFFE0FCFFu : worm ? 0xFF78DFFFu : m.colour;
+            if (x1 <= x0 || y1 <= y0) continue;
+            const auto ink = m.enemy ? (m.flash ? 0xff5555ffu : radar::kEnemyRed)
+                                     : m.flash ? 0xFFE0FCFFu : worm ? 0xFF78DFFFu : m.colour;
             auto channel = [&](int shift) { return std::min(1.0f, .065f + float((ink >> shift) & 255) / 220.0f); };
             const SDL_FColor tint{channel(0), channel(8), channel(16), alpha};
             const int base = int(dots.size());
@@ -325,11 +334,13 @@ Minimap::Minimap(SDL_Renderer* r, const formats::R16File& tiles, const formats::
 }
 
 Minimap::~Minimap() {
+    if (canvas_) SDL_DestroyTexture(canvas_);
     if (tex_) SDL_DestroyTexture(tex_);
     if (fogTex_) SDL_DestroyTexture(fogTex_);
 }
 
 void Minimap::reset(const game::World& w, int side) {
+    orientation_ = {};
     if (radar::largeMap(w.width(), w.height())) {
         w_ = w.width();
         h_ = w.height();
@@ -339,6 +350,7 @@ void Minimap::reset(const game::World& w, int side) {
         return;
     }
     large_.reset();
+    smallView_.reset(w.width(), w.height());
     rebuild(w, side);
 }
 
@@ -347,6 +359,7 @@ void Minimap::rebuild(const game::World& w, int side, bool blank, const Ground* 
     if (!tex_ || w_ != w.width() || h_ != w.height()) {
         if (tex_) SDL_DestroyTexture(tex_);
         w_ = w.width();
+        smallView_.reset(w_, w.height());
         if (fogTex_) SDL_DestroyTexture(fogTex_);
         fogTex_ = nullptr;
         h_ = w.height();
@@ -363,13 +376,15 @@ void Minimap::rebuild(const game::World& w, int side, bool blank, const Ground* 
         return;
     }
     auto sideColour = [&](int s) {
+        if (radar::enemyContact(w, side, s)) return radar::kEnemyRed;
         int house = ::d2k::render::sideColour(w, s);
         if (house < 0 || house >= formats::kColourRows) house = 0;
         return colours_[house][8];  // FUN_00461fb0: COLOURS.BIN shade 8
     };
     // Fog of war (render/fog_view.hpp): a fogged cell shows the building the viewer remembers there (none: the ground),
     // the enemy units out of sight are left out, and the fog goes over the image (fogTex_, under the marks).
-    const game::FogOfWar* fog = currentFog();
+    // Only the radar uses classic exploration. The battlefield still uses currentFog().
+    const game::FogOfWar* fog = w.multiplayer() ? currentFog() : nullptr;
     if (fog && (fog->width() != w_ || fog->height() != h_)) fog = nullptr;
     if (ground && ground->atlas) {
         if (!detail_) detail_ = std::make_unique<Detail>();
@@ -386,27 +401,31 @@ void Minimap::rebuild(const game::World& w, int side, bool blank, const Ground* 
                 if (!radar::visible(c.shroud)) continue;
                 const int owner = fog && fog->fogged(x, y) ? fog->rememberedSideAt(x, y)
                                   : (c.flags & game::cell_flags::kBuilding) ? int(c.flags & game::cell_flags::kOwnerMask) : -1;
-                if (owner >= 0) cell = sideColour(owner);
+                if (owner >= 0 && (!radar::enemyContact(w, side, owner) || radar::SightScope::sees(x, y)))
+                    cell = sideColour(owner);
                 else if (t < int(tileColour_.size())) cell = tileColour_[t];
             }
     }
-    // Units (FUN_00426000): only where the whole shroud byte is 0 (not the low nibble: a "clear"
-    // quirk cell keeping its variant hides them); enemy cloaked units hidden; flyers only ornithopters.
+    // Hostile marks need both exploration and live sight from a player unit.
     const formats::Rgba worm = 0xFF000000u | (0xa5u << 16) | (0xb5u << 8) | 0xc6u;
     for (int s = 0; s < int(w.sides().size()); ++s) {
         const auto& sd = w.sides()[s];
         const formats::Rgba col = sideColour(s);
+        const bool enemy = radar::enemyContact(w, side, s);
         for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
             const auto& u = sd.units[i];
             const int x = u.tileX(), y = u.tileY();
             if (!u.alive || !w.inBounds(x, y) || (fog && fog->hidesUnit(w, u))) continue;
             const auto& t = w.unitTemplate(u);
-            const auto marker = radar::mark(w.cell(x, y).shroud, u.flags, t.specialBehavior, t.isInfantry, s == side);
+            const int shroud = w.cell(x, y).shroud;
+            const bool track = enemy && t.specialBehavior != game::behaviour::kSandworm;
+            if (track && (!radar::SightScope::sees(x, y) || radar::absent(u))) continue;
+            const auto marker = radar::mark(track && radar::visible(shroud) ? 0 : shroud, u.flags, t.specialBehavior, t.isInfantry, s == side, track);
             if (marker == radar::Mark::None) continue;
             const auto ink = marker == radar::Mark::Worm ? worm : col;
             if (detailed_) {
                 detail_->marks.push_back({u.posX / (65536.0f * 32), u.posY / (65536.0f * 32), ink, marker,
-                                           radar::flash(u.lastAttacked, w.gameTicks())});
+                                           radar::flash(u.lastAttacked, w.gameTicks()), track});
             } else {
                 px[static_cast<std::size_t>(y) * w_ + x] = ink;
             }
@@ -431,6 +450,44 @@ void Minimap::rebuild(const game::World& w, int side, bool blank, const Ground* 
             fogShown_ = true;
         }
     }
+}
+
+// Draw terrain, fog, units, the ground footprint, alerts and partner overlays
+// together. Keep the existing direct path for 2D and north-up 3D. The last
+// successful presentation supplies the inverse for the next input events.
+void Minimap::oriented(const SDL_FRect& area, double yaw, const std::function<void(const SDL_FRect&)>& paint) {
+    orientation_ = {};
+    paintArea_ = area;
+    const int w = int(std::ceil(area.w)), h = int(std::ceil(area.h));
+    if (std::abs(yaw) < 1e-5 || w <= 0 || h <= 0) return paint(area);
+    if (canvas_ && (canvas_->w != w || canvas_->h != h)) {
+        SDL_DestroyTexture(canvas_);
+        canvas_ = nullptr;
+    }
+    if (!canvas_) {
+        canvas_ = SDL_CreateTexture(r_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, w, h);
+        if (!canvas_) return paint(area);
+        SDL_SetTextureScaleMode(canvas_, SDL_SCALEMODE_LINEAR);
+        SDL_SetTextureBlendMode(canvas_, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    }
+    auto* previous = SDL_GetRenderTarget(r_);
+    if (!SDL_SetRenderTarget(r_, canvas_)) return paint(area);
+    SDL_SetRenderDrawColor(r_, 0, 0, 0, 0);
+    SDL_RenderClear(r_);
+    paintArea_ = {0, 0, float(w), float(h)};
+    paint(paintArea_);
+    SDL_SetRenderTarget(r_, previous);
+    paintArea_ = area;
+    const auto& view = large_ ? large_->view : smallView_;
+    if (!view.ready()) return paint(area);
+    const auto& map = view.destination();
+    const auto turn = radar::Orientation::fit(map, {area.x, area.y, area.w, area.h}, yaw);
+    const SDL_FRect src{float(map.x), float(map.y), float(map.w), float(map.h)};
+    const float rw = float(map.w * turn.scale), rh = float(map.h * turn.scale);
+    const SDL_FRect dst{float(turn.screen.x) - rw * .5f, float(turn.screen.y) - rh * .5f, rw, rh};
+    if (!SDL_RenderTextureRotated(r_, canvas_, &src, &dst, -yaw * 180.0 / 3.141592653589793, nullptr, SDL_FLIP_NONE))
+        return paint(area);
+    orientation_ = turn;
 }
 
 SDL_FRect Minimap::placement(const SDL_FRect& area, bool fitArea) const {
@@ -479,10 +536,18 @@ void Minimap::drawLarge(const SDL_FRect& area, const Camera& cam, int viewW, int
         for (const auto& m : large_->units()) {
             const double x = m.x - src.x, y = m.y - src.y;
             if (x < 0 || y < 0 || x >= src.w || y >= src.h) continue;
-            detail_->marks.push_back({float(x), float(y), m.colour, m.kind, m.flash});
+            detail_->marks.push_back({float(x), float(y), m.colour, m.kind, m.flash, m.enemy});
         }
         if (detail_->disc) detail_->drawMarks(r_, dst, float(view.scale()), alpha);
     }
+    drawZoomFrame(view, dst, cam, viewW, viewH, alpha, footprint);
+}
+
+void Minimap::drawZoomFrame(const radar::View& view, const SDL_FRect& dst, const Camera& cam, int viewW, int viewH,
+                            float alpha, const std::vector<SDL_FPoint>* footprint) {
+    if (!detail_) detail_ = std::make_unique<Detail>();
+    const double x0 = cam.x / 32., y0 = cam.y / 32.;
+    const double x1 = x0 + viewW / (32. * cam.zoom), y1 = y0 + viewH / (32. * cam.zoom);
     // Clip each segment so that panning away from the camera leaves no
     // stray lines pinned against an edge of the radar.
     auto pt = [&](double x, double y) {
@@ -507,28 +572,33 @@ void Minimap::draw(const SDL_FRect& area, const Camera& cam, int viewW, int view
     if (large_) return drawLarge(area, cam, viewW, viewH, alpha, background, footprint);
     if (!tex_) return;
     const SDL_FRect dst = placement(area, fitArea || detailed_);
-    scale_ = dst.w / w_;
+    smallView_.place({dst.x, dst.y, dst.w, dst.h});
+    if (!smallView_.ready()) return;
+    const auto& b = smallView_.source();
+    const SDL_FRect src{float(b.x), float(b.y), float(b.w), float(b.h)};
+    scale_ = dst.w / src.w;
     const float mw = dst.w, mh = dst.h;
-    dx_ = dst.x;
-    dy_ = dst.y;
+    dx_ = dst.x - src.x * scale_;
+    dy_ = dst.y - src.y * scale_;
 
     if (background) {
         SDL_SetRenderDrawColor(r_, 0, 0, 0, Uint8(200 * alpha));
         SDL_RenderFillRect(r_, &area);
     }
     if (detailed_) {
-        detail_->draw(r_, dst, scale_, alpha, fogShown_ ? fogTex_ : nullptr);
+        detail_->draw(r_, dst, scale_, alpha, fogShown_ ? fogTex_ : nullptr, src);
     } else {
         SDL_SetTextureScaleMode(tex_, scale_ == std::floor(scale_) ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_PIXELART);
         SDL_SetTextureAlphaModFloat(tex_, alpha);
-        SDL_RenderTexture(r_, tex_, nullptr, &dst);
+        SDL_RenderTexture(r_, tex_, &src, &dst);
         SDL_SetTextureAlphaModFloat(tex_, 1.0f);
         if (fogShown_ && fogTex_) {  // (fog of war; the classic minimap's units are pixels of tex_: hidden ones left out)
             SDL_SetTextureAlphaModFloat(fogTex_, alpha);
-            SDL_RenderTexture(r_, fogTex_, nullptr, &dst);
+            SDL_RenderTexture(r_, fogTex_, &src, &dst);
         }
     }
 
+    if (smallView_.zoom() > 1) return drawZoomFrame(smallView_, dst, cam, viewW, viewH, alpha, footprint);
     // Camera rectangle (world pixels -> minimap pixels: /32 * scale).
     const float k = scale_ / 32.0f;
     SDL_SetRenderDrawColor(r_, 255, 255, 255, Uint8(230 * std::min(1.0f, alpha * 1.3f)));
@@ -561,32 +631,49 @@ void Minimap::draw(const SDL_FRect& area, const Camera& cam, int viewW, int view
 }
 
 bool Minimap::worldToScreen(float wx, float wy, float& sx, float& sy) const {
-    if (large_) {
-        const auto p = large_->view.project(wx / 32., wy / 32.);
-        if (!large_->view.contains(p.x, p.y)) return false;
-        sx = float(p.x);
-        sy = float(p.y);
-        return true;
-    }
-    if (w_ <= 0 || scale_ <= 0) return false;
-    sx = dx_ + wx / 32.0f * scale_;
-    sy = dy_ + wy / 32.0f * scale_;
+    const auto& view = large_ ? large_->view : smallView_;
+    const auto p = view.project(wx / 32., wy / 32.);
+    if (!view.contains(p.x, p.y)) return false;
+    const auto screen = orientation_.project(p.x, p.y);
+    sx = float(screen.x);
+    sy = float(screen.y);
+    return true;
+}
+
+// Keyboard and battlefield pans slide a magnified overview only as the
+// camera approaches its rim. View::pan clips the overview to the board.
+void Minimap::followCamera(float wx, float wy) {
+    auto& v = large_ ? large_->view : smallView_;
+    if (!v.ready() || v.zoom() <= 1 || (large_ && v.following())) return;
+    const auto& src = v.source();
+    auto offset = [](double p, double start, double len) {
+        return std::clamp(p, start + len * .14, start + len * .86) - p;
+    };
+    v.pan(offset(wx / 32., src.x, src.w) * v.scale(), offset(wy / 32., src.y, src.h) * v.scale());
+}
+
+bool Minimap::dragEdge(float sx, float sy, double dt, float& wx, float& wy) {
+    auto& view = large_ ? large_->view : smallView_;
+    const auto local = orientation_.inverse(sx, sy);
+    sx = float(local.x);
+    sy = float(local.y);
+    if (!view.edgeDrag(sx, sy, dt)) return false;
+    const auto& d = view.destination();
+    const auto p = view.clampTile(view.tileAt(std::clamp(double(sx), d.x, d.x+d.w),
+                                              std::clamp(double(sy), d.y, d.y+d.h)));
+    wx = float(p.x * 32);
+    wy = float(p.y * 32);
     return true;
 }
 
 bool Minimap::screenToWorld(float sx, float sy, float& wx, float& wy) const {
-    if (large_) {
-        if (!large_->view.contains(sx, sy)) return false;
-        const auto p = large_->view.tileAt(sx, sy);
-        wx = float(p.x * 32);
-        wy = float(p.y * 32);
-        return true;
-    }
-    const float mx = (sx - dx_) / scale_, my = (sy - dy_) / scale_;
-    if (mx < 0 || my < 0 || mx >= w_ || my >= h_) return false;
-    wx = mx * 32.0f;
-    wy = my * 32.0f;
-    return true;
+    const auto& view = large_ ? large_->view : smallView_;
+    const auto local = orientation_.inverse(sx, sy);
+    if (!view.contains(local.x, local.y)) return false;
+    const auto p = view.tileAt(local.x, local.y);
+    wx = float(p.x * 32);
+    wy = float(p.y * 32);
+    return wx >= 0 && wy >= 0 && wx < w_ * 32 && wy < h_ * 32;
 }
 
 }  // namespace d2k::render

@@ -221,7 +221,7 @@ int ModelRenderer::buildingLife(const game::World& w, int si, int bi, const game
         st.facing = b.facing;
     }
     const float dt = lifeDt_;
-    const auto& t = t_.bin.buildings[b.type];
+    const auto& t = w.buildingTemplate(b);
     const auto& sd = w.sides()[std::size_t(si)];
     const float hk = t.hitPoints > 0 ? std::clamp(float(b.health) / float(t.hitPoints), 0.0f, 1.0f) : 1.0f;
     const float power = sd.powerDemand > 0 ? std::clamp(float(sd.powerPercent) / 100.0f, 0.0f, 1.0f) : 1.0f;
@@ -419,7 +419,7 @@ void Renderer3D::buildingLifeFx(const game::World& w, const Options& o) {
                 for (const auto& a : kAnchors)
                     if (models_->buildingAnchors(w, terrain_, int(si), bi, a.prefix, lifeAnchors_)) mask |= a.bit;
             }
-            const auto& t = t_.bin.buildings[b.type];
+            const auto& t = w.buildingTemplate(b);
             const float hk = t.hitPoints > 0 ? std::clamp(float(b.health) / float(t.hitPoints), 0.0f, 1.0f) : 1.0f;
             const bool damaged = b.health * 2 < std::int32_t(t.hitPoints);  // (fx_spark: only the damaged model has them)
             if ((mask == 0 && !damaged) || (b.flags & 0x6)) continue;  // (building up / selling: nothing runs yet)

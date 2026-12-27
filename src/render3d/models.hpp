@@ -239,10 +239,14 @@ private:
     std::vector<unsigned char> viewSkip_;  // draw(): this view's skipped draws (ModelFrame::viewCull)
     struct Draw {
         int model = -1;
+        float nightFill = 0;
+        bool sharpenUnit = false;
+        int infantryRole = 0;
         int tile = -1;  // 2D capture only
         int tileCells = 1;
         Mat4 bodyM, turretM, shadowM;
         float plane[4] = {0, 1, 0, 0};  // ground plane for projected shadows (normal, dot(normal, point))
+        bool imperialFinish = false;
         float house[3] = {1, 1, 1};
         float ps1Amb[4] = {};  // PS1 disc models: the house ambient (rgb, GTE back colour / 4096), [3] = 1 on (ps1Light)
         float flash = 0, alpha = 1;
@@ -531,7 +535,7 @@ private:
     void sortDraws();
     // The walkable cells of a building (tilesOccupiedAll but not tilesOccupiedSolid: units drive
     // over them), bit y * 4 + x; 0 for a building without a model.
-    std::uint32_t walkMask(int buildingType) const;
+    std::uint32_t walkMask(const game::World& w, const game::Building& b) const;
     void addUnit(const ModelFrame& f, const game::World& w, int side, const game::Unit& u, int type, float height,
                  bool flying);
     // Vehicle wrecks: the hulks' draws (collect), and the pose a dying unit hands its hulk.
@@ -551,7 +555,7 @@ private:
     // Placement of an object's model this frame (also for the anchors): body / turret matrices.
     struct Walkout;
     bool unitPlacement(const Terrain& terr, const game::World& w, const game::Unit& u, int type, float height,
-                       bool flying, Mat4& body, Mat4& turret, Mat4& tilt, Vec3& at, Walkout* path = nullptr) const;
+                       bool flying, Mat4& body, Mat4& turret, Mat4& tilt, Vec3& at, Walkout* path = nullptr, bool originalSize = false) const;
     // Carried cargo (docs/3d-models.md "Carried cargo"): the simulation hangs a carryall's cargo 10 px under it,
     // less than a model's height, so the meshes overlapped. Render-only extra height (px) for a flyer drawn at
     // `height`: the carrier is lifted near the ground and the cargo lowered in the air, so the cargo's top stays
@@ -583,6 +587,7 @@ private:
         const Terrain& terrain;
         const Deck* deck = nullptr;
         Vec3 origin{};
+        int turns = 0;
         float top(float x, float z) const;
     };
     // Per model: model-space boxes of the parts drawn with the body matrix (body + house) and with

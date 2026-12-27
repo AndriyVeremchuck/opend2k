@@ -31,25 +31,17 @@ std::string Settings::path() {
     return p.empty() ? std::string() : p + "settings.ini";
 }
 
-// RecalcModelRate 0x45b610: GameSpeed thresholds 7/23/39/59/78/94 select 8/10/12/15/20/25 ticks
-// per second (floats at 0x4c942c..); above 94 the rate is LimitedModelRate, which stays at its
-// initial 60 (0x45a7a0) in single player (only network games overwrite it). The tick slots also
-// cap the rate at the measured frame rate, i.e. 60 ticks/s needs >= 60 fps.
+// Normal speed is 20 ticks/s. Each step adds five ticks/s (25 percentage points).
 int Settings::gameTicksPerSecond(int gameSpeed) {
-    if (gameSpeed <= 7) return 8;
-    if (gameSpeed <= 23) return 10;
-    if (gameSpeed <= 39) return 12;
-    if (gameSpeed <= 59) return 15;
-    if (gameSpeed <= 78) return 20;
-    if (gameSpeed <= 94) return 25;
-    return 60;
+    return 5 * (speedStep(gameSpeed) + 1);
 }
 
 int Settings::speedStep(int gameSpeed) {
-    const int rate = gameTicksPerSecond(gameSpeed);
-    for (int i = 0; i < int(speedValues.size()); ++i)
-        if (gameTicksPerSecond(speedValues[i]) == rate) return i;
-    return 4;  // normal speed
+    // Keep the legacy normal, 125% and maximum presets. Split the former
+    // 125% range to encode the six intermediate rates without changing saves.
+    static constexpr std::array<int, speedValues.size() - 1> thresholds{
+        8, 40, 60, 79, 82, 84, 86, 88, 90, 92, 95};
+    return int(std::upper_bound(thresholds.begin(), thresholds.end(), gameSpeed) - thresholds.begin());
 }
 
 const std::vector<std::string>& Settings::speedLabels() {
@@ -145,7 +137,9 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
     Settings s;
     formats::skipUtf8Bom(in);  // Notepad / PowerShell 5 "UTF-8" (formats/utf8_bom.hpp)
     std::string line;
+    bool sawInfantry100 = false;
     bool sawGraphics = false, legacyHq = false, sawShroud = false, sawLighting = false, sawQuality = false, sawCycleDefault = false, sawLimits = false, sawAttackMove = false, sawTacticalPause = false, sawAnnouncer = false, sawSmoothCamera = false, sawUpgradeReminder = false, sawSmoothDriving = false, sawPlacement = false, sawPlacementRev = false, sawReimagined = false, sawMovement = false, sawStarportRetry = false, sawBuildTopRow = false, sawWallRepair = false, sawLastHarvesters = false, sawShowLastEnemies = false, sawWormsEatThumpers = false, sawFreeHarvester = false, sawModernAiRev = false, sawWildlife = false, sawWildlifeRev = false, sawInfantryRev = false, sawFpsRev = false, sawMinimapRev = false, sawAutoSave = false;
+    bool sawHarvesterSelection = false, sawOverlayRev = false;
     bool sawSidebarLayout = false, sawProducerDock = false, sawProductionMenu = false;
     int legacyWorldScale = 0;  // "stereoWorldScale" (0.0.6-test1), folded into stereoSeparation at the end
     auto toF = [](const std::string& v, float def) {
@@ -171,6 +165,8 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
         if (k == "doubleClickSelect") { s.doubleClickRadius = doubleClickRadiusFrom(v); continue; }
         if (k == "doubleClickOriginal") { s.doubleClickOriginal = v == "1"; continue; }
         if (k == "repairButtons") { s.repairButtons = v == "1"; continue; }
+        if (k == "perfOverlayRev") { sawOverlayRev = v == "1"; continue; }
+        if (k == "harvesterSelectionRev") { sawHarvesterSelection = true; continue; }
         if (k == "boxSelectHarvesters") { s.boxSelectHarvesters = v != "0"; continue; }
         if (k == "dragScroll") { s.dragScroll = v == "push" ? DragScroll::Push : v == "off" ? DragScroll::Off : DragScroll::Grab; continue; }
         if (parseKeySetting(s.keys, k, v)) continue;  // keys.base / key.<action> (platform/keybindings.hpp)
@@ -208,6 +204,10 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
         else if (k == "mapSurroundings") s.mapSurroundings = v == "on" || v == "1";
         else if (k == "mapSurroundingsFull") s.mapSurroundingsFull = v == "on" || v == "1";
         else if (k == "naturalGrade") s.naturalGrade = v == "on" || v == "1";
+        else if (k == "metalContrast") s.metalContrast = v == "on" || v == "1";
+        else if (k == "unitClarity") s.unitClarity = v == "on" || v == "1";
+        else if (k == "smaaLite") s.smaaLite = v == "on" || v == "1";
+        else if (k == "casSharp") s.casSharp = v == "on" || v == "1";
         else if (k == "epicSandworm") s.epicSandworm = v == "on" || v == "1";
         else if (k == "vehicleWrecks") s.vehicleWrecks = v == "on" || v == "1";
         else if (k == "headlights") s.headlights = headlightsFrom(v);
@@ -271,6 +271,7 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
         else if (k == "groupNumbers") s.groupNumbers = groupNumbersFrom(v);
         else if (k == "infantryScale") s.infantryScale = infantryScaleFrom(v);
         else if (k == "infantryRev") sawInfantryRev = true;
+        else if (k == "infantryScale100Rev") sawInfantry100 = true;
         else if (k == "fullscreen") s.fullscreen = v == "1";
         else if (k == "fullscreenScale") s.fullscreenScale = fullscreenScaleFrom(toI(v, 100));
         else if (k == "stereo3d" || k == "stereo") s.stereo = stereoFrom(v);  // ("stereo": the PR's preview builds)
@@ -400,6 +401,11 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
             else if (k == "mpRoomCode") s.mpRoomCode = v;
         }
     }
+    // Previous versions stored the old default even when the option was never touched.
+    if (!sawHarvesterSelection) s.boxSelectHarvesters = false;
+    // Older sessions can still rewrite their diagnostic overlay on exit.
+    // Start clean once, then respect an explicit change in Options.
+    if (!sawOverlayRev) s.perfOverlay = false;
     if (!sawGraphics && legacyHq) s.graphics = Graphics::Enhanced;
     if (!sawShroud) s.shroud = s.effects == Effects::Modern ? Shroud::Soft : Shroud::Classic;
     // Field orders, Quick orders below the radar and the production menu are a NEW player's defaults (owner and
@@ -450,6 +456,7 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
     // Infantry size (0.0.4): the default became 1.25x (owner 2026-11-25); a file written before the "infantryRev"
     // marker held the first default 100 and moves to 125 once (a size chosen after that stays).
     if (!sawInfantryRev) s.infantryScale = 125;
+    if (!sawInfantry100 && s.infantryScale == 80) s.infantryScale = 100;
     // Smooth camera (2026-11-15): on in the Enhanced / 3D presets; a file from before follows its preset.
     if (!sawSmoothCamera && (s.graphicsPreset == GraphicsPreset::Enhanced || s.graphicsPreset == GraphicsPreset::ThreeD))
         s.smoothCamera = true;
@@ -553,7 +560,25 @@ Settings::GraphicsPreset Settings::activePreset() const {
     return GraphicsPreset::Custom;
 }
 
+// GFX-80, reference 2. Keep unrelated display, accessibility and gameplay settings.
+void Settings::lockLocalLook() {
+    lookLocked = true;
+    classicView = ClassicView::Off;  // No persistent or temporary switch to 1998 sprites via Tab.
+    graphicsPreset = GraphicsPreset::Custom;
+    graphics = Graphics::ThreeD;
+    models3d = Models3D::New;
+    modelVersion = ModelVersion::Latest;
+    modelPack = "opend2k-redesign";
+    infantry3d = Infantry3D::Models;
+    reimagined = true;
+    artPack = "original";
+    terrain3d = Terrain3D::Faithful;
+    effects = Effects::Modern;
+    effectsIntensity = EffectsIntensity::Clean;
+}
+
 void Settings::applyPreset(GraphicsPreset p) {
+    if (lookLocked) return;
     if (p == GraphicsPreset::Original) {
         graphics = Graphics::Original;
         unlimitedOrders = unlimitedUnits = false;  // the 1998 limits (64-unit orders, 1000 objects per side)
@@ -740,6 +765,10 @@ void Settings::write(std::ostream& out) const {
         << "mapSurroundings=" << (mapSurroundings ? "on" : "off") << "\n"
         << "mapSurroundingsFull=" << (mapSurroundingsFull ? "on" : "off") << "\n"
         << "naturalGrade=" << (naturalGrade ? "on" : "off") << "\n"
+        << "metalContrast=" << (metalContrast ? "on" : "off") << "\n"
+        << "unitClarity=" << (unitClarity ? "on" : "off") << "\n"
+        << "smaaLite=" << (smaaLite ? "on" : "off") << "\n"
+        << "casSharp=" << (casSharp ? "on" : "off") << "\n"
         << "epicSandworm=" << (epicSandworm ? "on" : "off") << "\n"
         << "vehicleWrecks=" << (vehicleWrecks ? "on" : "off") << "\n"
         << "headlights=" << headlightsName(headlights) << "\n"
@@ -794,6 +823,7 @@ void Settings::write(std::ostream& out) const {
         << "groupNumbers=" << groupNumbersName(groupNumbers) << "\n"
         << "infantryScale=" << infantryScale << "\n"
         << "infantryRev=1\n"
+        << "infantryScale100Rev=1\n"
         << "productionMenu=" << (productionMenu == ProductionPopup::Auto ? "auto" :
                                  productionMenu == ProductionPopup::On ? "1" : "0") << "\n"
         << "sidebarLayout=" << sidebarLayoutName() << "\n"
@@ -816,6 +846,7 @@ void Settings::write(std::ostream& out) const {
         << "controls=" << (controls == Controls::Modern ? "modern" : "original") << "\n"
         << "controlsChosen=" << (controlsChosen ? 1 : 0) << "\n"
         << "smoothMotion=" << (smoothMotion ? 1 : 0) << "\n"
+        << "perfOverlayRev=1\n"
         << "perfOverlay=" << (perfOverlay ? 1 : 0) << "\n"
         << "deviceProfile=" << deviceProfile << "\n"
         << "renderResolution=" << renderResolutionName(renderResolution) << "\n"
@@ -869,6 +900,7 @@ void Settings::write(std::ostream& out) const {
         << "doubleClickSelect=" << (doubleClickRadius > 0 ? std::to_string(doubleClickRadius) : std::string("screen")) << "\n"
         << "doubleClickOriginal=" << (doubleClickOriginal ? 1 : 0) << "\n"
         << "repairButtons=" << (repairButtons ? 1 : 0) << "\n"
+        << "harvesterSelectionRev=1\n"
         << "boxSelectHarvesters=" << (boxSelectHarvesters ? 1 : 0) << "\n"
         << "dragScroll=" << (dragScroll == DragScroll::Push ? "push" : dragScroll == DragScroll::Off ? "off" : "grab") << "\n"
         << "autoSave=" << autoSave << "\n"

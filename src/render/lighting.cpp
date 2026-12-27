@@ -69,8 +69,8 @@ SceneLight fixedTime(TimeOfDay t, LightingStyle s) {
     l.identity = false;
     l.modern = modern;
     if (modern) {
-        l.bloom = t == TimeOfDay::Night ? 0.75f : t == TimeOfDay::Day || t == TimeOfDay::Cycle ? 0.3f : 0.5f;
-        l.bloomThreshold = t == TimeOfDay::Night ? 0.6f : t == TimeOfDay::Day || t == TimeOfDay::Cycle ? 0.92f : 0.78f;
+        l.bloom = t == TimeOfDay::Night ? 0.34f : t == TimeOfDay::Day || t == TimeOfDay::Cycle ? 0.12f : 0.18f;
+        l.bloomThreshold = t == TimeOfDay::Night ? 0.78f : t == TimeOfDay::Day || t == TimeOfDay::Cycle ? 0.98f : 0.90f;
         l.spec = t == TimeOfDay::Night ? 0.8f : 1.6f;
     }
     return l;

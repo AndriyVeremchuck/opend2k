@@ -32,6 +32,7 @@ bool InGamePages::openByName(const std::string& name) {
     const std::string base = skirmish_ ? "INGAME_SKIRMISH" : "INGAME";
     if (name == "pause") setStack({base});
     else if (name == "pause-save") setStack({base, "SAVE"});
+    else if (name == "pause-overwrite") setStack({base, "SAVE", "CONFIRM_OVERWRITE"});
     else if (name == "pause-load") { setStack({base}); jump("LOAD"); }
     else if (name == "pause-delete") { setStack({base}); jump("DELETEGAME"); }
     else if (name == "pause-abort") setStack({base, "CONFIRMABORT"});
@@ -85,7 +86,7 @@ bool InGamePages::special(const std::string& menu) {
     }
     if (menu == "LOAD" || menu == "DELETEGAME") {  // no saves -> NO_SAVED_GAMES (FUN_004738b0 case 5)
         bool any = false;
-        for (const SaveSlot& s : listSaveSlots()) any = any || s.used;
+        for (const SaveSlot& s : listSaveSlots(menu == "LOAD")) any = any || s.used;
         if (!any) {
             jump("NO_SAVED_GAMES");
             return true;
@@ -97,7 +98,7 @@ bool InGamePages::special(const std::string& menu) {
 void InGamePages::listSaves(UilList& l, bool all, bool withAutoSaves) {
     slots_.clear();
     std::int64_t newest = INT64_MIN;
-    for (const SaveSlot& sl : listSaveSlots(withAutoSaves)) {
+    for (const SaveSlot& sl : menuSaveSlots(withAutoSaves)) {
         if (!all && !sl.used) continue;
         if (sl.valid && sl.meta.savedAt > newest && !all) {
             newest = sl.meta.savedAt;

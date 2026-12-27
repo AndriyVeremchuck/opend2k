@@ -1,4 +1,7 @@
 #include "game/fog.hpp"
+#include "game/detection.hpp"
+#include "game/air_defence.hpp"
+#include "game/stealth_sight.hpp"
 
 #include <algorithm>
 
@@ -50,7 +53,7 @@ const FogOfWar::Memory* FogOfWar::memoryOf(int side, int index) const {
     return nullptr;
 }
 
-void FogOfWar::update(const World& w, int viewer) {
+void FogOfWar::updateSight(const World& w, int viewer) {
     const int cw = w.width(), ch = w.height();
     if (cw != w_ || ch != h_ || (viewer & 7) != viewer_) {
         reset();
@@ -60,28 +63,115 @@ void FogOfWar::update(const World& w, int viewer) {
     }
     const std::size_t n = std::size_t(std::max(w_, 0)) * std::size_t(std::max(h_, 0));
     seen_.assign(n, 0);
-    fog_.resize(n, 0);
-    changes_.clear();
-    ++frame_;
     if (n == 0) return;
+    // A gun may reach farther than its normal sight. Keep its actual
+    // target visible while engaged, without exposing a whole scout radius.
+    auto contact = [&](int side, int index, auto reaches, const Unit* shooter = nullptr) {
+        if (w.multiplayer() || viewer_ != w.mySide() || side < 0 || side >= kMaxSides ||
+            index < 0 || index == kNoIndex || !enemy(w, side)) return;
+        const auto& targets = w.sides()[side];
+        if (index >= targets.poolSize()) return;
+        if (targets.links[index].kind == SlotKind::Unit) {
+            const auto& e = targets.units[index];
+            // Explicit fire checks BlockFrom, auto fire and turrets can use
+            // the actual position. These differ part way through a step.
+            const int x = e.tileX(), y = e.tileY();
+            if (e.alive && e.health > 0 && e.state != UnitState::Dead && !w.unitIsHiddenStealth(e) && w.inBounds(x, y) &&
+                !(e.flags & (unit_flags::kCloaked | unit_flags::kNotDrawn | unit_flags::kGone)) &&
+                (!(e.flags & unit_flags::kCarried) || (e.flags & unit_flags::kFlying)) &&
+                ((shooter && (e.flags & unit_flags::kFlying) && tactics::airDefender(w,*shooter))
+                    ? tactics::hostileAircraft(w, shooter->side, e) && tactics::airReach(w,*shooter,e)
+                    : reaches(x, y) || ((x != e.blockFromX || y != e.blockFromY) && reaches(e.blockFromX, e.blockFromY))))
+                seen_[std::size_t(y) * w_ + x] = 1;
+        } else if (targets.links[index].kind == SlotKind::Building) {
+            const auto& b = targets.buildings[index];
+            if (!b.alive || b.state == 17) return;
+            const auto mask = w.buildingTemplate(b).tilesOccupiedSolid;
+            for (int i = 0; i < 16; ++i) {
+                const int x = b.tileX + i % 4, y = b.tileY + i / 4;
+                if ((mask & (1u << i)) && w.inBounds(x, y) && reaches(x, y))
+                    seen_[std::size_t(y) * w_ + x] = 1;
+            }
+        }
+    };
     // Sight: the viewer's side and its allies (as the shroud: revealUnitsSliceOf, revealBuildingType).
     const auto& sides = w.sides();
     for (int s = 0; s < int(sides.size()); ++s) {
-        if (enemy(w, s)) continue;
         const Side& sd = sides[std::size_t(s)];
+        if (enemy(w, s)) {
+            // The shroud opens on firing, but the live fog used to hide
+            // the attacker again on the same frame. Use saved combat state
+            // and reveal just its cell while it engages a live local target.
+            if (w.multiplayer() || viewer_ != w.mySide() || w.diplomacy(viewer_, s) != 1) continue;
+            auto firingAtViewer = [&](const auto& gun) {
+                if (gun.enemySide != viewer_ || gun.enemyIndex == kNoIndex) return false;
+                const Side& own = sides[viewer_];
+                const int id = gun.enemyIndex;
+                if (id < 0 || id >= own.poolSize()) return false;
+                if (own.links[id].kind == SlotKind::Unit) {
+                    const Unit& u = own.units[id];
+                    return u.alive && u.health > 0 && u.state != UnitState::Dead && !(u.flags & unit_flags::kGone);
+                }
+                const Building& b = own.buildings[id];
+                return own.links[id].kind == SlotKind::Building && b.alive && b.health > 0 && b.state != 17;
+            };
+            for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
+                const Unit& gun = sd.units[i];
+                if ((detection::firingWindow(w, gun) && firingAtViewer(gun)) ||
+                    ((gun.flags & unit_flags::kStealth) && !(gun.flags & unit_flags::kCloaked) &&
+                     detection::nearDetector(w, gun.blockFromX, gun.blockFromY, s, viewer_)))
+                    contact(s, i, [](int, int) { return true; });
+            }
+            for (int i = sd.firstBuilding; i != -1; i = sd.nextObject(i)) {
+                const Building& gun = sd.buildings[i];
+                if (gun.reloadDelay && w.buildingTemplate(gun).primaryWeapon >= 0 && firingAtViewer(gun))
+                    contact(s, i, [](int, int) { return true; });
+            }
+            continue;
+        }
         for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
             const Unit& u = sd.units[std::size_t(i)];
-            const int sight = w.unitTemplate(u).sightRadius;
+            if (s == viewer_ && u.alive && u.health > 0 && !(u.flags & unit_flags::kCarried) && u.enemyIndex != kNoIndex)
+                contact(u.enemySide, u.enemyIndex, [&](int x, int y) { return w.weaponReaches(u, x, y); }, &u);
+            if (detection::scout(w,u)) {
+                if (w.inBounds(u.tileX(),u.tileY()))
+                    detection::stampSight(w,u.tileX(),u.tileY(),0,[&](std::size_t start,int count) {
+                        std::fill_n(seen_.begin()+start,count,1);
+                    },true);
+                continue;
+            }
+            const int sight = w.unitSightRadius(u);
             if (!u.alive || sight == 0 || (u.flags & unit_flags::kCarried)) continue;
-            stamp(w, w.coords().t8(u.blockToX), w.coords().t8(u.blockToY), sight);  // (bytes up to 255, as the shroud)
+            if (detection::boosted(w, u)) {
+                detection::stampSight(w, w.coords().off8(u.blockToX), w.coords().off8(u.blockToY), sight,
+                    [&](std::size_t start, int count) { std::fill_n(seen_.begin() + start, count, 1); });
+            } else stamp(w, w.coords().t8(u.blockToX), w.coords().t8(u.blockToY), sight);
         }
         for (int i = sd.firstBuilding; i != -1; i = sd.nextObject(i)) {
             const Building& b = sd.buildings[std::size_t(i)];
             if (!b.alive) continue;
+            if (s == viewer_ && !w.multiplayer() && s == w.mySide()) {
+                if (b.health <= 0 || b.state == 17) continue;
+                detection::stampBase(w, b, [&](int y, int lo, int hi) {
+                    std::fill_n(seen_.begin() + std::size_t(y) * w_ + lo, hi - lo, 1);
+                });
+            }
+            if (s == viewer_ && b.state != 17 && b.enemyIndex != kNoIndex)
+                contact(b.enemySide, b.enemyIndex, [&](int x, int y) { return w.buildingCanAttackTile(b, x, y); });
             const auto& t = w.buildingTemplate(b);
             stamp(w, (t.artWidth >> 6) + w.coords().t8(b.tileX), (t.artHeight >> 6) + w.coords().t8(b.tileY), t.sightRadius);
         }
     }
+}
+
+void FogOfWar::update(const World& w, int viewer) {
+    updateSight(w, viewer);
+    const auto& sides = w.sides();
+    const auto n = seen_.size();
+    fog_.resize(n, 0);
+    changes_.clear();
+    ++frame_;
+    if (n == 0) return;
     for (int y = 0; y < h_; ++y) {
         int begin = -1;
         for (int x = 0; x < w_; ++x) {

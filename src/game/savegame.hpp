@@ -246,6 +246,13 @@ struct SaveMeta {
     bool sharedStarts = false;    // GameStart::sharedStartsRule ("Start positions: Shared"; only the setup)
     bool modernMovement = false;  // GameStart::modernMovement ("Unit movement: Modern"; v10)
     float cameraX = 0, cameraY = 0, cameraZoom = 1;
+    float cycleSeconds = -1;  // optional local lighting clock, absent from older saves
+    // Optional CAM1 metadata for local battles. No change to legacy fields.
+    bool extendedShore = false;  // RIM1: generated extensions have already been applied
+    bool hasView = false, tiltAbsolute = false;
+    float yaw = 0, tilt = 0;
+    int placingType = -1;
+    std::uint8_t placingTurns = 0;
     std::uint32_t gameTicks = 0;  // informational (also in the world section)
     // The frontend's on-screen mission message log (text already resolved, shown until `until`).
     struct Message {

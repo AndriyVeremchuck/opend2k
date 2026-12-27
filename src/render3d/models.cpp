@@ -1,4 +1,7 @@
+#include "game/specialists.hpp"
+#include "render/unit_size.hpp"
 #include "render3d/models.hpp"
+#include "render3d/infantry_paint.hpp"
 
 #include "render/decor_assets.hpp"
 #include "render/decor_props.hpp"
@@ -13,6 +16,7 @@
 #include "formats/ps1_disc.hpp"
 #include "formats/ps1_models.hpp"
 #include "game/world.hpp"
+#include "game/rotation.hpp"
 #include "render/art_pack.hpp"
 #include "render/fog_fade.hpp"
 #include "render/fog_view.hpp"
@@ -134,6 +138,7 @@ struct ModelFU {
     float gplane[4];    // the model's ground plane (Realistic grade: the sand dust over its foot)
     float dust[4];      // x = 1 / the foot band's height (px; 0 = none), y = the dust's share
     float ps1amb[4];    // PS1 disc models: rgb = the house ambient (GTE back colour / 4096), w = 1 on
+    float infantry[4];   // x = uniform colour ID
 };
 
 std::string trim(std::string s) {
@@ -699,6 +704,10 @@ bool ModelRenderer::load(Source s, const std::string& ps1Image, const std::strin
     // both empty = its own art, no model.
     std::vector<std::string> unitName(formats::kMaxUnitTypes);
     for (int i = 0; i < formats::kMaxUnitTypes; ++i) unitName[std::size_t(i)] = t_.bin.unitNames[i];
+    for (int i=30;i<34;++i) {
+        const int parent=game::specialists::art(t_.bin,i);
+        if(parent!=i) {unitName[i]=unitName[parent];unitKey[i]=unitKey[parent];}
+    }
     int keyed = 0, own = 0;
     for (std::size_t i = 0; i < keyUnitName_.size() && i < keyUnitGroup_.size() && i < unitName.size(); ++i) {
         keyed += (keyUnitName_[i] != unitName[i] || keyUnitGroup_[i] != unitKey[i]) && i < t_.bin.unitCount;
@@ -874,6 +883,16 @@ static bool wantsPrevious(const std::string& key, bool named = false) {  // name
 
 std::string ModelRenderer::fileFor(const char* kind, const std::string& key) const {
     std::error_code ec;
+    // Keep Previous, third-party packs and the user's stock files intact.
+    // Keep the original winged transport, including its authored cargo hang.
+    if (key != "CARRYALL" && prevRoot_.empty() && prevOverlayRoot_.empty() && !wantsPrevious(key) &&
+        fs::path(root_).parent_path().filename()=="opend2k-redesign" && !std::getenv("D2K_STOCK_MODELS")) {
+        const auto file=fs::path(root_) / "field88" / kind / (key+".glb");
+        if (fs::is_regular_file(file,ec)) {
+            SDL_Log("3D models: field88 %s",key.c_str());
+            return file.string();
+        }
+    }
     if (!overlayRoot_.empty()) {
         // Settings::modelVersion = Previous: the Reimagined model of 0.0.6, or none then (the main pack's / previous).
         if (!prevOverlayRoot_.empty()) {
@@ -1242,6 +1261,14 @@ ModelRenderer::Wanted ModelRenderer::wantedFor(const formats::Templates& t, cons
     Wanted r;
     r.units.assign(formats::kMaxUnitTypes, 0);
     r.buildings.assign(formats::kMaxBuildingTypes, 0);
+    // Reinforcements and captured factories can introduce another house
+    // mid-frame. On large desktops decode the complete roster on the loading
+    // worker instead of synchronously in loadPending on its first appearance.
+    if (SDL_GetSystemRAM() >= 16000 && !std::getenv("D2K_STREAM_MODELS")) {
+        std::fill_n(r.units.begin(),std::min(r.units.size(),std::size_t(t.bin.unitCount)),1);
+        std::fill_n(r.buildings.begin(),std::min(r.buildings.size(),std::size_t(t.bin.buildingCount)),1);
+        return r;
+    }
     unsigned houses = 0;
     for (const auto& side : w.sides()) {
         bool any = false;
@@ -1367,6 +1394,42 @@ bool ModelRenderer::loadVariants(int mi, const std::string& packDir, const std::
     formats::Model3D& m = models_[std::size_t(mi)];
     AnimInfo& ai = anim_[std::size_t(mi)];
     std::error_code ec;
+    if (key=="HARVESTER" && fs::path(glbPath).parent_path().parent_path().filename()=="field88") {
+        // The replacement hull has no legacy pipe nodes. Extend two concentric sleeves
+        // from its rear socket. The final mouth is the dockOffset alignment point.
+        float rear=0, top=0;
+        for (const auto& v:m.body.tris) { rear=std::max(rear,v.pos[2]); top=std::max(top,v.pos[1]); }
+        if (rear<=0 || top<=0) return false;
+        ai.poseCount=11;
+        m.bodyPoses.resize(11);
+        for (int frame=0;frame<=10;++frame) {
+            auto& mesh=m.bodyPoses[frame];
+            mesh=m.body;
+            auto sleeve=[&](float from,float to,float radius,float tone){
+                auto point=[&](int step,float z){
+                    const float angle=step*(6.28318531f/12);
+                    formats::MeshVertex v;
+                    v.nrm[0]=std::cos(angle); v.nrm[1]=std::sin(angle);
+                    v.pos[0]=radius*v.nrm[0]; v.pos[1]=top*.43f+radius*v.nrm[1]; v.pos[2]=z;
+                    v.rgba[0]=tone; v.rgba[1]=tone*.79f; v.rgba[2]=tone*.54f;
+                    v.textured=0; v.metal=.64f; v.gloss=.54f;
+                    return v;
+                };
+                for(int i=0;i<12;++i){
+                    auto a=point(i,from), b=point(i+1,from), c=point(i+1,to), d=point(i,to);
+                    mesh.tris.insert(mesh.tris.end(),{a,b,c,a,c,d});
+                }
+            };
+            float t=std::clamp((frame-6)/4.f,0.f,1.f);
+            float joint=rear*(.95f+.34f*t), tip=joint+rear*(.07f+.34f*t*t);
+            sleeve(.20f*rear,joint,1.58f,.26f);
+            sleeve(joint-.86f,joint,1.84f,.74f);
+            sleeve(joint-.15f,tip,1.20f,.52f);
+            sleeve(tip-.63f,tip,1.39f,.79f);
+        }
+        SDL_Log("3D models: HARVESTER field88: 11 articulated docking poses, rear %.2f height %.2f",rear,top);
+        return true;
+    }
     fs::path vdir = fs::path(packDir) / "variants";
     if (!fs::is_directory(vdir, ec)) vdir = fs::path(packDir) / "models" / "variants";
     if (!fs::is_directory(vdir, ec)) return false;
@@ -1689,7 +1752,7 @@ InfantryMotion* ModelRenderer::easeInfantryYaw(const ModelFrame& f, const game::
                 in.crawlScale = p.scale;
         }
         in.yaw = in.action && in.crawlScale == 0 && in.actionFrame < 0 ? radians(p.yaw) : facingAngle(u.facing);
-        in.scale = infantryScale_;
+        in.scale = infantryScale_ * (sheet_ ? 1.f : render::unitSize);
         if (sheet_) {
             // Let the gait cover one map pixel for every pixel of travel, also north-south.
             in.z = sheet_->groundZ(in.z);
@@ -2486,7 +2549,7 @@ void ModelRenderer::drawnFacing(const game::Unit& u, int type, float& body, floa
 }
 
 bool ModelRenderer::unitPlacement(const Terrain& terr, const game::World& w, const game::Unit& u, int type, float height,
-                                  bool flying, Mat4& body, Mat4& turret, Mat4& tilt, Vec3& at, Walkout* path) const {
+                                  bool flying, Mat4& body, Mat4& turret, Mat4& tilt, Vec3& at, Walkout* path, bool originalSize) const {
     if (type < 0 || type >= int(unitModel_.size()) || spriteInfantry(type)) return false;
     const int mi = unitModelFor(type, u.side);
     if (mi < 0 || mi >= int(models_.size())) return false;
@@ -2546,6 +2609,15 @@ bool ModelRenderer::unitPlacement(const Terrain& terr, const game::World& w, con
             const float d = it->second.yaw - bodyF;
             bodyF += d, turretF += d;
         }
+    const auto& storm = w.tornado();
+    if (!flying && storm.lift && u.posZ>0 && !(u.flags & game::unit_flags::kExcluded)) {
+        const float t = float(storm.lift) / game::Tornado::duration;
+        const float arc = 4*t*(1-t);
+        const float angle = render::stormPosition(w,u,at.x,at.z);
+        at.y += terr.height(at.x,at.z)-terr.height(gx,gy);
+        const float roll = arc*(walker ? 1.4f : .60f);
+        tilt = yawM(angle) * rollM(roll*std::sin(angle+u.index)) * pitchM(roll*.67f) * tilt;
+    }
     body = translate(at.x, at.y, at.z) * tilt * yawM(facingAngle(bodyF));
     if (flying) {
         // Carried cargo (a delivery's cargo, drawn with its carrier's slot, or a unit a carryall picked up): hung
@@ -2556,7 +2628,7 @@ bool ModelRenderer::unitPlacement(const Terrain& terr, const game::World& w, con
         const game::Unit* carrier = type != u.type ? &u : ((u.flags & 0x140) == 0x100 ? carrierOf(w, u) : nullptr);
         Mat4 cb, ct, ctilt;
         Vec3 cat;
-        if (carrier && unitPlacement(terr, w, *carrier, carrier->type, flyerAltitude(*carrier), true, cb, ct, ctilt, cat)) {
+        if (carrier && unitPlacement(terr, w, *carrier, carrier->type, flyerAltitude(*carrier), true, cb, ct, ctilt, cat, nullptr, true)) {
             // (heights above each one's flight ground, hang included: the same ground for both but at the pickup)
             float lx = 0, ly = 0;
             const float d = height - (cat.y - landingGround(terr, w, *carrier, lx, ly));
@@ -2617,6 +2689,10 @@ bool ModelRenderer::unitPlacement(const Terrain& terr, const game::World& w, con
         Mat4 g;
         g.m[0] = g.m[5] = g.m[10] = infantryScale_;
         body = body * g;
+    }
+    if (!originalSize && !sheet_) {
+        const float size = render::unitSizeFor(t_.bin.units[type].specialBehavior);
+        body = body * scaleXYZ(size,size,size);
     }
     const formats::Model3D& m = models_[std::size_t(mi)];
     turret = body * translate(m.turretPivot[0], m.turretPivot[1], m.turretPivot[2]) * yawM(facingAngle(turretF - bodyF)) *
@@ -2881,7 +2957,8 @@ bool ModelRenderer::smallOnScreen(const ModelFrame& f, const GpuModel& g, const 
         !f.camera->project(Vec3{at.x, at.y, at.z + 32}, x2, y2))
         return false;
     const float px = std::max(std::hypot(x1 - x0, y1 - y0), std::hypot(x2 - x0, y2 - y0));
-    return px < lodPxPerTile_;
+    // Retain full geometry nearby, simplify distant units earlier under load.
+    return px < lodPxPerTile_ * (1.15f + .30f * f.graphicsLoad);
 }
 
 void ModelRenderer::ageFacings() {
@@ -2968,6 +3045,10 @@ void ModelRenderer::addUnit(const ModelFrame& f, const game::World& w, int sideI
         d.alpha *= flyerFade_;  // (collect: the fade at the edge of the shroud; 1 elsewhere)
     }
     d.flash = (u.flicker & 2) ? 0.43f : 0.0f;
+    d.infantryRole = infantryRole(t_.bin, type);
+    d.sharpenUnit = f.unitClarity && !sheet_ && u.health > 0 && d.alpha >= 0.99f;
+    if (!sheet_ && d.alpha == 1.0f && u.health > 0 && !(u.flags & game::unit_flags::kDrawnBehind))
+        d.nightFill = std::clamp(f.lamps * 1.5f, 0.0f, 1.0f);
     Mat4 tilt;
     Vec3 at;
     const UnitPose p = unitPose(u, type, mi);
@@ -3036,7 +3117,7 @@ void ModelRenderer::addUnit(const ModelFrame& f, const game::World& w, int sideI
     d.house[1] = float((c >> 8) & 0xFF) / 255.0f;
     d.house[2] = float((c >> 16) & 0xFF) / 255.0f;
     if (models_[std::size_t(d.model)].ps1) ps1Light(models_[std::size_t(d.model)], house, false, false, d.house, d.ps1Amb);
-    d.lod = d.bodyPose < 0 && smallOnScreen(f, g, at);
+    d.lod = d.bodyPose < 0 && ((d.shadowOnly && g.hasLod && lodPxPerTile_ > 0) || smallOnScreen(f, g, at));
     if (!flying && !d.shadowOnly && !serviceBays_.empty()) serviceUnit(w, u, d);
     if (silOn_ && sideIdx == silSide_ && !flying && !d.shadowOnly && d.alpha >= 1 && !silNear_.empty()) {
         const int cx = u.posX >> 21, cy = u.posY >> 21;
@@ -3175,9 +3256,10 @@ float ModelRenderer::buildingAssembly(const game::World& w, int side, int buildi
         o.x = foot.x;
         o.y = foot.z;
         o.z = foot.y - groundY;
-        o.w = a.hi[0] - a.lo[0];
-        o.d = a.hi[2] - a.lo[2];
-        o.h = a.hi[1] - a.lo[1];
+        const float size=render::buildingSizeFor(w.buildingTemplate(b).specialBehavior);
+        o.w = size*(a.hi[0] - a.lo[0]);
+        o.d = size*(a.hi[2] - a.lo[2]);
+        o.h = size*(a.hi[1] - a.lo[1]);
         o.t0 = a.t0;
         o.t1 = a.t0 + a.dur;
         o.motion = a.motion;
@@ -3197,7 +3279,8 @@ bool ModelRenderer::buildingPlacement(const Terrain& terr, const game::Building&
     const int mi = modelOf(b);
     if (mi < 0 || mi >= int(models_.size())) return false;
     const formats::Model3D& m = models_[std::size_t(mi)];
-    const auto& t = t_.bin.buildings[b.type];
+    const auto& base = t_.bin.buildings[b.type];
+    const auto t = game::rotateBuilding(base, b.turns);
     const int fw = std::max(1, int(t.artWidth) / 32), fh = std::max(1, int(t.artHeight) / 32);
     float ox, oz, cox, coz;
     int cx0, cy0, cx1, cy1;
@@ -3212,11 +3295,31 @@ bool ModelRenderer::buildingPlacement(const Terrain& terr, const game::Building&
         ox = float(b.tileX * 32) + cox;
         oz = float(b.tileY * 32) + coz;
     }
+    // The centre of occupied cells rotates with the mask. Art-corner
+    // anchors instead rotate about the centre of the original rectangle.
+    if (b.turns && (m.anchor == formats::Model3D::Anchor::ArtTopLeft ||
+                    m.anchor == formats::Model3D::Anchor::ArtBottomLeft)) {
+        float x = 0, z = m.anchor == formats::Model3D::Anchor::ArtBottomLeft ? base.artHeight : 0;
+        int width = base.artWidth, height = base.artHeight;
+        for (int n = 0; n < b.turns; ++n) {
+            const float oldX = x;
+            x = height - z;
+            z = oldX;
+            std::swap(width, height);
+        }
+        ox = b.tileX * 32.f + x;
+        oz = b.tileY * 32.f + z;
+    }
     const int cell = foundationCell(t.tilesOccupiedAll);
     const float fallback = terr.maxHeight(b.tileX, b.tileY, b.tileX + fw - 1, b.tileY + fh - 1);
     groundY = cell < 0 ? fallback : terr.foundationAt(b.tileX + cell % 4, b.tileY + cell / 4, fallback);
     // (build-up / selling: the whole model stands; the draw cuts it, render/buildup_fx.hpp)
-    body = translate(ox, groundY + kFoundationLift, oz);
+    // Keep the occupied tiles, rotation pivot and foundation plane fixed.
+    const float size=render::buildingSizeFor(t.specialBehavior);
+    const float centerX=b.tileX*32.f+cox, centerZ=b.tileY*32.f+coz;
+    body = translate(centerX+(ox-centerX)*size,groundY+kFoundationLift,centerZ+(oz-centerZ)*size)
+           * scaleXYZ(size,size,size);
+    if (b.turns) body = body * yawM(b.turns * 1.57079632679f);
     // Drop-in (render/building_dropin.hpp): lifted while it falls, squashed on landing, the footprint
     // spreading about its centre while it unfolds (model_vs unfolds the height bands).
     if (const float p = dropInProgress(b); p >= 0) {
@@ -3248,9 +3351,10 @@ float ModelRenderer::groundOffset(const game::World& w, float wx, float wy) cons
 
 // Walkable cells (docs/3d-models.md "Walkable cells"): the footprint cells units drive over (the
 // front row of most buildings, the refinery's dock and back corner, the repair pad's corners).
-std::uint32_t ModelRenderer::walkMask(int type) const {
+std::uint32_t ModelRenderer::walkMask(const game::World& w, const game::Building& b) const {
+    const int type = b.type;
     if (type < 0 || type >= int(buildingModel_.size()) || buildingModel_[std::size_t(type)] < 0) return 0;
-    const auto& bt = t_.bin.buildings[type];
+    const auto& bt = w.buildingTemplate(b);
     return bt.tilesOccupiedAll & ~bt.tilesOccupiedSolid & 0xFFFFu;
 }
 
@@ -3265,7 +3369,7 @@ float ModelRenderer::walkableBias(const game::World& w, float wx, float wy) cons
             if (!b.alive) continue;
             const int dx = cx - b.tileX, dy = cy - b.tileY;
             if (dx < 0 || dy < 0 || dx > 3 || dy > 3) continue;
-            if (walkMask(b.type) & (1u << (dy * 4 + dx))) return 14.0f;
+            if (walkMask(w, b) & (1u << (dy * 4 + dx))) return 14.0f;
         }
     return 0;
 }
@@ -3298,13 +3402,13 @@ float ModelRenderer::deckAt(const game::World& w, float wx, float wy, int cx, in
                 }
             }
             if (dx < 0 || dy < 0 || dx > 3 || dy > 3) continue;
-            const auto& bt = t_.bin.buildings[b.type];
+            const auto& bt = w.buildingTemplate(b);
             if (!(bt.tilesOccupiedAll & (1u << (dy * 4 + dx)))) continue;
             namespace bb = game::building_behaviour;
             const bool deck = (bt.specialBehavior == bb::kRefinery && dx == bt.exitPoint1X && dy == bt.exitPoint1Y) ||
                               bt.specialBehavior == bb::kRepairPad ||
-                              (bt.specialBehavior == bb::kHeavyFactory && dx == 0 && dy == 2) ||
-                              (bt.specialBehavior == bb::kLightFactory && dx == 2 && dy == 1);
+                              ((bt.specialBehavior == bb::kHeavyFactory || bt.specialBehavior == bb::kLightFactory) &&
+                               dx == bt.exitPoint2X && dy == bt.exitPoint2Y);
             const bool barracks = path && isBarracksType(b.type);
             if (!deck && !barracks) return 0;
             const int mi = modelOf(b);
@@ -3315,6 +3419,7 @@ float ModelRenderer::deckAt(const game::World& w, float wx, float wy, int cx, in
             if (barracks && !dk.paving.empty()) {
                 if (!buildingPlacement(path->terrain, b, body, turret, groundY)) return 0;
                 path->deck = &dk;
+                path->turns = b.turns;
                 path->origin = {body.m[12], body.m[13] - kFoundationLift, body.m[14]};
                 return std::max(0.f, path->top(wx, wy) - path->terrain.height(wx, wy));
             }
@@ -3322,7 +3427,9 @@ float ModelRenderer::deckAt(const game::World& w, float wx, float wy, int cx, in
             static const Terrain kFlat;  // only the origin and the growth are needed here
             if (!buildingPlacement(kFlat, b, body, turret, groundY)) return 0;
             const float grow = body.m[5];
-            const float mx = wx - body.m[12], mz = wy - body.m[14];
+            const float size=render::buildingSizeFor(bt.specialBehavior);
+            float mx = (wx - body.m[12])/size, mz = (wy - body.m[14])/size;
+            for (int n = 0; n < b.turns; ++n) { std::swap(mx, mz); mz = -mz; }
             float best = -1;
             for (const float o : {0.0f, -5.0f, 5.0f})
                 for (const float p : {0.0f, -5.0f, 5.0f}) {
@@ -3352,7 +3459,7 @@ bool ModelRenderer::dockOffset(const game::World& w, const game::Unit& u, int mi
     if (u.refineryIndex < 0 || u.refineryIndex >= int(sd.buildings.size())) return false;
     const game::Building& b = sd.buildings[std::size_t(u.refineryIndex)];
     if (!b.alive || b.type < 0 || b.type >= int(buildingModel_.size())) return false;
-    const auto& bt = t_.bin.buildings[b.type];
+    const auto& bt = w.buildingTemplate(b);
     if (bt.specialBehavior != game::building_behaviour::kRefinery) return false;
     if (u.blockFromX != b.tileX + bt.exitPoint1X || u.blockFromY != b.tileY + bt.exitPoint1Y) return false;
     const int bm = modelOf(b);
@@ -3372,7 +3479,8 @@ bool ModelRenderer::dockOffset(const game::World& w, const game::Unit& u, int mi
     const Vec4 target = body * Vec4{inlet->pos[0], inlet->pos[1], inlet->pos[2], 1};
     const DockTip& tip = dockTip_[std::size_t(mi)];
     const float a = facingAngle(u.facing), c = std::cos(a), s = std::sin(a);
-    const float nx = gx + c * tip.x - s * tip.z, nz = gy + s * tip.x + c * tip.z;
+    const float nx = gx + render::unitSize*(c * tip.x - s * tip.z);
+    const float nz = gy + render::unitSize*(s * tip.x + c * tip.z);
     float dx = target.x - nx, dz = target.z - nz;
     const float len = std::sqrt(dx * dx + dz * dz);
     constexpr float kMax = 32;  // px: a refinery model without a matching inlet does not drag it away
@@ -3384,7 +3492,10 @@ bool ModelRenderer::dockOffset(const game::World& w, const game::Unit& u, int mi
 }
 
 float ModelRenderer::Walkout::top(float x, float z) const {
-    const float h = deck->step(x - origin.x, z - origin.z);
+    x -= origin.x;
+    z -= origin.z;
+    for (int n = 0; n < turns; ++n) { std::swap(x, z); z = -z; }
+    const float h = deck->step(x/render::buildingSize, z/render::buildingSize)*render::buildingSize;
     return h > 0 ? origin.y + h : -1e20f;
 }
 
@@ -3527,7 +3638,12 @@ bool ModelRenderer::buildingSurface(const game::World& w, const Terrain& terr, i
     const int mi = modelOf(b);
     const Roof& rf = roof(mi);
     if (rf.w == 0 || rf.maxY <= 1) return false;
-    const float mx = gx - body.m[12], mz = gy - body.m[14];
+    // Sample the roof in model coordinates, then return to world space.
+    const float dx = gx - body.m[12], dz = gy - body.m[14];
+    const float scale2 = body.m[0] * body.m[0] + body.m[2] * body.m[2];
+    if (scale2 < 1e-6f) return false;
+    const float mx = (body.m[0] * dx + body.m[2] * dz) / scale2;
+    const float mz = (body.m[8] * dx + body.m[10] * dz) / scale2;
     const float want = std::max(4.0f, rf.maxY * 0.33f);
     const int ci = int(std::floor((mx - rf.x0) / Roof::kRes)), cj = int(std::floor((mz - rf.z0) / Roof::kRes));
     const int R = int(std::ceil(16.0f / Roof::kRes));
@@ -3541,8 +3657,10 @@ bool ModelRenderer::buildingSurface(const game::World& w, const Terrain& terr, i
             if (d < best) best = d, bi = i, bj = j;
         }
     if (bi < 0) return false;
-    gx = body.m[12] + rf.x0 + (float(bi) + 0.5f) * Roof::kRes;
-    gy = body.m[14] + rf.z0 + (float(bj) + 0.5f) * Roof::kRes;
+    const float rx = rf.x0 + (float(bi) + 0.5f) * Roof::kRes;
+    const float rz = rf.z0 + (float(bj) + 0.5f) * Roof::kRes;
+    gx = body.m[12] + body.m[0] * rx + body.m[8] * rz;
+    gy = body.m[14] + body.m[2] * rx + body.m[10] * rz;
     top = body.m[13] + rf.y[std::size_t(bj) * std::size_t(rf.w) + std::size_t(bi)] * body.m[5];
     return true;
 }
@@ -3709,7 +3827,7 @@ float ModelRenderer::rayUnit(const game::World& w, const Terrain& terr, int side
     const float height = flying ? float(game::fixToPixel(u.posZ) & 0xff) : float(game::fixToPixel(u.posZ));
     Mat4 body, turret, tilt;
     Vec3 at;
-    if (!unitPlacement(terr, w, u, u.type, height, flying, body, turret, tilt, at)) return -1;
+    if (!unitPlacement(terr, w, u, u.type, height, flying, body, turret, tilt, at, nullptr, true)) return -1;
     const PickBox& pb = pickBox(unitModelFor(u.type, u.side));
     float best = -1;
     Vec3 mo, md;
@@ -3868,7 +3986,7 @@ void ModelRenderer::collect(const ModelFrame& f) {
             if (machineryOnly_ && (b.flags & 0x100000)) return;
             const int mi = modelOf(b);  // (damaged models: below half health)
             if (mi < 0 || mi >= int(gpu_.size())) return;
-            const auto& t = t_.bin.buildings[b.type];
+            const auto& t = w.buildingTemplate(b);
             const int fw = std::max(1, int(t.artWidth) / 32), fh = std::max(1, int(t.artHeight) / 32);
             bool vis = false;
             for (int y = 0; y < fh && !vis; ++y)
@@ -3886,7 +4004,8 @@ void ModelRenderer::collect(const ModelFrame& f) {
             if (visibility == ModelVisibility::Outside) return;
             d.shadowOnly = visibility == ModelVisibility::Shadow;
             d.model = mi;
-            d.flash = (b.flicker & 2) ? 0.43f : 0.0f;
+            d.flash = (b.flicker & 2) ? 0.43f :
+                      render::highlightHostile(w, b, f.playerSide) ? 0.055f : 0.0f;
             d.shadowM = translate(d.bodyM.m[12], groundY + 0.6f, d.bodyM.m[14]);
             d.dustBand = std::clamp(0.15f * g.top, 3.0f, 12.0f);  // Realistic grade: sand drifted against the walls
             d.turret = g.turret.count > 0;
@@ -3975,6 +4094,15 @@ void ModelRenderer::collect(const ModelFrame& f) {
                 }
             }
             const int colour = render::sideColour(w, side.id);
+            // Leave the dedicated Imperial geometry and PBR materials alone.
+            const std::string_view key(t_.bin.buildingNames[b.type]);
+            d.imperialFinish = side.house == kEmperorHouse && colour == 3 && !w.skirmish &&
+                !w.multiplayer() && !usesEmperorBarracks(b) && !models_[std::size_t(mi)].ps1 &&
+                !key.starts_with("EMPEROR") && !key.starts_with("IMPERIAL") &&
+                t.specialBehavior != game::building_behaviour::kWall &&
+                t.specialBehavior != game::building_behaviour::kConcrete;
+            if (d.imperialFinish && w.gameTicks()%300 == 0 && SDL_getenv("D2K_PAINT_AUDIT"))
+                SDL_Log("Regalia %d %.*s", b.type,int(key.size()),key.data());
             const formats::Rgba c = colours_[std::size_t(std::clamp(colour, 0, formats::kColourRows - 1))][8];
             d.house[0] = float(c & 0xFF) / 255.0f;
             d.house[1] = float((c >> 8) & 0xFF) / 255.0f;
@@ -3997,7 +4125,7 @@ void ModelRenderer::collect(const ModelFrame& f) {
                 }
             }
             if (walkPipe_ && !d.shadowOnly)
-                if (const std::uint32_t m = walkMask(b.type); m) {
+                if (const std::uint32_t m = walkMask(w, b); m) {
                     d.walk[0] = float(b.tileX * 32);
                     d.walk[1] = float(b.tileY * 32);
                     d.walk[2] = float(m);
@@ -4194,6 +4322,8 @@ void ModelRenderer::collect(const ModelFrame& f) {
                 }
             const float gx = float(game::fixToPixel(u.posX)), gy = float(game::fixToPixel(u.posY));
             if (!(u.flags & 0x200140)) {
+                // Sprite infantry have already been submitted in the billboard pass.
+                if (spriteInfantry(u.type)) continue;
                 if (hidden(int(std::floor(gx / 32)), int(std::floor(gy / 32))) || render::fxHideUnits()) continue;
                 const float fa = machineryOnly_ ? 1.0f : render::fogUnitAlpha(u);  // (fog of war: fading in)
                 if (fa <= 0.0f) continue;
@@ -4255,7 +4385,7 @@ bool ModelRenderer::carriedHull(const Terrain& terrain, const sandworm::Strike& 
     const float x = u.posX / 65536.f, z = u.posY / 65536.f;
     const Vec3 origin{float(m.x), terrain.height(float(m.x), float(m.y)), float(m.y)};
     const Vec3 start{x + (p.framed ? p.shiftE : 0), terrain.height(x, z), z - (p.framed ? p.shiftN : 0)};
-    const float scale = (tp.isInfantry ? infantryScale_ : 1) * (p.framed ? p.scale : 1);
+    const float scale = render::unitSizeFor(tp.specialBehavior) * (tp.isInfantry ? infantryScale_ : 1) * (p.framed ? p.scale : 1);
     const float mid = std::clamp((g.top + g.bottom) * 0.5f * scale, 2.0f, 16.0f);
     const float yaw = p.framed ? radians(p.yaw) : facingAngle(u.facing);
     out.centre = origin + pose.carry(start - origin, mid);
@@ -4308,6 +4438,7 @@ void ModelRenderer::addSwallowed(const ModelFrame& f, const sandworm::Strike& st
     d.house[0] = float(c & 255) / 255, d.house[1] = float((c >> 8) & 255) / 255, d.house[2] = float((c >> 16) & 255) / 255;
     const auto& model = models_[std::size_t(mi)];
     if (model.ps1) ps1Light(model, house, false, false, d.house, d.ps1Amb);
+    d.infantryRole = infantryRole(t_.bin, u.type);
     const float crush = carried.crush;
     d.bodyM = carried.body;
     d.turret = g.turret.count > 0;
@@ -4823,10 +4954,16 @@ int ModelRenderer::draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, cons
         fu.house[2] = d.house[2];
         if (gradeOn) {  // Realistic grade: the house colour stays an accent (the picture's grade takes a quarter away)
             const float hl = 0.299f * d.house[0] + 0.587f * d.house[1] + 0.114f * d.house[2];
-            for (int k = 0; k < 3; ++k) fu.house[k] = std::clamp(hl + (d.house[k] - hl) * 1.35f, 0.0f, 1.0f);
+            for (int k = 0; k < 3; ++k) fu.house[k] = std::clamp(hl + (d.house[k] - hl) * 1.64f, 0.0f, 1.0f);
         }
         fu.house[3] = d.flash;
+        // Keep the daylight normalization and terrain shading unchanged.
+        fu.light[0] = f.ambient * (1.0f + .65f * d.nightFill);
         std::memcpy(fu.ps1amb, d.ps1Amb, sizeof fu.ps1amb);
+        fu.infantry[3] = d.imperialFinish ? 1.f : 0.f;
+        fu.infantry[0] = float(d.infantryRole);
+        fu.infantry[1] = d.sharpenUnit ? 1.f : 0.f;
+        fu.infantry[2] = f.metalContrast && d.wreck[0] == 0.f ? 1.f : 0.f;
         fu.sunDir[3] = d.alpha;
         fu.map[3] = d.emit;
         std::memcpy(fu.walk, d.walk, sizeof fu.walk);

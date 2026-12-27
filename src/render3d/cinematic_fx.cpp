@@ -1,4 +1,5 @@
 #include "render3d/cinematic_fx.hpp"
+#include "render/tornado_dust.hpp"
 #include "render/cloak.hpp"
 
 #include "game/world.hpp"
@@ -222,6 +223,12 @@ bool CinematicFx::init(SDL_GPUTextureFormat color, SDL_GPUTextureFormat depth, S
 }
 
 void CinematicFx::reset() {
+    pins_.clear();
+    frame_ = lastTick_ = nextId_ = thinN_ = 0;
+    stall_ = dt_ = ringDemoT_ = 0;
+    lifeClock_ = 0;
+    rng_ = 0x2545F491u;
+    budget_.reset();
     welds_.clear();
     previousTiles_.clear();
     workLights_.clear();
@@ -248,7 +255,7 @@ float CinematicFx::rnd() {
 
 float CinematicFx::load() const {
     const float fill = float(parts_.size()) / float(kMaxParticles);
-    return std::clamp((1.0f - fill) / 0.45f, 0.1f, 1.0f);
+    return particleDetail_ * std::clamp((1.0f - fill) / 0.45f, 0.1f, 1.0f);
 }
 
 // Effects intensity (render/fx_budget.hpp): an event's particle as the budget wants it. Puffs (smoke, dust,
@@ -604,7 +611,7 @@ void CinematicFx::scorchMark(const Terrain& terr, float x, float y, float size, 
 // larger than the vehicles, cooling into dense black soot that rises into a lingering column.
 void CinematicFx::explosion(const Terrain& terr, float x, float y, float z, float k, bool sand, bool ground, bool scorch) {
     const float ld = load();
-    const float R = fireballRadius(k);
+    const float R = .5f * fireballRadius(k);
     const float sk = std::sqrt(R / 24.0f), rk = std::sqrt(std::max(0.25f, k));
     const float gy = terr.height(x, y);
     const Vec3 c{x, gy + z + 0.25f * R, y};
@@ -624,7 +631,7 @@ void CinematicFx::explosion(const Terrain& terr, float x, float y, float z, floa
         f.seed = rnd();
         add(f);
     }
-    glows_.push_back({x, y, z + 0.7f * R, 24 + 2.4f * R, 1.5f, 0.7f, 0.26f, 0, 0.45f + 0.12f * k});
+    glows_.push_back({x, y, z + 0.7f * R, 26 + 4.8f * R, 1.88f, 0.91f, 0.32f, 0, 0.45f + 0.12f * k});
     // The white-hot core: one or two big puffs that burn out fast.
     const int nCore = k >= 1.6f ? 2 : 1;
     for (int i = 0; i < nCore; ++i) {
@@ -652,7 +659,7 @@ void CinematicFx::explosion(const Terrain& terr, float x, float y, float z, floa
         add(p);
     }
     // Fireball: overlapping hot puffs thrown out and up, rolling, rising, cooling into black soot.
-    const int nFire = std::max(2, int((4 + 3 * rk) * ld));
+    const int nFire = std::max(2, int((5 + 3 * rk) * ld));
     for (int i = 0; i < nFire; ++i) {
         Part p = puff();
         const float a = rnd(0, 6.283f), el = rnd(0.1f, 1.0f);
@@ -705,7 +712,7 @@ void CinematicFx::explosion(const Terrain& terr, float x, float y, float z, floa
         add(s);
     }
     // Debris: dark chunks thrown up, falling, bouncing once; big blasts' chunks trail smoke.
-    const int nDeb = int((3 + 3 * rk) * ld);
+    const int nDeb = int((5 + 4 * rk) * ld);
     for (int i = 0; i < nDeb; ++i) {
         Part d;
         d.mode = kDebris;
@@ -722,7 +729,7 @@ void CinematicFx::explosion(const Terrain& terr, float x, float y, float z, floa
         d.r0 = d.r1 = g * 1.08f, d.g0 = d.g1 = g, d.b0 = d.b1 = g * 0.88f;
         d.fadeIn = 0;
         d.fadeOut = 0.25f;
-        d.er = 3.5f, d.eg = 1.3f, d.eb = 0.3f;
+        d.er = 4.2f, d.eg = 1.8f, d.eb = 0.45f;
         d.heatLife = 0.7f;
         d.seed = rnd();
         d.scale = 1;
@@ -919,7 +926,7 @@ void CinematicFx::impact(const Terrain& terr, float x, float y, float z, float s
 // crater. On armour: a flash, sparks and a small burst of dark smoke.
 void CinematicFx::artillery(const Terrain& terr, float x, float y, float z, float k, bool sand, bool armour) {
     const float ld = load();
-    const float R = fireballRadius(k);  // the size unit: 24 px for the howitzer, ~16 for a grenade
+    const float R = .5f * fireballRadius(k);  // separate impact burst and crater dimensions
     const float sk = std::sqrt(k);
     const float gy = terr.height(x, y);
     const Vec3 c{x, gy + z, y};
@@ -935,7 +942,7 @@ void CinematicFx::artillery(const Terrain& terr, float x, float y, float z, floa
         f.fadeOut = 0.7f;
         f.seed = rnd();
         add(f);
-        glows_.push_back({x, y, z + 0.5f * R, 20 + 2.0f * R, 1.5f, 0.95f, 0.55f, 0, 0.2f + 0.05f * k});
+        glows_.push_back({x, y, z + 0.5f * R, 20 + 4.0f * R, 1.7f, 1.05f, 0.55f, 0, 0.2f + 0.05f * k});
     }
     if (armour) {
         impact(terr, x, y, z, 1.4f + 0.6f * k, sand, true);
@@ -1126,7 +1133,7 @@ void CinematicFx::artillery(const Terrain& terr, float x, float y, float z, floa
         add(s);
     }
     // 6. The crater.
-    scorchMark(terr, x, y, rnd(2.0f, 2.4f) * R, k, sand, 0.35f);
+    scorchMark(terr, x, y, rnd(2.2f, 2.65f) * fireballRadius(k), k, sand, 0.46f);
 }
 
 void CinematicFx::muzzle(const Terrain& terr, float x, float y, float z, float dx, float dy, int weapon, float scale,
@@ -1213,7 +1220,7 @@ void CinematicFx::muzzle(const Terrain& terr, float x, float y, float z, float d
 }
 
 // A machine-gun round: a bright HDR streak flying from the muzzle to where it hits.
-void CinematicFx::tracer(const Terrain& terr, float x, float y, float z, float tx, float ty, float tz) {
+void CinematicFx::tracer(const Terrain& terr, float x, float y, float z, float tx, float ty, float tz, int pulse) {
     const Vec3 a{x, terr.height(x, y) + z, y}, b{tx, terr.height(tx, ty) + tz + 2, ty};
     const Vec3 d = b - a;
     const float dist = length(d);
@@ -1224,13 +1231,26 @@ void CinematicFx::tracer(const Terrain& terr, float x, float y, float z, float t
     s.p = a;
     s.v = d * (kSpeed / dist);
     s.life = std::max(0.04f, dist / kSpeed);
-    s.size0 = s.size1 = 1.6f;
-    s.stretch = std::min(30.0f, dist * 0.5f) / kSpeed;
-    s.er = 18, s.eg = 13, s.eb = 7;
+    s.size0 = s.size1 = 2.1f;
+    s.stretch = std::min(37.0f, dist * 0.55f) / kSpeed;
+    s.er = 25, s.eg = 17, s.eb = 7;
     s.fadeIn = 0;
     s.fadeOut = 0.15f;
     s.seed = rnd();
     s.landed = true;  // flies straight: no ground test
+    if (pulse) {
+        const int count=pulse==1?1:3;
+        for (int i=0;i<count;++i) {
+            s.p=a+d*((i+.5f)/count);
+            s.v=d*.16f;
+            s.stretch=(pulse==1?.96f:.21f)/.16f;
+            s.life=.12f+.012f*i; s.fadeOut=.85f;
+            s.size0=2.2f; s.size1=.7f;
+            s.er=pulse==1?32:3; s.eg=pulse==1?4:21; s.eb=pulse==1?1:36;
+            add(s);
+        }
+        return;
+    }
     add(s);
 }
 
@@ -1645,12 +1665,9 @@ void CinematicFx::placementRing(const game::World& w, const Terrain& terr, float
 
 void CinematicFx::update(const render::Effects& fx, const game::World& w, const Terrain& terr, float frameDt,
                          const Hidden& hidden, const render::EffectAnchors& anchors) {
+    // Also cover callers that rewind a world without constructing a Session.
+    if (w.gameTicks() < lastTick_) reset();
     ++frame_;
-    if (w.gameTicks() < lastTick_) {  // a new world (restart, load): look at its buildings afresh
-        seenBuildings_.clear();
-        buildingsPrimed_ = false;
-        tracks_.clear();
-    }
     // Effect time follows the game: frames without a new game tick for a while = paused.
     float dt = std::clamp(frameDt, 0.0f, 0.1f);
     if (w.gameTicks() == lastTick_) {
@@ -1666,6 +1683,7 @@ void CinematicFx::update(const render::Effects& fx, const game::World& w, const 
         const game::World*& w;
         ~Unbind() { w = nullptr; }
     } unbind{world_};
+    particleDetail_ = fx.detail();
     budget_ = fx.budget();  // effects intensity: the Modern effects' busy level (the same events)
     areaK_ = fx.areaK();
     lasting_ = false;
@@ -1761,9 +1779,129 @@ void CinematicFx::update(const render::Effects& fx, const game::World& w, const 
             add(q);
             break;
         }
+        case K::DeathHand: {
+            // A single expanding burn, with the brightest point climbing up
+            // the stem. World lights illuminate the scene without bleaching UI.
+            const float x = e.x, y = e.y, floor = terr.height(x, y);
+            explosion(terr, x, y, 0, e.scale, e.sand, true);
+            glows_.push_back({x, y, 112, 560, 2.3f, 1.65f, 0.93f, 0, 0.82f});
+            glows_.push_back({x, y, 218, 510, 1.55f, 0.96f, 0.43f, -.38f, 2.1f});
+            for (int i = 0; i < 6; ++i) {
+                Part f;
+                f.mode = kFlash;
+                f.p = {x, floor + 24 + i * 42, y};
+                f.v = {0, 45, 0};
+                f.age = -0.113f * i;
+                f.life = i == 0 ? 0.32f : 0.49f;
+                f.size0 = i == 0 ? 175 : 47;
+                f.size1 = i == 0 ? 346 : i == 5 ? 220 : 100;
+                // Gradually cool from a white core to an amber underside.
+                f.er = 3.45f; f.eg = 2.52f-.24f*i; f.eb = 1.21f-.16f*i;
+                f.fadeIn = 0.12f; f.fadeOut = 0.8f;
+                f.seed = rnd();
+                add(f);
+            }
+            // A pressure front sweeps the terrain after the initial flash.
+            Part front;
+            front.mode = kRing;
+            front.p = {x, floor, y};
+            front.age = -0.08f;
+            front.life = 2.42f;
+            front.size0 = 83;
+            front.size1 = 604;
+            front.r0 = 1.f; front.g0 = .87f; front.b0 = .64f;
+            front.r1 = .72f; front.g1 = .56f; front.b1 = .39f;
+            front.a = .78f; front.fadeIn = .035f; front.fadeOut = .61f;
+            front.seed = rnd();
+            groundMark(front, terr);
+            add(front);
+            // The hot pressure wave leaves a slower, softer dust wake.
+            front.size0=78; front.size1=468;
+            front.age=-.44f; front.life=1.97f;
+            front.a=.32f; front.fadeOut=.85f;
+            front.r0=1; front.g0=.64f; front.b0=.32f;
+            front.seed=rnd();
+            add(front);
+
+            // The central updraft rolls out into a crown. Space the outer
+            // lobes evenly so the top silhouette holds at long range.
+            const int lobes = std::max(8, int(16 * load()));
+            const int count = 2 * lobes;
+            for (int i = 0; i < count; ++i) {
+                const bool cap = i % 2 == 0;
+                const float t = (float(i/2) + rnd(.04f, .96f)) / float(lobes);
+                const float angle = cap ? 6.283185f*(float(i/2)+rnd(-.12f,.12f))/lobes : t*13;
+                const float dx = std::cos(angle), dy = std::sin(angle);
+                const float h = cap ? rnd(223, 247) : 21 + 219*t;
+                const float r = cap ? rnd(42, 59) : rnd(2, 12);
+                const float spread = cap ? rnd(61, 85) : 6;
+                Part p = puff();
+                p.p = {x + r * dx, floor + h, y + r * dy};
+                p.v = {spread * dx, cap ? rnd(14, 25) : rnd(49, 72), spread * dy};
+                p.age = -h * 0.0030f;
+                p.life = cap ? rnd(4.4f, 5.7f) : rnd(3.0f, 3.9f);
+                p.size0 = cap ? 79 : 48;
+                p.size1 = cap ? rnd(124, 154) : rnd(74, 92);
+                p.vrot = rnd(-1.6f, 1.6f);
+                p.drag = 1.2f; p.buoy = 18; p.wind = 0.24f;
+                sootColour(p, 1);
+                p.a = 0.91f; p.fadeIn = 0.05f; p.fadeOut = 0.58f;
+                const float heat = cap ? 1.65f+.36f*dx : 2.28f;
+                p.er=heat*1.14f; p.eg=heat*.64f; p.eb=heat*.27f;
+                p.heatLife = cap ? rnd(1.82f, 2.7f) : 1.87f;
+                p.erode0 = 0.05f; p.erode1 = 0.62f;
+                p.scale = 1.06f; p.soft = 0.14f; p.soot = 1;
+                add(p);
+            }
+            // Cooler outer billows peel away, the centre rises above them.
+            for (int i=0; i<6; ++i) {
+                const float a = i * 1.0472f;
+                Part p = puff();
+                p.p = {x + 24*std::cos(a), floor + 246, y + 24*std::sin(a)};
+                p.v = {14*std::cos(a), rnd(32, 49), 14*std::sin(a)};
+                p.age = -rnd(.74f,.96f);
+                p.life = rnd(4.9f,6.1f);
+                p.size0 = 86; p.size1 = 161;
+                p.drag = 1.35f; p.buoy = 16; p.wind = .33f;
+                sootColour(p, 1);
+                p.a = .86f; p.fadeIn = .06f; p.fadeOut = .6f;
+                p.er = 1.45f; p.eg = 1.04f; p.eb = .63f;
+                p.heatLife = rnd(1.94f,2.86f);
+                p.erode0 = .06f; p.erode1 = .67f;
+                p.scale = 1.27f; p.soft = .16f; p.soot = 1;
+                add(p);
+            }
+            break;
+        }
+        case K::BombImpact:
         case K::Explosion:
             onVehicle_ = groundVehicleAt(w, e.x, e.y);
             explosion(terr, e.x, e.y, e.z, std::clamp(e.scale, 0.3f, 8.0f), e.sand, e.z < 8);
+            if (e.kind==K::BombImpact) {
+                // Stagger the low ejecta around the impact in world space.
+                // Grazing views see arcs, overhead views see the broken rim.
+                const float r=.5f*fireballRadius(e.scale);
+                const int n=std::max(3,int(7*load()));
+                const float phase=rnd(0,6.283185f);
+                for(int i=0;i<n;++i) {
+                    const float a=phase+6.283185f*(i+rnd(-.15f,.15f))/n;
+                    const float dx=std::cos(a), dy=std::sin(a);
+                    Part p=puff();
+                    p.p={e.x+.48f*r*dx,terr.height(e.x,e.y)+e.z+.14f*r,e.y+.48f*r*dy};
+                    p.v={dx*2.3f*r,r*rnd(.5f,1.8f),dy*2.3f*r};
+                    p.drag=2.2f; p.wind=.23f; p.buoy=9;
+                    p.age=-rnd(.055f,.18f); p.life=rnd(.62f,1.07f);
+                    p.size0=.38f*r; p.size1=1.08f*r;
+                    p.vrot=rnd(-2,2);
+                    sootColour(p,1);
+                    p.er=2.2f; p.eg=1.35f; p.eb=.5f;
+                    p.heatLife=rnd(.21f,.44f);
+                    p.a=.72f; p.fadeIn=.07f; p.fadeOut=.75f;
+                    p.erode0=.09f; p.erode1=.76f;
+                    p.soft=.16f; p.soot=1;
+                    add(p);
+                }
+            }
             onVehicle_ = false;
             break;
         case K::Impact: impact(terr, e.x, e.y, e.z, std::clamp(e.scale, 0.5f, 2.0f), e.sand, e.armour); break;
@@ -1786,13 +1924,13 @@ void CinematicFx::update(const render::Effects& fx, const game::World& w, const 
             explosion(terr, e.x, e.y, 0, 2.5f + 1.5f * big, e.sand, true);
             // More blasts over the next ~1.3 s around the footprint (fuel, ammunition, the structure).
             const int n = 3 + int(3 * big);
-            const float rad = 18 + 26 * big;
+            const float rad = 9 + 13 * big;
             for (int i = 0; i < n && pending_.size() < 96; ++i) {
                 const float a = rnd(0, 6.283f), r = rnd(0.3f, 1.0f) * rad;
                 pending_.push_back({rnd(0.15f, 1.3f), e.x + std::cos(a) * r, e.y + std::sin(a) * r, rnd(0, 14),
                                     rnd(1.3f, 2.2f) + big, e.sand});
             }
-            glows_.push_back({e.x, e.y, 30, 130 + 90 * big, 1.6f, 0.76f, 0.28f, 0, 1.6f});
+            glows_.push_back({e.x, e.y, 30, 130 + 90 * big, 1.95f, 0.94f, 0.32f, 0, 1.6f});
             break;
         }
         case K::Muzzle: {
@@ -1802,7 +1940,7 @@ void CinematicFx::update(const render::Effects& fx, const game::World& w, const 
             muzzle(terr, e.x, e.y, e.z, e.tx, e.ty, int(e.weapon), e.scale, source);
             break;
         }
-        case K::Tracer: tracer(terr, e.x, e.y, e.z, e.tx, e.ty, e.tz); break;
+        case K::Tracer: tracer(terr, e.x, e.y, e.z, e.tx, e.ty, e.tz,e.pulse); break;
         case K::Projectile: {
             const Vec3 p{e.x, terr.height(e.x, e.y) + e.z, e.y};
             auto it = shells_.find(e.key);
@@ -1937,11 +2075,70 @@ void CinematicFx::update(const render::Effects& fx, const game::World& w, const 
             if (merged) continue;
             lit.emplace_back(s.x, s.y);
         }
+        // Roof fires share the original damage socket and wind. Short hot tongues
+        // cool independently before joining the softer, slower soot column.
+        const float intensity = std::clamp((s.strength-.26f)*1.35f,0.f,1.f);
+        const float surge = .85f+.15f*std::sin(.095f*float(w.gameTicks())+float(s.key%101));
+        if (intensity > .04f && dt>0 && parts_.size()<kMaxParticles*3/4) {
+            float& flameAcc = smokeAcc_[s.key^0xb874721fu];
+            flameAcc += std::min(dt,.12f)*(7.f+11.f*intensity)*colRate*ld;
+            const int count = std::min(3,int(flameAcc));
+            flameAcc -= std::floor(flameAcc);
+            for(int j=0;j<count;++j) {
+                const float h=intensity*surge, a=rnd(0,6.283185f), r=rnd(.5f,6.f)*h;
+                const float dx=r*std::cos(a), dz=r*std::sin(a);
+                Part flame=puff();
+                flame.p={s.x+dx,terr.height(s.x,s.y)+s.z+2,s.y+dz};
+                flame.v={dx*1.85f,rnd(26,43)+h*24,dz*1.45f};
+                flame.life=rnd(.33f,.59f)+.17f*h;
+                flame.heatLife=flame.life*1.04f;
+                flame.size0=8+14*h; flame.size1=3+6*h;
+                flame.drag=.78f; flame.wind=.47f; flame.buoy=18;
+                flame.vrot=rnd(-2.6f,2.6f);flame.scale=.85f;
+                flame.r0=.75f;flame.g0=.15f;flame.b0=.022f;
+                flame.r1=.3f;flame.g1=.06f;flame.b1=.025f;
+                flame.a=.46f+.49f*h;flame.fadeIn=.065f;flame.fadeOut=.56f;
+                flame.er=2.85f*h;flame.eg=1.22f*h;flame.eb=.24f*h;
+                flame.soft=.12f;flame.erode0=.08f;flame.erode1=.77f;
+                add(flame);
+                if (rnd()<.15f*h) {
+                    Part ash;
+                    ash.mode=kSpark;ash.p=flame.p;
+                    ash.v={dx*3,rnd(41,72),dz*3};
+                    ash.wind=.88f;ash.gravity=27;ash.drag=.64f;
+                    ash.life=rnd(.72f,1.35f);ash.heatLife=ash.life;
+                    ash.er=5;ash.eg=1.93f;ash.eb=.28f;
+                    ash.size0=1.44f;ash.size1=.31f;ash.fadeIn=.025f;
+                    ash.fadeOut=.71f;ash.stretch=.048f;ash.seed=rnd();
+                    add(ash);
+                }
+            }
+        }
         float& acc = smokeAcc_[s.key];
-        acc += dt * 2.6f * s.strength * ld * colRate;  // (the whole column: the Modern sprites of it are not drawn)
+        acc += dt * 3.25f * s.strength * ld * colRate;  // (the whole column: the Modern sprites of it are not drawn)
         while (acc >= 1) {
             acc -= 1;
-            smokePuff(terr, s.x, s.y, s.z + 4, 0.6f + 0.5f * s.strength, 1.0f, 1.2f * colLife, kBuildingFire);
+            // Start above the flame core. A hot, narrow plume cools into
+            // softer wind-blown ash without hiding the building underneath.
+            const float heat = s.strength;
+            Part& plume = smokePuff(terr, s.x, s.y, s.z + 5 + 8 * heat, .42f + .47f * heat,
+                                    heat, .78f * colLife, kBuildingFire);
+            plume.size0 *= .56f;
+            plume.wind *= 1.85f;
+            plume.size1 *= .96f;
+            plume.a = .27f + .34f * heat;
+            plume.soot = .28f + .58f * heat;
+            plume.v.y *= 1.35f;
+            plume.buoy = 3.f + 5.f * heat;
+            plume.vrot *= .86f;
+            plume.erode1 = .85f;
+            plume.r0 = .39f - .17f * heat;
+            plume.g0 = .36f - .19f * heat;
+            plume.b0 = .32f - .17f * heat;
+            plume.er = .58f * heat;
+            plume.eg = .17f * heat;
+            plume.eb = .035f * heat;
+            plume.heatLife = std::min(.70f, .26f * plume.life);
         }
     }
     if (smokeAcc_.size() > 512) smokeAcc_.clear();
@@ -2987,11 +3184,33 @@ void CinematicFx::dustShadows(const Frame& f, const Terrain& terr, const Hidden&
 }
 
 void CinematicFx::prepare(SDL_GPUCommandBuffer* cmd, const Frame& f, const render::Effects* fx, const Terrain& terr,
-                          const Hidden& hidden) {
+                          const Hidden& hidden, const game::Tornado& storm) {
     const Uint64 prepStart = SDL_GetPerformanceCounter();
     const bool texReady = texUploaded_ || texBuilt_.load(std::memory_order_acquire);
     seeThrough(f);
     const auto retained = welding(terr);
+    if (storm.age && !hidden(float(storm.x),float(storm.y))) {
+        const float base = terr.height(float(storm.x),float(storm.y));
+        render::tornadoDust(storm,[&](int i,float x,float y,float z,float size,float density,float light,float rot) {
+            if (int(parts_.size()) >= kMaxParticles) return;
+            Part d{};
+            d.p = {x,base+z,y};
+            d.size0 = d.size1 = size;
+            d.age = .35f;
+            d.a = density;
+            d.r0 = d.r1 = light;
+            d.g0 = d.g1 = .69f*light;
+            d.b0 = d.b1 = .38f*light;
+            d.rot = rot;
+            d.seed = float(i)*.618034f;
+            d.id = 0xff000000u+unsigned(i);
+            d.scale = 1.25f;
+            d.erode0 = d.erode1 = .19f;
+            d.soft = .18f;
+            d.dust = .32f;
+            parts_.push_back(d);
+        });
+    }
     dustShadows(f, terr, hidden);
     // Visible particles: the scene-pass set first (ground marks first, the rest back to front), then the
     // half-resolution set (puffs and big glows, back to front).

@@ -1,3 +1,4 @@
+#include "platform/battlefield_keys.hpp"
 #include "platform/key_bindings_page.hpp"
 
 #include "platform/settings.hpp"
@@ -108,12 +109,14 @@ void keyBindingsEditor(Ui& ui, Settings& s, KeyEditorState& st, const SDL_FRect&
             if (sc == SDL_SCANCODE_ESCAPE) {
                 st.capture = KeyAction::None;
             } else if (sc == SDL_SCANCODE_BACKSPACE || sc == SDL_SCANCODE_DELETE) {
+                s.keys = battlefieldKeys(s.keys, modern, s.threeD());
                 clearActionKey(s.keys, modern, st.capture, st.slot);
                 st.message = trf("%s: no key", actionLabel(st.capture).c_str());
                 st.capture = KeyAction::None;
             } else if (mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) {
                 if (!modifierOnly(sc)) st.message = tr("Ctrl, Alt and Cmd combinations are kept for other shortcuts.");
             } else if (!modifierOnly(sc)) {
+                s.keys = battlefieldKeys(s.keys, modern, s.threeD());
                 bind(s, st, st.capture, st.slot, KeyChord{sc, (mod & SDL_KMOD_SHIFT) != 0});
             }
         }
@@ -156,6 +159,7 @@ void keyBindingsEditor(Ui& ui, Settings& s, KeyEditorState& st, const SDL_FRect&
     const float bw = std::min(area.w * 0.34f, std::max(th * 9, ui.textWidth(tr("Reset to defaults"), ts) + th * 2));
     const KeyPreset active = activeKeyPreset(s.keys);
     std::vector<std::string> names = {tr("Default"), tr("Original"), tr("Modern"), "WASD"};
+    if (modern && s.threeD()) names[0] += " (WASD)";
     if (active == KeyPreset::Custom) names.push_back(tr("Custom"));
     int pick = static_cast<int>(active);
     const SDL_FRect presetR{area.x, area.y, area.w - bw - gap * 4, rowH};
@@ -251,7 +255,7 @@ void keyBindingsEditor(Ui& ui, Settings& s, KeyEditorState& st, const SDL_FRect&
             if (!mine.empty()) ui.describe(labelR, trf("Same key as: %s", conflictNames(mine).c_str()));
             else if (info.original) ui.describe(labelR, tr("A key of the original game."));
         }
-        const std::array<KeyChord, kKeySlots> keys = slotsOf(s.keys, a, modern);
+        const std::array<KeyChord, kKeySlots> keys = slotsOf(battlefieldKeys(s.keys, modern, s.threeD()), a, modern);
         for (int k = 0; k < kKeySlots; ++k) {
             const SDL_FRect kr{view.x + labelW + gap * 3 + k * (keyW + gap * 3), y, keyW, rowH};
             const bool waiting = st.capture == a && st.slot == k;

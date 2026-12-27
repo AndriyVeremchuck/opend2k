@@ -88,7 +88,7 @@ private:
     // overlay text, `tint(i)` the frame colour (alpha 0 = none). `hovered` gets the cell under the mouse.
     template <class Badge, class Tint>
     int grid(Ui& ui, const SDL_FRect& area, const std::vector<Cell>& cells, float& scroll, render::SpriteCache* icons,
-             int house, Badge badge, Tint tint, int& hovered);
+             const game::World& world, Badge badge, Tint tint, int& hovered);
     std::string name(const Cell& c) const;
     std::vector<Cell> unitCells(bool deliverable) const;
     std::vector<Cell> buildingCells() const;

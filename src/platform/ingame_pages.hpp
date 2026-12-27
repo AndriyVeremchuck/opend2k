@@ -60,7 +60,6 @@ private:
     bool skirmish_ = false;
     std::string recapFile_, briefing_;
     InGameAction action_;
-    std::vector<SaveSlot> slots_;  // rows of the current list page
     int pendingDelete_ = -1, pendingSave_ = -1;
     std::string pendingName_;
     // INGAME / INGAME_SKIRMISH with our Cheats button (Settings::cheats), built on demand.

@@ -449,6 +449,18 @@ struct ExtEventRunner {
     }
 
     template <class C> bool matchCriteria(const Filter& f, C&& crit) const {
+        // The seven low operator bits select AND (0,2) or OR (1,3).
+        // An AND-only filter is independent of precedence. All predicates
+        // are read-only, including type zero (true unless negated).
+        if ((f.andOr() & 0x1555) == 0) {
+            for (int i = 0; i < 8; ++i) {
+                const int ct = f.criteriaType(i);
+                if (ct == 0) continue;
+                const int value = varOrConst(f.criteriaVarFlags(), i, f.criteriaValue(i));
+                if (!crit(ct & 63, (ct & 64) != 0, (ct & 128) != 0, value)) return false;
+            }
+            return true;
+        }
         std::array<bool, 8> res{};
         for (int i = 0; i < 8; ++i) {
             const int value = varOrConst(f.criteriaVarFlags(), i, f.criteriaValue(i));
@@ -643,7 +655,7 @@ struct ExtEventRunner {
     int weaponRange(int weapon) const { return weapon != -1 ? static_cast<int>(T().weapons[weapon].range) : 0; }
 
     bool unitCriteria(Unit& u, int side, int ct, bool neg, bool cmp, int value) {
-        const auto& t = T().units[u.type];
+        const auto& t = w.unitTemplate(u);
         const bool special = isSpecialUnit(t.specialBehavior);
         const int px = u.posX >> 21, py = u.posY >> 21;
         const int nx = u.blockToX, ny = u.blockToY, tx = u.targetX, ty = u.targetY;
@@ -669,9 +681,9 @@ struct ExtEventRunner {
         case 12: r = compareValue(weaponRange(t.primaryWeapon), value, cmp); break;
         case 13: r = compareValue(static_cast<int>(t.speed >> 12), value, cmp); break;
         case 14: r = compareValue(t.primaryWeaponLongDelay, value, cmp); break;
-        case 15: r = compareValue(static_cast<int>(t.hitPoints / 100), value, cmp); break;
+        case 15: r = compareValue(static_cast<int>(w.unitMaxHealth(t) / 100), value, cmp); break;
         case 16: r = compareValue(u.health / 100, value, cmp); break;
-        case 17: r = compareValue(t.hitPoints ? static_cast<int>((static_cast<std::int64_t>(u.health) * 100) / t.hitPoints) : 0, value, cmp); break;
+        case 17: r = compareValue(t.hitPoints ? static_cast<int>((static_cast<std::int64_t>(u.health) * 100) / w.unitMaxHealth(t)) : 0, value, cmp); break;
         case 18: r = (u.flags & (1u << (value & 31))) != 0; break;
         case 19: r = compareValue(static_cast<int>(u.state), value, cmp); break;
         case 20: r = compareValue(u.groupId, value, cmp); break;
@@ -724,13 +736,13 @@ struct ExtEventRunner {
     }
 
     bool buildingCriteria(Building& b, int side, int ct, bool neg, bool cmp, int value) {
-        const auto& t = T().buildings[b.type];
+        const auto& t = w.buildingTemplate(b);
         const Side& s = w.sides_[side];
         const bool enemyBad = b.enemyIndex == kNoIndex, attackerBad = b.attackerIndex == kNoIndex;
         const int es = b.enemySide & 0xff, as = b.attackerSide & 0xff;
         const int cx = (b.posX >> 16) + 16, cy = (b.posY >> 16) - t.artHeight + 16;
         auto concrete = [&](int& total, int& onConcrete) {
-            w.buildingConcreteCount(b.type, b.posX >> 21, ((b.posY >> 16) - t.artHeight) >> 5, total, onConcrete);
+            w.buildingConcreteCount(b.type, b.posX >> 21, ((b.posY >> 16) - t.artHeight) >> 5, total, onConcrete, b.turns);
         };
         bool r = true;
         switch (ct) {
@@ -1144,7 +1156,9 @@ bool ExtEventRunner::evaluateCondition(int ci) {
     case CT_CREDITS: {
         const Side& cs = w.sides_[(a[2] ? a[0] : mySide()) & 7];
         switch (a[1]) {
-        case 0: return cs.cash + cs.spice >= a[5];
+        case 0:
+            if (cs.id == mySide()) return w.rulesExt().meetsHarvestQuota(cs, a[5]);
+            return cs.cash + cs.spice >= a[5];
         case 1: return cs.spice >= a[5];
         case 2: return cs.cash >= a[5];
         case 3: return cs.maxStorage >= a[5];
@@ -1602,6 +1616,7 @@ void ExtEventRunner::addDelivery(int ex, int ey, int side, int amount, int tag, 
     while (k < 10 && s.deliveries[k].active) ++k;
     if (k >= 10) return;  // DebugFatal "Too many deliveries"
     Delivery& d = s.deliveries[k];
+    w.palaceTargets_[side & 7][k] = 0;
     d.veteranDrop = false;
     d.active = true;
     d.started = false;
@@ -1900,7 +1915,7 @@ void ExtEventRunner::setBuildingUpgrades(int side, int group, int op, int value)
     if (group >= formats::kMaxBuildingTypes) return;
     const int oldUp = s.upgrades[static_cast<std::size_t>(group)];
     const int newUp = llimit(valueOperation(oldUp, value, op), 0);
-    s.upgrades[static_cast<std::size_t>(group)] = static_cast<std::uint8_t>(newUp);
+    w.setUpgradeLevel(side & 7, group, newUp);
     w.updateIcons(side & 7);
     if (oldUp < newUp && s.upgradeQueue.type >= 0 &&
         s.upgradeQueue.type == w.sideVersionOfBuilding(s, group, false)) {
@@ -1952,7 +1967,10 @@ void ExtEventRunner::hideMap() {
 void ExtEventRunner::switchMySide(int side, int aiSwitch, bool revealBase) {
     if (w.playAs()) return;  // play as another side: the human keeps the chosen side (docs/play-as.md)
     if (aiSwitch & 2) w.ai_[w.mySide_].b(1) = 1;
+    bool before[kMaxSides];
+    for (int i = 0; i < kMaxSides; ++i) before[i] = w.hostileArmour(i);
     w.mySide_ = side & 7;
+    for (int i = 0; i < kMaxSides; ++i) w.rescaleSideVehicles(i, before[i]);
     if (revealBase) w.revealTilesSeenByBuildingsAndUnits(w.mySide_);
     if (aiSwitch & 1) w.ai_[w.mySide_].b(1) = 0;
 }
@@ -1966,13 +1984,16 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
     const auto& TT = T();
     switch (type) {
     // ---- vanilla / general
-    case ET_REINFORCEMENT: addDelivery(cx[0], cy[0], side, amount, item, bo, val1, 1, data); break;
+    case ET_REINFORCEMENT:
+        if (!w.supplyReplacementPending(side, data, amount))
+            addDelivery(cx[0], cy[0], side, amount, item, bo, val1, 1, data);
+        break;
     case ET_STARPORT_DELIVERY: addDelivery(cx[0], cy[0], side, amount, item, bo, val1, 2, data); break;
     case ET_ALLEGIANCE:
-        w.diplomacy_[side][item & 7] = static_cast<std::uint8_t>(en);
+        w.setDiplomacy(side, item & 7, static_cast<std::uint8_t>(en));
         if (en == 0 || en == 2) w.resetEnemyForSide(side, item);
         if (bo) {
-            w.diplomacy_[item & 7][side] = static_cast<std::uint8_t>(en);
+            w.setDiplomacy(item & 7, side, static_cast<std::uint8_t>(en));
             if (en == 0 || en == 2) w.resetEnemyForSide(item, side);
         }
         // Co-op "Own base": the partner shares the mission player's stance (coopAddPartner copied it once at setup).
@@ -1980,7 +2001,7 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
             const int me = w.scriptSide() & 7, it = item & 7;
             auto set = [&](int from, int to) {
                 if (from == to) return;
-                w.diplomacy_[from][to] = static_cast<std::uint8_t>(en);
+                w.setDiplomacy(from, to, static_cast<std::uint8_t>(en));
                 if (en == 0 || en == 2) w.resetEnemyForSide(from, to);
             };
             if (side == me && it != partner) {
@@ -2277,7 +2298,7 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
     case ET_DAMAGE_HEAL_UNIT: {
         Unit* u = w.unit(side, obj);
         if (!u || u->state == UnitState::Dead) break;
-        const int hpMax = static_cast<int>(TT.units[u->type].hitPoints);
+        const int hpMax = static_cast<int>(w.unitMaxHealth(w.unitTemplate(*u)));
         const int hp = (bo ? (hpMax * val1) / 100 : val1) * (en ? 1 : -1);
         u->health = std::clamp(u->health + hp, 0, hpMax);
         if (!u->health) w.destroyUnit(*u);
@@ -2287,9 +2308,9 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
     case ET_CHANGE_UNIT_TYPE: {
         Unit* u = w.unit(side, obj);
         if (!u || bo || item < 0 || item >= formats::kMaxUnitTypes) break;  // (defined type: extended templates)
-        const auto& from = TT.units[u->type];
-        const auto& to = TT.units[item];
-        u->health = llimit(u->health + static_cast<int>(to.hitPoints) - static_cast<int>(from.hitPoints), 1);
+        const auto& from = w.unitTemplate(*u);
+        const auto& to = w.unitTemplateFor(side, item);
+        u->health = llimit(u->health + static_cast<int>(w.unitMaxHealth(to)) - static_cast<int>(w.unitMaxHealth(from)), 1);
         u->flags = (u->flags & ~from.flags) | to.flags;
         u->speed = to.speed;
         u->type = item;
@@ -2330,7 +2351,7 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
     case ET_DAMAGE_HEAL_BUILDING: {
         Building* b = w.building(side, obj);
         if (!b || b->state == 17) break;
-        const int hpMax = static_cast<int>(TT.buildings[b->type].hitPoints);
+        const int hpMax = static_cast<int>(w.buildingTemplate(*b).hitPoints);
         const int hp = (bo ? (hpMax * val1) / 100 : val1) * (en ? 1 : -1);
         b->health = std::clamp(b->health + hp, 0, hpMax);
         if (!b->health) w.destroyBuilding(*b, false);
@@ -2345,11 +2366,11 @@ void ExtEventRunner::executeAction(int ei, int type, std::array<int, 4>& cx, std
     case ET_CHANGE_BUILDING_TYPE: {
         Building* b = w.building(side, obj);
         if (!b || item < 0 || item >= formats::kMaxBuildingTypes) break;
-        const auto& from = TT.buildings[b->type];
-        const auto& to = TT.buildings[item];
+        const auto& from = w.buildingTemplate(*b);
+        b->type = item;
+        const auto& to = w.buildingTemplate(*b);
         b->health = llimit(b->health + static_cast<int>(to.hitPoints) - static_cast<int>(from.hitPoints), 1);
         b->flags = (b->flags & ~from.flags) | to.flags;
-        b->type = item;
         break;
     }
     case ET_SET_BUILDING_FLAG:

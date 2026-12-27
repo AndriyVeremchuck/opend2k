@@ -21,8 +21,10 @@
 //    directly (ProcessOrder case 5 semantics).
 
 #include "game/geometry.hpp"
+#include "game/air_support.hpp"
 #include "game/tables.hpp"
 #include "game/world.hpp"
+#include "game/mortar.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -141,7 +143,7 @@ struct AiController {
     bool modernArmyGroup(int g) const { return w.modernAi_ && w.modernArmyOwnsGroup(s, g); }
     std::uint32_t credits() const { return static_cast<std::uint32_t>(S.spice + S.cash); }
     std::uint8_t dipl(int other) const { return w.diplomacy_[s & 7][other & 7]; }
-    const formats::UnitTemplate& ut(const Unit& u) const { return T.units[u.type]; }
+    const formats::UnitTemplate& ut(const Unit& u) const { return w.unitTemplate(u); }
     const formats::BuildingTemplate& bt(int type) const { return T.buildings[type & 0xff]; }
     std::uint8_t gid(int i) const { return static_cast<std::uint8_t>(T.groupIds[i]); }
     std::uint8_t groupCount(int g) const { return static_cast<std::uint8_t>(S.buildingsExistPerGroup[g & 0xff]); }
@@ -243,7 +245,8 @@ struct AiController {
         forUnits([&](Unit& u) {
             if (n >= 64 || !u.selected || u.state == UnitState::Dead) return;
             const int beh = ut(u).specialBehavior;
-            if (beh == behaviour::kHarvester || beh == behaviour::kMcv || beh == behaviour::kThumper) return;
+            if (beh == behaviour::kHarvester || beh == behaviour::kMcv ||
+                (beh == behaviour::kThumper && !mortar::armed(w.rules().templates->bin,ut(u)))) return;
             if (s == tside && (beh == behaviour::kEngineer || beh == behaviour::kSaboteur)) return;
             ++n;
             w.orders_.push_back({World::Order::AttackBuilding, s, u.index, 0, 0, tside, tidx});
@@ -1654,10 +1657,34 @@ int AiController::findBestUnitToBuild() {
     if (B(3) && primary(0) == -1 && S.unitsExistPerType[mcv] == 0 && (rnd() & 7) == 1) return mcv;
     std::array<bool, 60> listed{};
     float totalPri = 0.0f;
+    const int doctrine=w.opponentHouse(s);
+    int armour=0, contacts=0;
+    if (doctrine>=0) {
+        const auto& player=w.sides_[w.mySide()];
+        for (int j=player.firstUnit;j>=0 && contacts<24;j=player.nextObject(j)) {
+            const auto& enemy=player.units[j];
+            if (enemy.health<=0 || enemy.flags & (unit_flags::kFlying | unit_flags::kCarried | unit_flags::kCloaked) ||
+                w.unitTemplate(enemy).primaryWeapon<0 || !w.observed(s,enemy.blockFromX,enemy.blockFromY)) continue;
+            ++contacts;
+            if (!w.unitTemplate(enemy).isInfantry && w.unitTemplate(enemy).hitPoints>=1200) ++armour;
+        }
+    }
+    auto priority=[&](int i) {
+        float p=F(0x19f8+i*4);
+        const auto& t=T.units[i];
+        if (doctrine<0 || p<=0 || isPalacePower(t.specialBehavior)) return p;
+        const auto name=w.rules_.templates->unitName(i);
+        if (doctrine==1 && !t.isInfantry && t.hitPoints>=1800) p*=1.65f;
+        if (doctrine==2 && (t.specialBehavior==behaviour::kSaboteur || name=="RAIDER" || name=="QUAD")) p*=1.8f;
+        if (doctrine==0 && t.primaryWeapon>=0 && !S.unitsExistPerType[i]) p*=1.5f;
+        if (armour>=3 && armour*2>=contacts &&
+            (name=="MISSILE TANK" || name=="TROOPER" || name=="QUAD" || name=="DEVASTATOR TANK")) p*=2.f;
+        return p;
+    };
     std::uint32_t totalExist = 0;
     for (int i = 0; i < 60; ++i)
         if (inIconList(i)) {
-            totalPri = static_cast<float>(static_cast<double>(totalPri) + F(0x19f8 + i * 4));
+            totalPri = static_cast<float>(static_cast<double>(totalPri) + priority(i));
             totalExist += static_cast<std::uint32_t>(S.unitsExistPerType[i]);
             listed[i] = true;
         }
@@ -1665,8 +1692,8 @@ int AiController::findBestUnitToBuild() {
     int pick = 0xff;
     for (int i = 0; i < 60; ++i) {
         if (!listed[i]) continue;
-        const double a = static_cast<double>(F(0x19f8 + i * 4)) / totalPri;
-        const double e = static_cast<double>(static_cast<std::uint32_t>(S.unitsExistPerType[i])) / static_cast<double>(totalExist);
+        const double a = static_cast<double>(priority(i)) / (doctrine>=0 && totalPri<=0 ? 1.f : totalPri);
+        const double e = static_cast<double>(static_cast<std::uint32_t>(S.unitsExistPerType[i])) / static_cast<double>(doctrine>=0 && !totalExist ? 1 : totalExist);
         const float af = static_cast<float>(a), ef = static_cast<float>(e);
         double v;
         if (fpuC3(a, 0.0)) {
@@ -1700,7 +1727,7 @@ void AiController::doRepairs() {
     if (every == 0) return;  // (division by zero in the original)
     forBuildings([&](Building& b) {
         if (static_cast<std::uint32_t>(b.index) % every != w.gameTicks_ % every) return;
-        const auto& t = T.buildings[b.type];
+        const auto& t = w.buildingTemplate(b);
         if (!w.repairable(b)) return;  // (the template's repairable flag 0x200; "Wall repair" rule: own walls too)
         if (b.health < static_cast<std::int32_t>(x87Ftol(static_cast<double>(t.hitPoints) * F(0x13ac + b.type * 4))) &&
             10 < credits())
@@ -1761,7 +1788,7 @@ void AiController::doOverrides() {
     if (!pick)
         for (int i = S.firstBuilding; i != -1 && !pick; i = S.nextObject(i)) {
             Building& b = S.buildings[i];
-            const double lim = static_cast<double>(static_cast<float>(T.buildings[b.type].hitPoints)) * static_cast<double>(0.1f);
+            const double lim = static_cast<double>(static_cast<float>(w.buildingTemplate(b).hitPoints)) * static_cast<double>(0.1f);
             const double hp = static_cast<float>(b.health);
             if (!(lim < hp || lim == hp) && b.lastAttacked <= 9) pick = &b;
         }
@@ -2195,6 +2222,9 @@ void AiController::placeBuiltBuilding() {
 }
 
 void AiController::rebuildBuildings() {
+    // Campaign CAI otherwise rebuilds the same site a second time independently.
+    if (!w.skirmish && !w.multiplayer() && (w.modernAi_ || w.towerBonus_) &&
+        !w.isHuman(s) && w.diplomacy(s,w.mySide())==1) return;
     if (((w.gameTicks_ + static_cast<std::uint32_t>(s)) & 0xf) != 0) return;
     if (S.buildingIcons.empty()) return;
     const int conc = S.buildingIcons[0] & 0xff;
@@ -2473,7 +2503,13 @@ void AiController::doSpecialWeapons() {
     if (B(0x1e) != 0 || ((w.gameTicks_ + static_cast<std::uint32_t>(s)) & 0x1f) != 0 || w.gameTicks_ < D(0x1d18)) return;
     const int target = bestSideToAttack();
     int slot = 0;
-    switch (((static_cast<std::uint32_t>(s) + w.gameTicks_) >> 5) & 7) {
+    const int phase = ((static_cast<std::uint32_t>(s) + w.gameTicks_) >> 5) & 7;
+    // The three checks preceding the strike provide up to 96 ticks of
+    // covering fire. A lack of guns must never stall a ready air strike.
+    if (phase < 3 && w.modernAi() && !w.multiplayer() &&
+        itemReady(behaviour::kOrnithopter, slot) && !S.unitQueue[slot].placing)
+        tactics::coverRaid(w, s, target);
+    switch (phase) {
     case 0: {  // engineers of the base group capture the best building
         Unit* eng = nullptr;
         for (int i = S.firstUnit; i != -1 && !eng; i = S.nextObject(i))
@@ -2527,7 +2563,12 @@ void AiController::doSpecialWeapons() {
         const int beh = (((static_cast<std::uint32_t>(s) + w.gameTicks_) >> 5) & 7) == 3 ? 9 : 10;
         if (!itemReady(beh, slot) || S.unitQueue[slot].placing) return;
         int kind = 0, px = 0, py = 0;
-        if (!bestTarget(bestSideToAttack(), beh, kind, px, py)) return;
+        const auto* aim = beh == behaviour::kOrnithopter ? tactics::raidObjective(w, s, target) : nullptr;
+        if (aim) {
+            kind = 2;
+            px = ((aim->tileX + aim->maxX) / 2) * 32 + 16;
+            py = ((aim->tileY + aim->maxY) / 2) * 32 + 16;
+        } else if (!bestTarget(bestSideToAttack(), beh, kind, px, py)) return;
         if (kind != 1 && kind != 2) {
             if (beh == 10) return;  // (death hand: no order without a unit/building target)
             px = py = 0;
@@ -2721,6 +2762,8 @@ void AiController::update() {
         doAttackBuildings();
     }
     doProtection();
+    if (w.modernAi() && !w.multiplayer() && ((w.gameTicks_ + s) & 7) == 0)
+        tactics::supportInfantry(w, s);
     doSpecialWeapons();
     doDefence();
     monitorGroups(0);

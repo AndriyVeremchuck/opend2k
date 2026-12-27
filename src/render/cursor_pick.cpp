@@ -1,4 +1,5 @@
 #include "render/cursor.hpp"
+#include "game/mortar.hpp"
 #include "render/fog_view.hpp"
 
 #include <cstdint>
@@ -151,6 +152,8 @@ Cursor pickCursor(const game::World& w, const CursorQuery& q) {
     const Unit* u = w.unitAt(q.worldX, q.worldY, us, ui, enemyUnitsHere);
     if (u && (u->flags & unit_flags::kExcluded)) u = nullptr;
     if (u && (u->flags & unit_flags::kCloaked) && w.diplomacy(q.side, us) != 0) u = nullptr;
+    if (u && !w.multiplayer() && w.diplomacy(q.side, us) == 1 &&
+        ((u->flags & unit_flags::kNotDrawn) || w.unitIsHiddenStealth(*u))) u = nullptr;
 
     if (!u) {
         const Building* b = w.buildingAt(tx, ty, bs, bi);
@@ -216,7 +219,10 @@ Cursor pickCursor(const game::World& w, const CursorQuery& q) {
     switch (beh(*u)) {
     case behaviour::kMcv: return w.canDeployMcv(q.side, ui) ? Cursor::Deploy : Cursor::NoDeploy;
     case behaviour::kDevastator: return Cursor::Deploy;  // self-destruct
-    case behaviour::kThumper: return (f & cf::kSand) ? Cursor::Deploy : Cursor::NoDeploy;
+    case behaviour::kThumper:
+        if (game::mortar::armed(w.rules().templates->bin,w.unitTemplate(*u)))
+            return q.modernControls ? Cursor::Select : Cursor::Arrow;
+        return (f & cf::kSand) ? Cursor::Deploy : Cursor::NoDeploy;
     case behaviour::kSaboteur: return u->byte29 >= 0xa0 ? Cursor::Deploy : Cursor::NoDeploy;
     default: return q.modernControls ? Cursor::Select : Cursor::Arrow;
     }

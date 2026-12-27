@@ -23,6 +23,7 @@ public:
     Audio(const Audio&) = delete;
     Audio& operator=(const Audio&) = delete;
 
+    unsigned playbackDevice() const { return device_; }
     bool ok() const { return device_ != 0; }
     // Replaces whatever plays on `channel` with `clip` (null: the channel just stops).
     // volume / pan are AIL values: volume 0..127, pan 0..127 (64 = centre).

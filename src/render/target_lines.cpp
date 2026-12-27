@@ -88,7 +88,16 @@ std::vector<TargetLinePoint> targetLinePath(const game::World& w, int side, int 
     bool attackMoving = false;
     for (const game::AttackMove& m : w.attackMoves())
         if (m.side == side && m.unit == unitIndex) {
-            out.push_back({tileCentre(m.destX), tileCentre(m.destY), kLineAttackMove, true});
+            if (m.responding() && u->maneuver.until > w.gameTicks()) {
+                // The immediate flanking leg is more useful than the eventual guard post.
+                out.push_back({tileCentre(u->maneuver.x), tileCentre(u->maneuver.y), kLineAttackMove, true});
+            } else if (m.covering()) {
+                out.push_back({tileCentre(u->rememberX), tileCentre(u->rememberY), kLineMove, true});
+            } else if (!m.sweeping() && m.phase != game::AttackMove::ReturnIdle) {
+                const bool walk = m.phase == game::AttackMove::ReturnMove || m.phase == game::AttackMove::AssistMove ||
+                                  m.phase == game::AttackMove::ReturnGuard;
+                out.push_back({tileCentre(m.destX), tileCentre(m.destY), walk ? kLineMove : kLineAttackMove, true});
+            }
             attackMoving = true;
             break;
         }

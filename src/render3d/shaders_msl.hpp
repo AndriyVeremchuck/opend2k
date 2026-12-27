@@ -94,6 +94,7 @@ fragment float4 terrain_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], c
     s = max(s, 1.0 - smoothstep(0.0, 8.0, min(e.x, e.y)));
     const float d = distance(in.wpos, u.fog.xyz);
     const float f = smoothstep(u.fog.w, u.fog2.x, d) * aerialK(pl);
+    if (u.fog2.w > 0.5) rgb = baseFill(rgb, shroud.sample(shroudSamp, in.wpos.xz / u.fog2.yz).g);
     rgb = mix(rgb, u.fogColor.rgb, f) * (1.0 - s);
     return float4(rgb, 1.0);
 }

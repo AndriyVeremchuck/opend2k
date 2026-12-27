@@ -35,6 +35,7 @@ struct Dot {
     std::uint32_t colour;
     Mark kind;
     bool flash;
+    bool enemy;
 };
 
 class Large {

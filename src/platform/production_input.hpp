@@ -26,7 +26,9 @@ struct BuildInput {
     constexpr UnitClick unit(bool right) const {
         if (right) {
             if (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) return UnitClick::RemoveOne;
-            return deviceMenu ? UnitClick::Toggle : UnitClick::Cancel;
+            // Keep direct cancellation available alongside the original right-click toggle.
+            if (!deviceMenu && (mod & (SDL_KMOD_SHIFT | SDL_KMOD_ALT))) return UnitClick::Cancel;
+            return UnitClick::Toggle;
         }
         // Some window managers capture Alt + mouse for moving windows.
         const bool alternate = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);

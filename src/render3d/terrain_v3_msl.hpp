@@ -440,8 +440,7 @@ void reimagine(float2 p, float3 wpos, float rockW, float faceW, float spice, flo
     const float L = dot(albedo, lumW);
     const float3 tanTint = float3(1.05, 0.98, 0.86);
     // Realistic grade (docs/3d-mode.md "Realistic grade"): the calmer palette - pale ochre / khaki sand, the
-    // buildable rock a greyer brown with 40 % less contrast (its detail stays in the normals), the spice a dark
-    // rust / cinnamon. Off: the vivid round-2 palette below, unchanged.
+    // buildable rock a greyer brown with 40 % less contrast (its detail stays in the normals), with spice coloured separately. Off: the vivid round-2 palette below, unchanged.
     const bool ng = u3.reim[3].w > 0.5;
     const float rockLift = rockOnly * (1.0 - spice);
     const float Lr = mix(L, 0.36, 0.45 * faceW);  // calmer faces: the original's near-black gullies lifted
@@ -478,21 +477,11 @@ void reimagine(float2 p, float3 wpos, float rockW, float faceW, float spice, flo
     // Spice: thousands of small rust granules, denser and darker where it is thick, thinning out at
     // the edges, each lit as a little dome.
     if (spice > 0.0) {
-        // (Round 2: the field itself a deeper orange-red, darker where thick.)
-        albedo *= mix(float3(1.0), mix(float3(0.95, 0.78, 0.66), float3(0.8, 0.58, 0.48), rich), saturate(spice * 1.4));
-        if (ng) {  // rust / cinnamon, not orange: darker, thick spice darkest
-            const float Ls = dot(albedo, lumW);
-            albedo = mix(albedo, float3(Ls) * mix(float3(1.42, 0.84, 0.52), float3(1.42, 0.78, 0.46), rich) * mix(0.9, 0.72, rich),
-                         0.85 * saturate(spice * 1.4));
-        }
-        // Grainy at every zoom: mottled clumps (6 px) and grit (2 px, faded out when smaller than a pixel).
+        // Keep the relief and mottling. The final grain colour is applied after the photo layers.
         const float mott = vnoise(p / 6.0 + 13.0) * 0.6 + mix(0.5, vnoise(p / 2.2 + 5.0), mid) * 0.4;
         albedo *= mix(1.0, 0.8 + 0.4 * mott, saturate(spice * 1.4));
         const float4 sg = pebbles(p + 41.0, 2.6, 0.25 + 0.7 * saturate(spice * (0.6 + 0.6 * rich)));
         const float on = smoothstep(0.0, 0.25, sg.x) * saturate(spice * 1.6) * mid;
-        const float3 rust = (ng ? mix(float3(0.62, 0.3, 0.15), float3(0.45, 0.18, 0.08), rich)
-                                : mix(float3(0.78, 0.38, 0.17), float3(0.58, 0.2, 0.08), rich)) * (0.8 + 0.4 * sg.w);
-        albedo = mix(albedo, rust, on);
         n += float3(sg.y, 0.0, sg.z) * (sg.x * 1.1 * on);
         ao *= 1.0 - 0.18 * saturate(spice * 1.6) * (1.0 - smoothstep(0.0, 0.2, sg.x)) * mid;
         const float2 cell = floor(p * 1.25);
@@ -996,13 +985,7 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         cwR = cw * (1.0 - max(over, veil));
         n = normalize(mix(n, base, sd * 0.8));
     }
-)MSL" R"MSL(    if (spice > 0.0) {
-        const float mound = spots(p + (float2(vnoise(p / 23.0 + 1.3), vnoise(p / 23.0 + 9.1)) - 0.5) * 12.0, 13.0, 0.3 + 0.7 * sf.y);
-        albedo *= mix(float3(1.0, 1.0, 1.0), float3(0.85, 0.61, 0.45), spice * mound);
-        albedo *= mix(float3(1.0, 1.0, 1.0), float3(0.95, 0.84, 0.74), spice * smoothstep(0.1, 0.8, sf.y));  // richer, redder where thick
-    }
-
-    float ao = 1.0, glow = 0.0, gloss = 0.0;
+)MSL" R"MSL(    float ao = 1.0, glow = 0.0, gloss = 0.0;
     const bool reim = u3.reim[0].x > 0.5;
     if (reim) {
         reimagine(p, in.wpos, rockW, faceW, spice, sf.y, cwR, pxWorld, g, gb, u.fog.xyz, albedo, n, ao, glow, u3, phAlb, phNor,
@@ -1027,7 +1010,6 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         reimCliff(in.wpos, gn, pxWorld, cliffGeo, u3.reim[3].w > 0.5, albedo, n, ao, u3, phAlb, phNor, phOrh, phSamp, dpx, dpy);
         reliefW = mix(reliefW, 1.0, cliffGeo);
     }
-
     // Light. Level ground: the fine detail under detailSun (sand and plain rock exactly as the
     // Designed terrain shows them), darkened by the sun shadow map. Broken rock: its small relief
     // under sunDir. Baked from above, a face is shaded by the slope shading above, so the shadow
@@ -1068,6 +1050,22 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         }
     }
     rgb = moonSilver(pl, rgb);  // night: pale ground moonlit silver, not lilac (lights_msl.hpp)
+    // Keep the spice legible under blue skylight and the filmic grade. Preserve light
+    // and relief through luminance, then let drift, haze and the shroud affect it normally.
+    if (spice > 0.0) {
+        const float mound = spots(p + (float2(vnoise(p / 23.0 + 1.3), vnoise(p / 23.0 + 9.1)) - 0.5) * 12.0, 13.0, 0.3 + 0.7 * sf.y);
+        const float rich = saturate(sf.y);
+        const float density = mix(0.63, 0.79, rich) + 0.18 * mound;
+        const float seed = hash12(floor(p) + 17.0);
+        const float grain = mix(step(seed, density), density, smoothstep(0.55, 1.45, pxWorld));
+        const float3 orange = mix(float3(1.10, 0.49, 0.035), float3(0.84, 0.28, 0.015),
+                                 saturate(0.25 * rich + 0.75 * mound));
+        const float3 field = mix(float3(1.02, 0.78, 0.37), orange, grain);
+        const float light = dot(rgb, float3(0.299, 0.587, 0.114));
+        const float level = min(1.22, 1.36 * light + 0.19 * saturate(1.0 - light));
+        const float coverage = saturate(spice * 1.85) * (1.0 - cwR);
+        rgb = mix(rgb, field * level, coverage * 0.94);
+    }
     if (pl.drift.w > 0.0) {  // Reimagined: sand drift (docs/3d-mode.md "Sand drift"; 0 strength = off)
         const float4 dr = sandDrift(pl, in.wpos, gn, u.fog.xyz, (1.0 - rockW) * (1.0 - cw) * (1.0 - spice), pxWorld);
         // Lit as grains in the air: the sun from above (not the slope's), the sky, the ground's shadow.
@@ -1093,7 +1091,7 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     rgb *= dustHaze(pl, in.wpos);  // Reimagined: drifting dust veils (0 strength = off)
     if (sk.y > 0.5) {
         // The world beyond the map: the land out there a little darker and greyer (clearly not the
-        // battlefield), and a faint pale line along the map's edge.
+        // battlefield), and a gold line along the map's edge.
         // (With the shroud's fixed fog out there - PointLights::edge - a little greyer and less dark: the two together
         // ~44 % of the lit land, not near-black.)
         const float outW = smoothstep(0.0, 20.0, dOut);
@@ -1101,12 +1099,18 @@ fragment float4 terrain3_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
         rgb = mix(rgb, float3(dot(rgb, float3(0.299, 0.587, 0.114))), bt.x * outW) * (1.0 - bt.y * outW);
         const float2 ei = min(p, mapSize - p);
         const float dl = ring ? dOut : max(min(ei.x, ei.y), 0.0);
-        const float lw = max(2.2, pxWorld * 1.3);
-        rgb += float3(1.0, 0.88, 0.66) * (0.055 * exp(-dl * dl / (lw * lw)) * min(1.0, 2.2 / lw * 1.6));
+        // Keep a bright core and a dark rim readable on both pale sand and rock.
+        const float edgePx = dl / max(pxWorld, 0.3);
+        const float rim = 1.0 - smoothstep(2.0, 3.4, edgePx);
+        const float core = 1.0 - smoothstep(0.85, 1.7, edgePx);
+        rgb *= 1.0 - 0.63 * rim;
+        rgb = mix(rgb, float3(1.24, 0.94, 0.45), 0.93 * core);
     }
     const float dist = distance(in.wpos, u.fog.xyz);
     float f = smoothstep(u.fog.w, u.fog2.x, dist) * aerialK(pl);
     if (sk.y > 0.5) f = max(f, edgeHazeK(pl, p, mapSize));  // (beyond the map: into the haze with distance from it)
+    if (((u.fog2.w > 0.5 && u.fog2.w < 1.5) || u.fog2.w > 2.5) && all(p >= 0.0) && all(p < mapSize))
+        rgb = baseFill(rgb, shroud.sample(shroudSamp, p / mapSize).g);
     rgb = mix(rgb, u.fogColor.rgb, f) * (1.0 - s);
     return float4(rgb, 1.0);
 }

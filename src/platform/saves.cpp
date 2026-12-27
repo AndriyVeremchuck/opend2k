@@ -3,10 +3,13 @@
 #include "platform/community_menu.hpp"
 #include "platform/safe_fs.hpp"
 #include "platform/settings.hpp"
+#include "platform/ui.hpp"
 #include "render/ui_text.hpp"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -67,8 +70,11 @@ std::vector<SaveSlot> listSaveSlots(bool withAutoSaves) {
         const std::string path = slotPath(i);
         if (path.empty() || !safefs::exists(safefs::u8(path))) continue;
         s.used = true;
+        std::error_code ec;
+        s.modified = std::filesystem::last_write_time(safefs::u8(path), ec);
         std::string err;
         const auto bytes = readSaveSlot(i, err);
+        s.bytes = bytes.size();
         if (bytes.empty()) {
             s.error = err;
             continue;
@@ -108,12 +114,83 @@ bool deleteSaveSlot(int slot, std::string& error) {
         return false;
     }
     std::error_code ec;
-    std::filesystem::remove(safefs::u8(path), ec);
+    if (slot < 0 || slot >= kSaveSlots + kAutoSaveSlots ||
+        !std::filesystem::is_regular_file(std::filesystem::symlink_status(safefs::u8(path), ec)) ||
+        !std::filesystem::remove(safefs::u8(path), ec)) {
+        error = "cannot remove " + path + (ec ? ": " + ec.message() : std::string());
+        return false;
+    }
     if (safefs::exists(safefs::u8(path))) {  // judged by the result
         error = "cannot remove " + path + (ec ? ": " + ec.message() : std::string());
         return false;
     }
     return true;
+}
+
+std::vector<SaveSlot> menuSaveSlots(bool withAutoSaves) {
+    auto rows = listSaveSlots(withAutoSaves);
+    // The header clock has only whole seconds. Break ties by file time,
+    // then keep the original slot order, including for empty slots.
+    std::stable_sort(rows.begin(), rows.end(), [&](const SaveSlot& a, const SaveSlot& b) {
+        if (a.valid != b.valid) return a.valid;
+        if (a.used != b.used) return a.used;
+        if (a.valid && a.meta.savedAt != b.meta.savedAt) return a.meta.savedAt > b.meta.savedAt;
+        return a.modified > b.modified;
+    });
+    return rows;
+}
+
+bool SaveDelete::request(Ui& ui, const SaveSlot* selected, bool clicked) {
+    if (!selected || !selected->used) return false;
+    SDL_Scancode key{};
+    SDL_Keymod modifiers{};
+    if (!clicked && (!ui.takeKeyPress(key, modifiers) || key != SDL_SCANCODE_DELETE)) return false;
+    target = *selected;  // the physical slot, independent of date sorting
+    pending = true;
+    failed = false;
+    ui.resetFocus(0);  // Enter defaults to cancel
+    return true;
+}
+
+bool SaveDelete::draw(Ui& ui) {
+    Ui::ModernScope modern(ui);
+    int width = 0, height = 0;
+    SDL_GetCurrentRenderOutputSize(ui.renderer(), &width, &height);
+    const float s = Ui::bodyScaleFor(width, height), ts = Ui::labelScaleFor(width, height);
+    const float oldScale = ui.textScale;
+    ui.textScale = ts;
+    const float w = std::min(width - 16.f, 530 * s), h = 110 * s + 3 * ui.textHeight(ts);
+    const float cx = width * .5f, y = (height - h) * .5f;
+    ui.panel({cx - w / 2, y, w, h});
+    const auto line = [&](std::string label, int n, render::Colour colour) {
+        ui.text(ui.ellipsize(label, w - 32*s, ts), cx, y + 16*s + n*(ui.textHeight(ts) + 8*s),
+                colour, ts, Align::Centre);
+    };
+    line(render::tr(failed ? "Could not delete this save" : "Delete this saved game?"), 0,
+         failed ? theme::kBad : theme::kTitle);
+    line(slotTitle(target, true), 1, theme::kText);
+    line(slotDetail(target), 2, theme::kDim);
+    const float bw = (w - 48*s) / 2, by = y + h - 58*s;
+    const bool cancel = ui.button({failed ? cx - bw/2 : cx - bw - 8*s, by, bw, 40*s},
+                                  render::tr(failed ? "Back" : "Cancel")) || ui.takeBack();
+    const bool erase = !failed && ui.button({cx + 8*s, by, bw, 40*s}, render::tr("Delete"), ButtonStyle::Primary);
+    ui.textScale = oldScale;
+    if (!cancel && !erase) return false;
+    ui.resetFocus(0);
+    if (!cancel) {
+        // Refuse a stale selection (e.g. the autosave rotated while the dialog was open).
+        const auto path = safefs::u8(slotPath(target.index));
+        std::error_code ec;
+        std::string error;
+        if (std::filesystem::last_write_time(path, ec) != target.modified || ec ||
+            std::filesystem::file_size(path, ec) != target.bytes || ec || !deleteSaveSlot(target.index, error)) {
+            SDL_Log("Delete slot %d: %s", target.index, error.empty() ? "file changed or unavailable" : error.c_str());
+            failed = true;
+            return false;
+        }
+    }
+    pending = false;
+    return failed || !cancel;
 }
 
 int nextAutoSaveSlot() {

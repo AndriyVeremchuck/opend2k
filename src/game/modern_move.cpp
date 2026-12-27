@@ -22,6 +22,8 @@
 #include "game/geometry.hpp"
 #include "game/map_policy.hpp"
 #include "game/world.hpp"
+#include "game/detection.hpp"
+#include "game/tactics.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -210,6 +212,7 @@ void World::modernIndexVehicles() {
 
 // The attack states stop as soon as the target is in range (they fire only standing).
 bool World::modernWantsStop(const Unit& u) const {
+    if (u.maneuver.until) return false;
     World& w = const_cast<World&>(*this);
     UnitState st = u.state;
     if (st == UnitState::Guarding && u.enemyIndex != kNoIndex) {  // chasing from guard (AttackUnit / AttackBuilding)
@@ -251,10 +254,68 @@ bool World::modernAttackApproach(const Unit& u, int ex, int ey, int& ax, int& ay
     const auto baseRange = rules_.templates->bin.weapons[t.primaryWeapon].range;
     const int range = static_cast<int>(veterancy::reach(baseRange, veteranBonuses(u).range));  // px
     const int R = std::max(2, range / 32);
-    if (chebyshev(u.blockFromX, u.blockFromY, ex, ey) <= R + 2) return false;
+    if (tactics::local(*this, u) && range >= 80) {
+        // Aim at the near edge of the weapon envelope, not the target's tile.
+        // Keep a valid approach lane as neighbours arrive or fall. The fixed
+        // wing waypoint of a counterattack takes precedence in moveUnitModern.
+        const int gx = u.blockFromX - ex, gy = u.blockFromY - ey;
+        const auto radius2 = std::int64_t(range) * range;
+        const int inner = std::max(2, range * 2 / (3 * 32));
+        auto viable = [&](int x, int y) {
+            const int dx = x - ex, dy = y - ey;
+            const auto d2 = std::int64_t(dx) * dx + std::int64_t(dy) * dy;
+            if (d2 < inner * inner || d2 * 1024 > radius2 || gx * dx + gy * dy <= 0 ||
+                !modernStaticPass(x, y, u) || (cell(x, y).flags & kBuilding)) return false;
+            const Unit* v = modernVehicleAt(x, y);
+            return !v || v == &u;
+        };
+        if (u.mm.wpCount && viable(u.mm.goalTileX, u.mm.goalTileY)) {
+            ax = u.mm.goalTileX;
+            ay = u.mm.goalTileY;
+            return true;
+        }
+        const int heading = headingOf(toFix(gx), toFix(gy));
+        const int step = std::clamp(11000 / R, 512, 4096);
+        const int sign = (u.index & 1) ? 1 : -1;
+        for (int k = 0; k <= 18; ++k) {
+            const int turn = ((k + 1) / 2) * step;
+            if (turn > 16384) break;
+            const int h = (heading + (k & 1 ? sign : -sign) * turn) & 65535;
+            const int x = ex + int((std::int64_t(sinH(h)) * (range - 12) + (1 << 20)) >> 21);
+            const int y = ey + int((std::int64_t(-cosH(h)) * (range - 12) + (1 << 20)) >> 21);
+            if (!viable(x, y)) continue;
+            bool claimed = false;
+            const Side& own = sides_[u.side];
+            for (int i = own.firstUnit; i >= 0; i = own.nextObject(i)) {
+                const Unit& v = own.units[i];
+                if (i != u.index && v.alive && v.health > 0 && v.posSteps &&
+                    v.mm.goalTileX == x && v.mm.goalTileY == y) { claimed = true; break; }
+            }
+            if (!claimed) { ax = x; ay = y; return true; }
+        }
+        return false; // confined terrain: ordinary approach, still stop in range
+    }
+    const bool flank = opponentHouse(u.side) == 2 && !tactics::ranged(tactics::role(*this, u));
+    const int gap = chebyshev(u.blockFromX, u.blockFromY, ex, ey);
+    if (gap <= (flank ? R : R + 2)) return false;
     const Side& side = sides_[u.side];
     auto attacker = [&](const Unit& o) {
-        return o.state == u.state && o.enemySide == u.enemySide && o.enemyIndex == u.enemyIndex && isModernVehicle(o);
+        if (o.enemySide != u.enemySide || !isModernVehicle(o)) return false;
+        if (o.state == u.state && o.enemyIndex == u.enemyIndex) return true;
+        // Cover the same fight even when the group divided its fire.
+        if (!flank || o.enemySide < 0 || o.enemySide >= kMaxSides || o.enemyIndex < 0 ||
+            o.enemyIndex >= sides_[o.enemySide].poolSize() ||
+            chebyshev(o.blockFromX, o.blockFromY, u.blockFromX, u.blockFromY) > 10) return false;
+        const Side& enemy = sides_[o.enemySide];
+        if (o.state == UnitState::AttackingUnit && enemy.links[o.enemyIndex].kind == SlotKind::Unit) {
+            const auto& v = enemy.units[o.enemyIndex];
+            return chebyshev(v.blockFromX, v.blockFromY, ex, ey) <= 5;
+        }
+        if (o.state == UnitState::AttackingBuilding && enemy.links[o.enemyIndex].kind == SlotKind::Building) {
+            const auto& b = enemy.buildings[o.enemyIndex];
+            return chebyshev(b.tileX, b.tileY, ex, ey) <= 5;
+        }
+        return false;
     };
     int n = 0;
     std::int64_t sx = 0, sy = 0;
@@ -278,7 +339,16 @@ bool World::modernAttackApproach(const Unit& u, int ex, int ey, int& ax, int& ay
     // Arc step: 48 px at about the weapon range = 48 / (R * 32) radians = 48 * 65536 / (2 pi * R * 32)
     // heading units; the group centred on its bearing, at most 90 degrees off it.
     const int arc = static_cast<int>(std::clamp<std::int64_t>(std::int64_t(48) * 65536 * 1000 / (std::int64_t(6283) * R * 32), 1, 8192));
-    const int off = std::clamp((2 * rank - (n - 1)) * arc / 2, -16384, 16384);
+    int off = std::clamp((2 * rank - (n - 1)) * arc / 2, -16384, 16384);
+    // Outer quarters of an attacking force approach from opposite sides.
+    // Leave room for the centre and keep launchers on their firing line.
+    if (flank && n >= 3) {
+        const int wing = std::max(1, n / 4);
+        if (rank < wing || rank >= n - wing) {
+            const int lateral = 10923 + 4096 * (wing - 1 - std::min(rank, n - 1 - rank)) / wing;
+            off = rank < wing ? -lateral : lateral;
+        } else off = std::clamp(off, -8192, 8192);
+    }
     const int h = (base + off) & 0xFFFF;
     const int px = tx + static_cast<int>((std::int64_t(sinH(h)) * (R * 32 - 24)) >> 16);
     const int py = ty - static_cast<int>((std::int64_t(cosH(h)) * (R * 32 - 24)) >> 16);
@@ -299,18 +369,19 @@ bool World::modernAttackApproach(const Unit& u, int ex, int ey, int& ax, int& ay
     return false;
 }
 
-// A guarding vehicle chases an enemy near its post only while the two stay less than 6 tiles apart
+// A guarding vehicle chases an enemy near its post only while the two stay within the guard radius
 // (World::updateGuarding, the original's leash). The original steps toward the enemy tile by tile; a
 // modern vehicle drives the A* route, and when a cliff lies between them that route can lead away
 // first: the leash drops the enemy, the vehicle drives back to its post, finds the same enemy and sets
 // off again - a guard circling a few tiles for ever (owner report 2026-12-18, save 1, E5V1: a Harkonnen
 // quad at its post 27,13 with Ordos infantry beyond a rock ridge). True when a cell next to the enemy
 // (at pixel epx, epy) is reachable over modernStaticPass without leaving the leash, i.e. through cells
-// at most 5 tiles from the enemy (one tile margin for the pixel distance the leash measures). A pure
+// inside the guard radius (one tile margin for the pixel distance the leash measures). A pure
 // function of the terrain; units in the way are ignored (they move on). False: the guard does not
 // chase (World::updateGuarding fires from where it stands while the enemy is in range).
 bool World::modernGuardCanReach(const Unit& u, int epx, int epy) const {
-    constexpr int kR = 5, kN = 2 * kR + 3;  // (the grid has room for a start cell one beyond)
+    const int kR = detection::guardTiles(*this, u) - 1;
+    constexpr int kN = 2 * detection::maxGuardTiles + 1;  // room for the outer start cell
     const int ex = epx / 32, ey = epy / 32;
     auto inLeash = [&](int x, int y) {
         const int dx = x - ex, dy = y - ey;
@@ -362,6 +433,11 @@ int World::modernUnitCellCost(int x, int y, const Unit& u) const {
     const std::uint32_t f = cell(x, y).flags;
     if (f & kVehicle) {
         const Unit* v = modernVehicleAt(x, y);
+        if (v && v->side == u.side && tactics::local(*this, u)) {
+            // Prefer a free parallel lane to the tail of a stopped convoy.
+            if (v->mm.stall >= 3 || v->state == UnitState::MovingToRepairPad) return 155;
+            return v->mm.speed > 0 ? 24 : 115;
+        }
         return v && (v->mm.speed > 0 || v->posSteps != 0) ? 16 : 100;
     }
     return canUnitUseSquare(x, y, u, u.side, 0) ? 6 : 60;
@@ -747,6 +823,7 @@ void World::applyModernFormations() {
         const int n = static_cast<int>(group.size());
         if (n < 2) continue;
         const int tx = batch[a].x, ty = batch[a].y;
+        const bool local = tactics::local(*this, *group.front());
         // The group's centre and its offsets (px), squeezed to about sqrt(n) tiles across.
         std::int64_t cx = 0, cy = 0;
         for (const Unit* u : group) cx += u->posX >> 16, cy += u->posY >> 16;
@@ -765,11 +842,36 @@ void World::applyModernFormations() {
                 if (u->blockFromX == x && u->blockFromY == y) return true;
             return false;
         };
-        for (int r = 0; r <= 8 && int(slots.size()) < 2 * n; ++r)
+        // A nearby tile across a ridge can require a map-wide detour. For
+        // a local formation keep the connected pocket around the click.
+        // Ignore mobile blockers here: each driver handles those en route.
+        constexpr int reach=14, width=2*reach+1, middle=reach*width+reach;
+        std::array<unsigned char,width*width> pocket{};
+        const bool constrain=local && modernStaticPass(tx,ty,*group.front());
+        if (constrain) {
+            std::array<int,width*width> queue;
+            int end=1;
+            pocket[middle]=1;
+            queue[0]=middle;
+            for(int head=0;head<end;++head) {
+                const int cellId=queue[head];
+                for(int step:{-1,1,-width,width}) {
+                    const int next=cellId+step;
+                    if(next<0 || next>=width*width || pocket[next] ||
+                       std::abs(next%width-cellId%width)>1) continue;
+                    const int x=tx+next%width-reach, y=ty+next/width-reach;
+                    if(!modernStaticPass(x,y,*group.front())) continue;
+                    pocket[next]=1;
+                    queue[end++]=next;
+                }
+            }
+        }
+        for (int r = 0; r <= (local ? reach : 8) && int(slots.size()) < (local ? 4 : 2) * n; ++r)
             for (int dy = -r; dy <= r; ++dy)
                 for (int dx = -r; dx <= r; ++dx) {
                     if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
                     const int x = tx + dx, y = ty + dy;
+                    if (constrain && !pocket[middle+dy*width+dx]) continue;
                     if (!modernStaticPass(x, y, *group[0])) continue;
                     if ((cell(x, y).flags & (kAnyUnit | kBuilding)) && !isMember(x, y)) continue;
                     slots.push_back({x, y});
@@ -801,7 +903,7 @@ void World::applyModernFormations() {
                     loc.push_back({a, l, k});
                     aLo = std::min(aLo, a), aHi = std::max(aHi, a), lLo = std::min(lLo, l), lHi = std::max(lHi, l);
                 }
-                if (aHi - aLo > 3 * (lHi - lLo) / 2 + 32) {  // longer along the way than across it
+                if ((local && n >= 5 && aHi - aLo > lHi - lLo) || aHi - aLo > 3 * (lHi - lLo) / 2 + 32) {  // longer along the way than across it
                     std::sort(loc.begin(), loc.end(), [](const auto& p, const auto& q) {
                         return p[0] != q[0] ? p[0] > q[0] : p[2] < q[2];  // front first
                     });
@@ -814,7 +916,9 @@ void World::applyModernFormations() {
                         });
                         const int inRow = r1 - r0, row = r0 / cols;
                         for (int c = 0; c < inRow; ++c) {
-                            const std::int64_t lat = (2 * c - (inRow - 1)) * 16, along = -row * 32;  // 1 tile apart
+                            // More lateral room to pass, with a shorter row spacing through gaps.
+                            const std::int64_t lat = (2 * c - (inRow - 1)) * (local ? 28 : 16);
+                            const std::int64_t along = -row * (local ? 48 : 32);
                             const std::int64_t wx = tx * 32 + 16 + ((along * hx + lat * -hy) >> 16);
                             const std::int64_t wy = ty * 32 + 16 + ((along * hy + lat * hx) >> 16);
                             want.push_back({std::int64_t(r0 + c), wx, wy, loc[std::size_t(r0 + c)][2]});
@@ -830,11 +934,12 @@ void World::applyModernFormations() {
             std::int64_t bd = 0;
             for (std::size_t s = 0; s < slots.size(); ++s) {
                 if (used[s]) continue;
+                if (local && !modernStaticPass(slots[s].first, slots[s].second, *group[std::size_t(w[3])])) continue;
                 const std::int64_t dx = slots[s].first * 32 + 16 - w[1], dy = slots[s].second * 32 + 16 - w[2];
                 const std::int64_t d = dx * dx + dy * dy;
                 if (pick == slots.size() || d < bd) pick = s, bd = d;
             }
-            if (pick == slots.size()) break;
+            if (pick == slots.size()) continue;
             used[pick] = 1;
             Unit* u = group[std::size_t(w[3])];
             u->targetX = slots[pick].first;
@@ -872,7 +977,10 @@ bool World::moveUnitModern(Unit& u) {
     }
     // The attack states chase: the target follows the enemy every tick (AttackUnit / AttackBuilding
     // set it only from rest - posSteps 0 - which a modern vehicle on the move is not).
-    if (u.state == UnitState::AttackingUnit && u.enemySide >= 0 && u.enemySide < kMaxSides) {
+    if (u.maneuver.until) {
+        u.targetX = u.maneuver.x;
+        u.targetY = u.maneuver.y;
+    } else if (u.state == UnitState::AttackingUnit && u.enemySide >= 0 && u.enemySide < kMaxSides) {
         if (const Unit* e = unit(u.enemySide, u.enemyIndex); e && e->state != UnitState::Dead && inBounds(e->blockToX, e->blockToY)) {
             u.targetX = e->blockToX;
             u.targetY = e->blockToY;
@@ -969,6 +1077,12 @@ bool World::moveUnitModern(Unit& u) {
                            !modernStaticPass(u.targetX, u.targetY, u);
         if (taken) {
             if (modernPickFreeGoal(u)) {
+                // A guard whose post is occupied adopts the neighbouring post
+                // instead of undoing this choice on every subsequent tick.
+                if (tactics::local(*this, u) && u.state == UnitState::Guarding) {
+                    u.rememberX = u.targetX;
+                    u.rememberY = u.targetY;
+                }
                 if (!modernPlan(u)) {
                     m.speed = 0;
                     finish(false);
@@ -1222,7 +1336,10 @@ bool World::moveUnitModern(Unit& u) {
         const bool atGoal = chebyshev(blockX, blockY, u.targetX, u.targetY) <= 1;
         const bool idleBlocker = friendly && any && any->posSteps == 0 &&
                                  (any->state == UnitState::Idle || any->state == UnitState::Guarding);
-        if (idleBlocker && !atGoal && m.stall == 6 && !(m.flags & ModernMotion::kAvoidUnits)) {
+        const bool localTraffic = friendly && any && any->side == side && tactics::local(*this, u);
+        const bool stoppedColumn = localTraffic && v && v->mm.stall >= 3 && v->mm.speed == 0;
+        if ((idleBlocker || stoppedColumn) && !atGoal && m.stall == (localTraffic ? 4 : 6) &&
+            !(m.flags & ModernMotion::kAvoidUnits) && (!localTraffic || !(m.flags & ModernMotion::kYield))) {
             m.flags |= ModernMotion::kAvoidUnits;  // round them first
             m.goalTileX = -1;
         } else if (idleBlocker && (atGoal ? (m.stall == 6 || m.stall % 40 == 0)
@@ -1247,13 +1364,15 @@ bool World::moveUnitModern(Unit& u) {
                     const int keyU = (u.side << 16) | u.index, keyV = (v->side << 16) | v->index;
                     const bool yields = modernCanYield(u) && (!modernCanYield(*v) || keyU > keyV);
                     if (yields) {
-                        pulledOver = m.stall >= 6 && (m.stall - 6) % 12 == 0 && modernPullOver(u, *v);
+                        const int wait = localTraffic ? 3 : 6;
+                        pulledOver = m.stall >= wait && (m.stall - wait) % 12 == 0 && modernPullOver(u, *v);
                     } else {
                         // (and again every 48 ticks: the yielder may be boxed in for good - a
                         // harvester on a refinery dock in a pocket of the building whose only way
                         // out is the cell we hold, owner report 2026-11-25)
-                        pulledOver = m.stall >= 48 && m.stall % 48 == 0 && modernCanYield(u) && modernPullOver(u, *v);
-                        holdForYield = m.stall < 96;
+                        const int retry = localTraffic ? 24 : 48;
+                        pulledOver = m.stall >= retry && m.stall % retry == 0 && modernCanYield(u) && modernPullOver(u, *v);
+                        holdForYield = m.stall < retry * 2;
                     }
                 }
             }

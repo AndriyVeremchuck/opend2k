@@ -21,9 +21,10 @@ constexpr Def kDefs[] = {
     {8, kRow1Y, 34, kRow1H, Icon::Repair},
     {0, kRow1Y, 0, kRow1H, Icon::Buildings},  {0, kRow1Y, 0, kRow1H, Icon::Vehicles},
     {46, kRow1Y, 34, kRow1H, Icon::Sell},
-    {84, kRow1Y, 34, kRow1H, Icon::Guard},     {122, kRow1Y, 34, kRow1H, Icon::Retreat},
+    {84, kRow1Y, 34, kRow1H, Icon::Guard},     {122, kRow1Y, 34, kRow1H, Icon::AttackMove},
     {8, kRow2Y, 72, kRow2H, Icon::Upgrade},    {84, kRow2Y, 72, kRow2H, Icon::Starport},
-    {4, 3, 70, 17, Icon::Options},  // x: left of the power well (CommandPanel::buttonRect); top-left when that has no room
+    {4, 3, 70, 17, Icon::Options},  // x: left of the credits well (CommandPanel::buttonRect); top-left when that has no room
+    {4, 3, 66, 17, Icon::None},  // mission briefing
     // Transfers to allies (setCoop): give the selected units, send 500 / 1000 / 5000 credits.
     {8, kGiftY, 52, kGiftH, Icon::None},  {63, kGiftY, 29, kGiftH, Icon::None},
     {95, kGiftY, 29, kGiftH, Icon::None}, {127, kGiftY, 29, kGiftH, Icon::None},
@@ -32,13 +33,58 @@ constexpr Def kDefs[] = {
 constexpr Def kCompact[] = {
     {4, 116, 25.5f, 21, Icon::Repair}, {0, 116, 0, 21, Icon::Buildings}, {0, 116, 0, 21, Icon::Vehicles},
     {31.5f, 116, 25.5f, 21, Icon::Sell},
-    {59, 116, 25.5f, 21, Icon::Guard}, {86.5f, 116, 25.5f, 21, Icon::Retreat},
+    {59, 116, 25.5f, 21, Icon::Guard}, {86.5f, 116, 25.5f, 21, Icon::AttackMove},
     {4, 139, 53, 18, Icon::Upgrade}, {59, 139, 53, 18, Icon::Starport},
-    {4, 4, 23, 21, Icon::Options}, {4, 4, 35, 20, Icon::None},
+    {4, 4, 23, 21, Icon::Options}, {4, 4, 64, 21, Icon::None}, {4, 4, 35, 20, Icon::None},
     {41, 4, 22, 20, Icon::None}, {65, 4, 22, 20, Icon::None}, {89, 4, 23, 20, Icon::None},
 };
 static_assert(sizeof(kCompact) == sizeof(kDefs));
 constexpr int kCreditAmounts[3] = {500, 1000, 5000};
+
+struct SelectionOrders {
+    bool guard = false;
+    bool attackAll = false;
+};
+
+// Follow the current selection even after a hotkey, a load or a change of group.
+// A guard answering an alarm still owns its post. Ordinary return fire and
+// direct attacks are not the persistent Attack All order.
+SelectionOrders selectionOrders(const game::World& w, int side) {
+    SelectionOrders result;
+    if (side < 0 || side >= game::kMaxSides) return result;
+    const auto& own = w.sides()[side];
+    using U = game::UnitState;
+    auto selected = [](const game::Unit& u) { return u.selected && u.alive && u.state != U::Dead; };
+    for (int i = own.firstUnit; i >= 0; i = own.nextObject(i)) {
+        const auto& u = own.units[i];
+        if (!selected(u)) continue;
+        if (u.state == U::Guarding ||
+            ((u.state == U::MovingAway || u.state == U::Moving) && u.oldState == U::Guarding)) {
+            result.guard = true;
+            break;
+        }
+    }
+    for (const auto& order : w.attackMoves()) {
+        if (order.side != side || order.unit < 0 || order.unit >= own.poolSize()) continue;
+        const auto& u = own.units[order.unit];
+        if (!selected(u) || u.type != order.type) continue;
+        if (order.phase == game::AttackMove::ReturnGuard) result.guard = true;
+        if (order.sweeping()) result.attackAll = true;
+        if (result.guard && result.attackAll) break;
+    }
+    return result;
+}
+
+void markOrder(UiSkin& skin, const SDL_FRect& r, Colour colour) {
+    const float edge = std::max(1.f, std::round(skin.px(1.f)));
+    skin.fill(r, Colour{colour.r, colour.g, colour.b, 98});
+    skin.outline(r, colour, edge * 2);
+    skin.fill({r.x + 3 * edge, r.y + 3 * edge, 4 * edge, 4 * edge}, colour);
+    // A solid lower edge also distinguishes the active state from hover
+    // when the two colours are hard to tell apart.
+    const float width = std::round(r.w * .64f);
+    skin.fill({std::round(r.x + (r.w - width) / 2), r.y + r.h - 3 * edge, width, 2 * edge}, colour);
+}
 }  // namespace
 
 float CommandPanel::radarOffset() const {
@@ -68,6 +114,7 @@ SDL_FRect CommandPanel::radarRect() const {
 
 bool CommandPanel::visible(int b) const {
     if (b == kRepairBuildings || b == kRepairVehicles) return repairButtons_;
+    if (b == kBriefing) return briefingShown_;
     return b < kGive || coopRow_;
 }
 
@@ -78,13 +125,20 @@ SDL_FRect CommandPanel::buttonRect(int b) const {
         const float pitch = (span + 2) / float(kUpgrade);
         return {panelX_ + skin_.px(left + b * pitch), skin_.px(d.y + radarOffset() + toolsHeight()), skin_.px(pitch - 2), skin_.px(d.h)};
     }
+    if (b == kBriefing) {
+        SDL_FRect box{skin_.px(d.x), skin_.px(d.y), skin_.px(d.w), skin_.px(d.h)};
+        const auto overlaps = [&](SDL_FRect r) { return SDL_HasRectIntersectionFloat(&box, &r); };
+        if (overlaps(buttonRect(kOptions)) || overlaps(creditsRect()) ||
+            (timerShown_ && overlaps(timerRect()))) box.y += topBarH();
+        return box;
+    }
     if (b == kOptions) {
         // Not at the battlefield's top-left corner any more (sebastiannowak8443, YouTube 2026-12-02: clicks and boxes
-        // aimed at units there opened the pause menu): in the top-right group beside the power and credits wells,
+        // aimed at units there opened the pause menu): in the top-right group beside the credits well,
         // where the map is already covered. A window too narrow for it (the mission timer in the way) keeps the
         // top-left place.
         const float w = skin_.px(d.w), gap = skin_.px(4);
-        float x = powerRect().x - gap - w;
+        float x = creditsRect().x - gap - w;
         const float leftLimit = timerShown_ ? timerRect().x + timerRect().w + gap : skin_.px(d.x);
         if (x < leftLimit) x = skin_.px(d.x);
         return {x, skin_.px(d.y), w, skin_.px(d.h)};
@@ -117,16 +171,9 @@ SDL_FRect CommandPanel::creditsRect() const {
     return {panelX_ - w - skin_.px(6), skin_.px(3), w, skin_.px(17)};
 }
 
-SDL_FRect CommandPanel::powerRect() const {
-    const SDL_FRect c = creditsRect();
-    if (compact_) return {c.x - skin_.px(84), c.y, skin_.px(83), c.h};
-    const float w = skin_.px(84);
-    return {c.x - w - skin_.px(4), c.y, w, c.h};
-}
-
 SDL_FRect CommandPanel::timerRect() const {
     if (compact_) {
-        const int x = CompactHud{skin_.k()}.timerLeft(int(panelX_), int(powerRect().x));
+        const int x = CompactHud{skin_.k()}.timerLeft(int(panelX_), int(creditsRect().x));
         return {float(x), skin_.px(4), skin_.px(54), skin_.px(21)};
     }
     const float w = skin_.px(64);
@@ -136,7 +183,8 @@ SDL_FRect CommandPanel::timerRect() const {
 bool CommandPanel::contains(float x, float y) const {
     auto in = [&](const SDL_FRect& r) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; };
     if (x >= panelX_ && y < blockBottom()) return true;
-    if (in(buttonRect(kOptions)) || in(creditsRect()) || in(powerRect())) return true;
+    if (briefingShown_ && in(buttonRect(kBriefing))) return true;
+    if (in(buttonRect(kOptions)) || in(creditsRect())) return true;
     return timerShown_ && in(timerRect());
 }
 
@@ -146,14 +194,25 @@ void CommandPanel::drawBlock(const game::World& w, int side, int cursorMode, boo
         compact::backing(skin_, {panelX_, 0, float(outW_) - panelX_, blockBottom()});
         const auto m = radarRect();
         skin_.outline({m.x - 1, m.y - 1, m.w + 2, m.h + 2}, compact::kLine);
+        // The compact layout can close its entire production drawer. Keep
+        // the energy gauge in the permanent gutter, outside the radar.
+        const int pct = std::clamp(int(w.economy(side).powerPercent), 0, 200);
+        const float edge = std::max(1.f, skin_.px(1));
+        const SDL_FRect bar{panelX_ + edge, m.y, std::max(1.f, m.x - panelX_ - 2 * edge), m.h};
+        const float filled = std::round(bar.h * pct / 200.f);
+        const auto colour = pct < 51 ? UiSkin::kBad : pct < 100 ? UiSkin::kWarn : compact::kReady;
+        skin_.fill(bar, compact::kLine);
+        if (filled > 0) skin_.fill({bar.x, bar.y + bar.h - filled, bar.w, filled}, colour);
+        skin_.fill({panelX_, bar.y + std::round(bar.h / 2), m.x - panelX_ - 1, edge}, compact::kIvory);
     } else {
         skin_.panel({panelX_, 0, float(outW_) - panelX_, float(outH_)});
         skin_.frame({panelX_ + skin_.px(kRadarX), skin_.px(kRadarY + radarOffset()), skin_.px(kRadarSize), skin_.px(kRadarSize)});
     }
     const int hot = hit(mouseX, mouseY);
-    static const char* const kLabels[kCount] = {"", "", "", "", "", "", "UPGRADE", "STARPORT", "OPTIONS", "GIVE", "", "", ""};
+    const auto orders = selectionOrders(w, side);
+    static const char* const kLabels[kCount] = {"", "", "", "", "", "", "UPGRADE", "STARPORT", "OPTIONS", "Briefing", "GIVE", "", "", ""};
     for (int b = 0; b < kCount; ++b) {
-        if (b == kOptions || !visible(b)) continue;
+        if (b == kOptions || b == kBriefing || !visible(b)) continue;
         if (b >= kCr500) {  // the amounts are plain numbers (not translated)
             const bool on = enabled(b, w, side);
             const State s = !on ? State::Disabled : pressed_ == b ? State::Pressed : hot == b ? State::Hot : State::Normal;
@@ -164,9 +223,10 @@ void CommandPanel::drawBlock(const game::World& w, int side, int cursorMode, boo
             continue;
         }
         const bool on = enabled(b, w, side);
-        const bool lit = (b == kRepair && cursorMode == 2) || (b == kSell && cursorMode == 3) || (b == kUpgrade && upgradeLit) ||
+        const bool activeOrder = (b == kGuard && orders.guard) || (b == kAttackAll && orders.attackAll);
+        const bool lit = activeOrder || (b == kRepair && cursorMode == 2) || (b == kSell && cursorMode == 3) || (b == kUpgrade && upgradeLit) ||
                          (b == kStarport && starportLit);
-        const State s = !on ? State::Disabled : pressed_ == b ? State::Pressed : lit ? State::Lit : hot == b ? State::Hot : State::Normal;
+        const State s = !on ? State::Disabled : pressed_ == b || activeOrder ? State::Pressed : lit ? State::Lit : hot == b ? State::Hot : State::Normal;
         const char* text = *kLabels[b] ? tr(kLabels[b]) : "";
         // Field orders lets you close the drawer to issue commands. Picks have
         // already cost credits, so keep them visible until purchase or refund.
@@ -181,6 +241,8 @@ void CommandPanel::drawBlock(const game::World& w, int side, int cursorMode, boo
             compact::centre(skin_, {r.x + r.h, r.y, r.w - r.h - pad, r.h}, text, compact::kIvory, skin_.ts());
         } else if (compact_) compact::button(skin_, buttonRect(b), kCompact[b].icon, s, text);
         else skin_.button(buttonRect(b), kDefs[b].icon, s, text);
+        if (activeOrder)
+            markOrder(skin_, buttonRect(b), b == kGuard ? Colour{94, 245, 153, 255} : Colour{255, 112, 65, 255});
         if (b == kRepairBuildings || b == kRepairVehicles) {
             const SDL_FRect r = buttonRect(b);
             const float p = std::max(1.f, std::round(skin_.px(1.05f)));
@@ -203,11 +265,22 @@ void CommandPanel::drawBlock(const game::World& w, int side, int cursorMode, boo
 }
 
 void CommandPanel::drawTopBar(const game::World& w, int side, float mouseX, float mouseY) {
-    timerShown_ = w.missionTimer() >= 0;  // (before the OPTIONS button: its place depends on it)
+    timerShown_ = w.hudTimer() >= 0;  // (before the OPTIONS button: its place depends on it)
     const int hot = hit(mouseX, mouseY);
     const auto state = pressed_ == kOptions ? State::Pressed : hot == kOptions ? State::Hot : State::Normal;
     if (compact_) compact::button(skin_, buttonRect(kOptions), Icon::Options, state);
     else skin_.button(buttonRect(kOptions), Icon::Options, state, tr("OPTIONS"));
+
+    if (briefingShown_) {
+        const auto s = pressed_ == kBriefing ? State::Pressed : hot == kBriefing ? State::Hot : State::Normal;
+        auto box = buttonRect(kBriefing);
+        if (compact_) compact::button(skin_, box, Icon::None, s);
+        else skin_.button(box, Icon::None, s);
+        if (s == State::Pressed) box.y += std::max(1.f, skin_.px(.5f));
+        box.x += skin_.px(3);
+        box.w -= skin_.px(6);
+        compact::centre(skin_, box, tr("BRIEFING"), s == State::Hot ? UiSkin::kGold : UiSkin::kSand, skin_.ts() * .86f);
+    }
 
     // Credits (FUN_004254a0): CashReal + SpiceReal clamped to 9999999.
     const auto eco = w.economy(side);
@@ -231,40 +304,12 @@ void CommandPanel::drawTopBar(const game::World& w, int side, float mouseX, floa
     const float sc = compact_ ? compact::fit(skin_, cr, skin_.ts() * 1.45f, c.w - skin_.px(19)) : skin_.ts() * 1.15f;
     skin_.label(cr, c.x + c.w - skin_.px(5) - skin_.textW(cr, sc, true), cy - skin_.textH(sc) / 2, Colour{255, 214, 130, 255}, sc, true);
 
-    // Power: a lamp (green / yellow / red like the power bar) and output / demand.
-    const SDL_FRect p = powerRect();
-    if (compact_) compact::plate(skin_, p);
-    else skin_.well(p);
-    const int pct = int(eco.powerPercent);
-    const Colour lamp = pct >= 100 ? Colour{90, 230, 90, 255} : pct > 50 ? Colour{240, 200, 50, 255} : Colour{240, 60, 40, 255};
-    if (compact_) {
-        const float h = std::max(2.0f, skin_.px(1.5f));
-        const float d = skin_.px(13);
-        const auto colour = pct >= 100 ? compact::kReady : lamp;
-        skin_.glyph({p.x + skin_.px(2), p.y + (p.h - d) / 2, d, d}, Icon::Bolt, colour);
-        const float bar = std::clamp(pct / 200.0f, 0.0f, 1.0f);
-        skin_.fill({p.x, p.y + p.h - h, std::round(p.w * bar), h}, colour);
-        skin_.fill({std::round(p.x + p.w / 2), p.y + p.h - h - 1, 1, h + 1}, compact::kIvory);
-    } else {
-        skin_.lamp(p.x + skin_.px(8), p.y + p.h / 2, skin_.px(8), lamp);
-    }
-    const std::string pw = std::to_string(eco.powerOutput) + "/" + std::to_string(eco.powerDemand);
-    const float room = p.w - skin_.px(19);
-    float ps = skin_.ts();
-    const Colour pc = pct >= 100 ? UiSkin::kSand : pct > 50 ? UiSkin::kWarn : UiSkin::kBad;
-    if (compact_) {
-        compact::centre(skin_, {p.x + skin_.px(15), p.y, room, p.h}, pw, pct >= 100 ? compact::kIvory : pc, ps * 1.16f);
-    } else {
-        while (ps > 0.7f && skin_.textW(pw, ps) > room) ps -= 0.125f;
-        skin_.label(pw, p.x + skin_.px(15) + (room - skin_.textW(pw, ps)) / 2, p.y + (p.h - skin_.textH(ps)) / 2, pc, ps);
-    }
-
     // Mission timer (FUN_004255e0: "%02d:%02d" of t / 1500, t / 25 % 60), red like FONTCOL.
     if (timerShown_) {
         const SDL_FRect t = timerRect();
         if (compact_) compact::plate(skin_, t);
         else skin_.well(t);
-        const int ticks = w.missionTimer();
+        const int ticks = w.hudTimer();
         char buf[16];
         std::snprintf(buf, sizeof buf, "%02d:%02d", ticks / 1500, ticks / 25 % 60);
         const float ts = compact_ ? compact::fit(skin_, buf, skin_.ts() * 1.3f, t.w - skin_.px(3)) : skin_.ts() * 1.1f;
@@ -277,6 +322,7 @@ CommandAction CommandPanel::mouseUp(float x, float y) {
     pressed_ = -1;
     if (b < kOptions || hit(x, y) != b) return {};
     if (b == kOptions) return {CommandAction::Options};
+    if (b == kBriefing) return {CommandAction::Briefing};
     if (b == kGive) return {CommandAction::GiveUnits, 0, coopGive_};
     return {CommandAction::SendCredits, kCreditAmounts[b - kCr500], coopCredits_};
 }
@@ -294,7 +340,7 @@ CommandAction CommandPanel::mouseDown(float x, float y, int button, const game::
     case kRepairVehicles: return {CommandAction::RepairVehicles};
     case kSell: return {CommandAction::SellMode};
     case kGuard: return {CommandAction::Guard};
-    case kRetreat: return {CommandAction::Retreat};
+    case kAttackAll: return {CommandAction::AttackAll};
     case kUpgrade: return {CommandAction::Upgrade};
     case kStarport: return {CommandAction::Starport};
     default: return {};
@@ -305,15 +351,18 @@ std::vector<UiSkin::TipLine> CommandPanel::tooltipAt(float x, float y, const gam
     const Colour hint{170, 155, 125, 255};
     const auto eco = w.economy(side);
     auto in = [&](const SDL_FRect& r) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; };
-    if (in(powerRect()))
-        return {{std::string(tr("Power")) + " " + std::to_string(eco.powerPercent) + "%", UiSkin::kGold},
-                {std::string(tr("Output")) + " " + std::to_string(eco.powerOutput) + "   " + tr("Demand") + " " + std::to_string(eco.powerDemand), hint},
-                {tr("Below 100%: slower building, no radar"), hint}};
+    if (compact_) {
+        const auto m = radarRect();
+        if (in({panelX_, m.y, m.x - panelX_, m.h}))
+            return {{std::string(tr("Power")) + " " + std::to_string(eco.powerPercent) + "%", UiSkin::kGold},
+                    {std::string(tr("Output")) + " " + std::to_string(eco.powerOutput) + "   " +
+                     tr("Demand") + " " + std::to_string(eco.powerDemand), hint}};
+    }
     if (in(creditsRect()))
         return {{tr("Credits"), UiSkin::kGold},
                 {std::string(tr("Cash")) + " " + std::to_string(eco.cash) + "   " + tr("Spice") + " " + std::to_string(eco.spice) + " / " + std::to_string(eco.storage), hint},
                 {tr("Refineries and silos store the spice"), hint}};
-    if (timerShown_ && in(timerRect())) return {{tr("Mission timer"), UiSkin::kGold}};
+    if (timerShown_ && in(timerRect())) return {{tr(w.missionTimer() < 0 ? "Next Fremen attack warning" : "Mission timer"), UiSkin::kGold}};
     const bool on = enabled(hit(x, y), w, side);
     switch (hit(x, y)) {
     case kRepair: {
@@ -325,13 +374,16 @@ std::vector<UiSkin::TipLine> CommandPanel::tooltipAt(float x, float y, const gam
     case kRepairVehicles: return {{tr("Repair all vehicles"), UiSkin::kGold}, {tr("Send damaged vehicles to a repair pad"), hint}};
     case kSell: return {{tr("Sell"), UiSkin::kGold}, {tr("Then click one of your buildings"), hint}};
     case kGuard: return {{tr("Guard"), UiSkin::kGold}, {tr("Selected units hold and guard their area"), hint}};
-    case kRetreat: return {{tr("Retreat"), UiSkin::kGold}, {tr("Selected units fall back to the base"), hint}};
+    case kAttackAll: return {{tr("Attack nearby"), UiSkin::kGold},
+                             {tr("Keep moving and engage nearby threats"), hint},
+                             {tr("Click a target to focus the group fire"), hint}};
     case kUpgrade: return {{tr("Upgrades"), UiSkin::kGold}, {on ? tr("Shows the building upgrades") : tr("Nothing can be upgraded now"), hint}};
     case kStarport:
         if (compact_ && on && !w.starportBusy(side) && w.starportPickedTotal(side))
             return {{std::string(tr("Starport")) + "  $" + std::to_string(w.starportOrderValue(side)), UiSkin::kGold},
                     {tr("Credits reserved. Purchase or cancel for a refund."), hint}};
         return {{tr("Starport"), UiSkin::kGold}, {on ? tr("Order units at today's prices (CHOAM)") : tr("Needs a Starport"), hint}};
+    case kBriefing: return {{tr("Mission briefing"), UiSkin::kGold}};
     case kOptions: return {{tr("Options"), UiSkin::kGold}, {tr("Pause menu (Esc)"), hint}};
     case kGive:
         return {{trf("Give units to %s", coopPartner_.c_str()), UiSkin::kGold},

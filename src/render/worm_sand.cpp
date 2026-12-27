@@ -140,8 +140,12 @@ void Sand::build(const game::World& w, bool shroud, const Track& t, float lift, 
         // Low secondary ripples run out ahead and fall back under the bow wave.
         const float front = lobe(sq((crest - 16 + shoulder) / 7.2f) + sq(v / 28));
         const float roll = lobe(sq((crest + 11 + shoulder) / 7.8f) + sq(sleeve / 22));
-        h += (amplitude + 1.09f * ruffle) * mound + (3.85f + 1.01f * ruffle) * lip +
-             (4.38f + shoulder) * curl + (2.67f + fold) * front + (3.24f - 1.2f * fold) * roll;
+        // Sand pushed out of the trough forms a second expanding crest.
+        const float wake = lobe(sq((crest + 24 + shoulder) / 10) + sq(v / 35));
+        const float trough = lobe(sq((crest + 17) / 6) + sq(v / 25));
+        h += (amplitude + 1.09f * ruffle) * mound + (4.9f + 1.01f * ruffle) * lip +
+             (5.35f + shoulder) * curl + (3.45f + fold) * front + (3.65f - 1.2f * fold) * roll +
+             (2.4f + .45f * fold) * wake - 1.65f * trough;
     });
 
     const auto sand = [&](int x, int y) { return loose(w, shroud, x, y); };

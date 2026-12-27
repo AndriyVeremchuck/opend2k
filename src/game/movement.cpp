@@ -53,7 +53,9 @@ bool World::unitIsMoving(const Unit& u) const {  // 0x49e140
 bool World::unitIsHiddenStealth(const Unit& u) const {  // 0x49f5f0
     if (!(u.flags & kStealth)) return false;
     if (u.flags & kCloaked) return true;
-    return u.stealthTimer > 1;
+    // A detector can engage during the visible fade-in, without skipping
+    // the visual transition or changing lockstep rules.
+    return u.stealthTimer > 1 && (multiplayer() || !enemyNearStealth(u.blockFromX, u.blockFromY, u.side, 1));
 }
 
 bool World::unitCanTakeOrders(const Unit* u, bool fromPlayer) const {  // 0x49f4a0
@@ -74,7 +76,7 @@ bool World::unitOccupiesTile(const Unit& u, int x, int y) const {  // 0x4a5200
 
 bool World::buildingOccupiesTile(const Building& b, int x, int y) const {  // 0x4a5570
     if (x < b.tileX || x > b.maxX || y < b.tileY || y > b.maxY) return false;
-    const auto& t = rules_.templates->bin.buildings[b.type];
+    const auto& t = buildingTemplate(b);
     return (t.tilesOccupiedSolid >> ((y - b.tileY) * 4 + (x - b.tileX))) & 1;
 }
 
@@ -260,6 +262,8 @@ std::int32_t World::stepSpeed(const Unit& u) const {
     const auto& t = unitTemplate(u);
     if (!t.isInfantry) {
         const std::int32_t hp = static_cast<std::int32_t>(t.hitPoints);
+        if (towerBonus_ && !multiplayer() && !(u.flags & kFlying) && t.specialBehavior!=behaviour::kSandworm &&
+            std::int64_t(u.health)*4<hp) return std::max(1,getSpeed(u)/2);
         if (u.health * 3 < hp) return static_cast<std::int32_t>(static_cast<double>(getSpeed(u)) * static_cast<double>(0.85f));
         if (u.health * 2 < hp) return static_cast<std::int32_t>(static_cast<double>(getSpeed(u)) * static_cast<double>(0.66f));
         return getSpeed(u);
@@ -307,6 +311,9 @@ void World::rotateTurret(Unit& u, int want) {  // 0x493f40
     else step = want < f ? 1 : -1;
     u.facingTurret = (f + step) & 31;
     u.turretTurnDelay = unitTemplate(u).barrelRotationSpeed;
+    if (towerBonus_ && !multiplayer() && !unitTemplate(u).isInfantry &&
+        std::int64_t(u.health)*4<unitTemplate(u).hitPoints)
+        u.turretTurnDelay=std::min(255,2*int(u.turretTurnDelay)+1);
 }
 
 // 0x4954b0 (also used to turn idle infantry before a fidget).

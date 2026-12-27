@@ -4,7 +4,10 @@
 
 #include "game/geometry.hpp"
 #include "game/tables.hpp"
+#include "game/ballistics.hpp"
 #include "game/world.hpp"
+#include "game/mortar.hpp"
+#include "game/air_defence.hpp"
 
 #include <array>
 #include <cmath>
@@ -77,6 +80,8 @@ int World::addExplosion(int side, int type, int x, int y, std::int32_t z, std::u
     const int idx = s.allocObject(unlimitedObjects_);
     if (idx < 0) return -1;
     Explosion& e = s.explosions[idx];
+    auto& hints=bombFx_[side & 7];
+    if(idx<int(hints.size())) hints[idx]=false;
     e = Explosion{};
     e.alive = true;
     e.index = idx;
@@ -142,6 +147,63 @@ bool World::updateExplosion(Explosion& e) {
 // ---------------------------------------------------------------------------------------
 // Bullets
 
+static bool launchVelocity(Bullet& b, const formats::WeaponTemplate& wt) {
+    const int dx = b.targetX - px16(b.posX), dy = b.targetY - px16(b.posY);
+    // The original's 32-bit integer math wraps (imul / shl). A target far off the map (a bad coordinate, e.g. firing on
+    // after the target's side was defeated) overflowed these as C++ int, which is undefined behaviour: Apple clang
+    // Release, Debug and MSVC built different bullets and a co-op game desynced (owner 2026-12-13, O7V1 tick 7868).
+    // Wrap explicitly (as x86 does); a negative wrapped square gives the x87 "integer indefinite" 0x80000000.
+    const std::int32_t sq = static_cast<std::int32_t>(static_cast<std::uint32_t>(dx) * static_cast<std::uint32_t>(dx) +
+                                                      static_cast<std::uint32_t>(dy) * static_cast<std::uint32_t>(dy));
+    const std::int32_t dist = sq < 0 ? INT32_MIN : static_cast<std::int32_t>(std::sqrt(static_cast<double>(sq)));
+    const std::uint32_t speed = wt.projectileSpeed ? wt.projectileSpeed : 1;  // (division by zero otherwise)
+    auto wrapDiv = [](std::uint32_t num, std::uint32_t den) {  // signed 32-bit idiv of wrapped operands
+        const std::int64_t n = static_cast<std::int32_t>(num), d = static_cast<std::int32_t>(den);
+        return d == 0 ? std::int32_t{0} : static_cast<std::int32_t>(static_cast<std::uint32_t>(n / d));
+    };
+    std::int32_t steps = wrapDiv(static_cast<std::uint32_t>(dist) << 16, speed);
+    if (wt.flags & kRangeLimited) steps = static_cast<std::int32_t>((veterancy::reach(wt.range, b.rangeBonus) << 16) / speed);
+    b.speed = speed;
+    b.moveSteps = steps;
+    if (dist == 0) {
+        // Quirk: a non-falling bullet with zero distance is never linked; the slot leaks.
+        if (!(wt.flags & kFalling)) return false;
+        b.speedX = b.speedY = 0;
+    } else {
+        b.speedX = wrapDiv(speed * static_cast<std::uint32_t>(dx), static_cast<std::uint32_t>(dist));
+        b.speedY = wrapDiv(speed * static_cast<std::uint32_t>(dy), static_cast<std::uint32_t>(dist));
+    }
+    return true;
+}
+
+// Resolve the stock cluster at impact, without allocating 40 live projectiles.
+// Keep the same direction, delay, distance and fall-speed draws as deathHandFlight.
+// The centre of each splash is where its falling bomb would have landed.
+PalaceSalvo projectPalaceSalvo(const formats::WeaponTemplate& wt, Random& rng, int x, int y, int width, int height) {
+    PalaceSalvo salvo{};
+    for (std::size_t i = 0; i < salvo.hits.size(); ++i) {
+        const int dir = rng.next() & 31;
+        rng.next(); // launch delay
+        const int mag = rng.next() & 255;
+        Bullet b{};
+        b.posX = x * 65536;
+        b.posY = y * 65536;
+        b.targetX = static_cast<std::uint16_t>(x + sinTable(dir, mag));
+        b.targetY = static_cast<std::uint16_t>(y + cosTable(dir, mag));
+        if (!launchVelocity(b, wt)) continue;
+        int fall = rng.next();
+        int heightLeft = 60 * 65536;
+        std::int64_t bx = b.posX, by = b.posY;
+        while ((heightLeft -= (fall += 0x2000)) > 0) {
+            bx += b.speedX;
+            by += b.speedY;
+        }
+        if (bx >= 0 && by >= 0 && bx / 0x200000 < width && by / 0x200000 < height)
+            salvo.hits[salvo.count++] = {int(bx / 65536), int(by / 65536)};
+    }
+    return salvo;
+}
+
 // ModelAddBullet 0x456a30. Straight flight: (SpeedX, SpeedY) = speed * delta / dist with
 // dist = trunc(sqrt) in pixels, MoveSteps = (dist << 16) / speed (range-limited weapons:
 // (range << 16) / speed). Arcs start with FallSpeed = -steps * 0x1000; falling bullets start
@@ -176,31 +238,8 @@ int World::addBullet(int side, int w, int delay, int firer, int srcX, int srcY, 
     b.byte1B = wt._unknown19;
     b.homingIndex = homingIndex & 0xffff;
     b.homingSide = static_cast<std::int8_t>(homingSide);
-    const int dx = b.targetX - px16(b.posX), dy = b.targetY - px16(b.posY);
-    // The original's 32-bit integer math wraps (imul / shl). A target far off the map (a bad coordinate, e.g. firing on
-    // after the target's side was defeated) overflowed these as C++ int, which is undefined behaviour: Apple clang
-    // Release, Debug and MSVC built different bullets and a co-op game desynced (owner 2026-12-13, O7V1 tick 7868).
-    // Wrap explicitly (as x86 does); a negative wrapped square gives the x87 "integer indefinite" 0x80000000.
-    const std::int32_t sq = static_cast<std::int32_t>(static_cast<std::uint32_t>(dx) * static_cast<std::uint32_t>(dx) +
-                                                      static_cast<std::uint32_t>(dy) * static_cast<std::uint32_t>(dy));
-    const std::int32_t dist = sq < 0 ? INT32_MIN : static_cast<std::int32_t>(std::sqrt(static_cast<double>(sq)));
-    const std::uint32_t speed = wt.projectileSpeed ? wt.projectileSpeed : 1;  // (division by zero otherwise)
-    auto wrapDiv = [](std::uint32_t num, std::uint32_t den) {  // signed 32-bit idiv of wrapped operands
-        const std::int64_t n = static_cast<std::int32_t>(num), d = static_cast<std::int32_t>(den);
-        return d == 0 ? std::int32_t{0} : static_cast<std::int32_t>(static_cast<std::uint32_t>(n / d));
-    };
-    std::int32_t steps = wrapDiv(static_cast<std::uint32_t>(dist) << 16, speed);
-    if (wt.flags & kRangeLimited) steps = static_cast<std::int32_t>((veterancy::reach(wt.range, b.rangeBonus) << 16) / speed);
-    b.speed = speed;
-    b.moveSteps = steps;
-    if (dist == 0) {
-        // Quirk: a non-falling bullet with zero distance is never linked; the slot leaks.
-        if (!(wt.flags & kFalling)) return -1;
-        b.speedX = b.speedY = 0;
-    } else {
-        b.speedX = wrapDiv(speed * static_cast<std::uint32_t>(dx), static_cast<std::uint32_t>(dist));
-        b.speedY = wrapDiv(speed * static_cast<std::uint32_t>(dy), static_cast<std::uint32_t>(dist));
-    }
+    if (!launchVelocity(b, wt)) return -1;
+    const std::int32_t steps = b.moveSteps;
     if (wt.flags & kArc) {
         b.fallSpeed = static_cast<std::int32_t>(static_cast<std::uint32_t>(steps) * 0xFFFFE000u) / 2;
         b.flags = wt.flags | kShadow;
@@ -211,6 +250,14 @@ int World::addBullet(int side, int w, int delay, int firer, int srcX, int srcY, 
         const int fi = firer & 0xffff;
         b.fallSpeed = 0;
         b.posZ = (fi < s.poolSize() && s.links[fi].kind == SlotKind::Unit) ? s.units[fi].posZ : 0;
+    }
+    // Stock bazooka rounds have 32 directions but no altitude tracking.
+    // Upgrade just the missile aimed at a flyer, never the ground weapon.
+    if (!(b.flags & kHoming) && homingIndex != kNoIndex && !multiplayer()) {
+        const Unit* target = unit(homingSide, homingIndex);
+        const Unit* source = unit(side, firer);
+        if (source && target && (target->flags & kFlying) && tactics::airDefender(*this, *source))
+            b.flags |= kHoming;
     }
     if (b.flags & kHoming) b.moveSteps = static_cast<std::int32_t>(static_cast<std::uint32_t>(steps) * 2u);
     const int dirs = projectileDirections(w);
@@ -223,6 +270,10 @@ int World::addBullet(int side, int w, int delay, int firer, int srcX, int srcY, 
     b.prevDir = b.dir;
     b.alive = true;
     s.linkObject(idx, SlotKind::Bullet);
+    // Direct fire carries the intended victim even on a miss or a non-homing shot.
+    avoidShell(b);
+    if (homingIndex != kNoIndex) alertUnderFire(homingSide, homingIndex, b.side, b.firerIndex);
+    if (delay && mortar::shell(rules_.templates->bin,w)) return idx; // announced at launch
     shots_.push_back({gameTicks_, b.side, w, delay, b.firerIndex, srcX & 0xffff, srcY & 0xffff, b.targetX, b.targetY});
     return idx;
 }
@@ -240,6 +291,18 @@ bool World::updateBullet(Bullet& b) {
     }
     if (b.delay != 0) {
         --b.delay;
+        if (mortar::shell(rules_.templates->bin,b.type)) {
+            const Unit* gunner = unit(b.side,b.firerIndex);
+            if (!gunner || gunner->health <= 0 || gunner->state == UnitState::Thumpering ||
+                gunner->posSteps || (gunner->flags & kCarried) || unitTemplate(*gunner).primaryWeapon != b.type ||
+                std::abs(px16(gunner->posX)-px16(b.posX)) > 4 ||
+                std::abs(px16(gunner->posY)-px16(b.posY)) > 4) return false;
+            if (!b.delay) {
+                const int x = px16(b.posX), y = px16(b.posY);
+                playSound(weapon(b.type).firingSound, x/32, y/32);
+                shots_.push_back({gameTicks_, b.side, b.type, 0, b.firerIndex, x, y, b.targetX, b.targetY});
+            }
+        }
         return true;
     }
     auto onMap = [&](std::int32_t x, std::int32_t y) {
@@ -253,7 +316,12 @@ bool World::updateBullet(Bullet& b) {
         const int hit = wt.hitExplosion;
         if (hit < 0) return;
         if (static_cast<std::size_t>(hit) < explosionCount()) playSound(explosionTemplate(hit).sound, x >> 5, y >> 5);
-        addExplosion(b.side, hit, x, y, z);
+        const int fx = addExplosion(b.side, hit, x, y, z);
+        if (fx >= 0 && (b.flags & kFalling)) {
+            auto& slots=bombFx_[b.side & 7];
+            if(fx>=int(slots.size())) slots.resize(fx+1);
+            slots[fx]=true;
+        }
     };
     {
         const int bx = px16(b.posX), by = px16(b.posY);
@@ -340,8 +408,10 @@ bool World::updateBullet(Bullet& b) {
     } else {
         const std::int32_t fs = b.fallSpeed + 0x2000;
         b.fallSpeed = fs;
-        b.targetX = static_cast<std::uint16_t>(px16(b.posX));
-        b.targetY = static_cast<std::uint16_t>(px16(b.posY));
+        if (!(b.flags & kRaidShare)) {
+            b.targetX = static_cast<std::uint16_t>(px16(b.posX));
+            b.targetY = static_cast<std::uint16_t>(px16(b.posY));
+        }
         b.posZ -= fs;
         if (b.posZ < 1) {
             if (!(b.flags & kBounce) || (rng_.next() & 3) == 1 || static_cast<double>(b.fallSpeed) <= 6553.6) {
@@ -363,7 +433,24 @@ bool World::updateBullet(Bullet& b) {
         return true;
     }
     if (!onMap(b.posX, b.posY)) return false;
-    const int tx = b.targetX, ty = b.targetY;
+    // The explosion follows the bomb's lateral drift. Damage belongs to
+    // the formation's shared target, even if the original pilot was lost.
+    const bool raid = !multiplayer() && (b.flags & kRaidShare) && (b.flags & kFalling) &&
+        (b.byte1B < 54 || (b.byte1B >= 64 && b.byte1B < 136));
+    const int tx = raid ? px16(b.posX) : b.targetX, ty = raid ? px16(b.posY) : b.targetY;
+    if (raid) {
+        const auto& t = rules_.templates->bin;
+        const int missile = t.groupIds[19];
+        if (missile >= 0 && missile < t.unitCount && t.units[missile].specialBehavior == behaviour::kDeathHand) {
+            const int charge = t.units[missile].primaryWeapon;
+            if (charge >= 0 && charge < t.weaponCount && (weapon(charge).flags & kFalling) &&
+                inBounds(b.targetX / 32, b.targetY / 32)) {
+                resolveImpact(b.targetX, b.targetY, 0, charge, b.side, firer, false, 0, Blast::DeathHand, &b);
+                impact(tx, ty, 0);
+                return false;
+            }
+        }
+    }
     if (b.type == rules_.templates->bin.groupIds[50]) {
         // Spice bloom shell: puts spice on the (sandy) target cell.
         const int cx = tx >> 5, cy = ty >> 5;

@@ -55,10 +55,10 @@ struct CompactHud {
     static constexpr int transferHeight = 22;
     int blockBottom(bool coop) const { return px(161 + (coop ? transferHeight : 0)); }
 
-    // At large UI scales the centred clock could land on top of the power
+    // At large UI scales the centred clock could land on top of the credits
     // meter. Keep the two separate with room for Options on the left.
-    int timerLeft(int field, int power) const {
-        return std::min(int(std::round(field * 0.5f)) - px(27), power - px(54) - px(4));
+    int timerLeft(int field, int credits) const {
+        return std::min(int(std::round(field * 0.5f)) - px(27), credits - px(54) - px(4));
     }
 
     // A row of three fits only when the prices, queue badges and portraits

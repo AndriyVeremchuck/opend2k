@@ -1,4 +1,11 @@
+#include "render/storm_front.hpp"
+#include "game/specialists.hpp"
+#include "render/unit_size.hpp"
 #include "render3d/renderer3d.hpp"
+#include "render/tornado_dust.hpp"
+#include "render/mortar_sprite.hpp"
+#include "platform/bundled_asset.hpp"
+#include "render3d/infantry_paint.hpp"
 
 #include "render/decor_props.hpp"
 #include "render/selection.hpp"
@@ -10,6 +17,7 @@
 #include "render/side_colour.hpp"
 #include "game/random.hpp"
 #include "game/world.hpp"
+#include "game/rotation.hpp"
 #include "render/art_pack.hpp"
 #include "render/bloom.hpp"
 #include "render/frame_probe.hpp"
@@ -17,6 +25,7 @@
 #include "render/veterancy_ui.hpp"
 #include "render/hdr.hpp"
 #include "render/effects.hpp"
+#include "render3d/foundry.hpp"
 #include "render/lighting.hpp"
 #include "render/map_renderer.hpp"  // (MapRenderer::kInfantryFootY: infantry size)
 #include "render/mod_art.hpp"
@@ -44,11 +53,11 @@ namespace d2k::render3d {
 namespace {
 // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
 constexpr float kStormFloor = 0.0f;
-// D2K_STORM_FLAT=1: v5's flat storm; D2K_STORM_RAYMARCH=1: the raymarched volume (both A/B; docs/3d-mode.md "Sand smoke").
+// Continuous dust by default. D2K_STORM_FLAT=0 restores the old volume; D2K_STORM_RAYMARCH=1: the raymarched volume (both A/B; docs/3d-mode.md "Sand smoke").
 bool stormFlatEnv() {
     static const bool on = [] {
         const char* e = std::getenv("D2K_STORM_FLAT");
-        return e && e[0] == '1';
+        return !e || e[0] != '0';
     }();
     return on;
 }
@@ -67,8 +76,8 @@ constexpr std::uint32_t kInitialQuads = 8192;
 constexpr int kSpriteFloats = 19;  // pos3 anchor3 uv2 color4 params4 shadowPoint3
 constexpr float kHazeSpeed = 15.0f;
 constexpr const char* kDriftMode = "both";  // Sand drift: ribbons | ground | both (docs/3d-mode.md "Sand drift")    // Dust haze: world px per game second the veils drift
-constexpr float kShadowKeep = 0.12f;  // diffuse light kept in full sun shadow (shadow map)
-constexpr float kAerialCap = 0.5f;     // Aerial haze: the most of the haze colour far away (day)
+constexpr float kShadowKeep = 0.18f;  // diffuse light kept in full sun shadow (shadow map)
+constexpr float kAerialCap = 0.28f;     // Aerial haze: the most of the haze colour far away (day)
 constexpr float kAerialBloom = 0.24f, kAerialBloomT = 0.8f;   // Aerial haze: day bloom strength / threshold
 
 struct TerrainVU {
@@ -182,6 +191,7 @@ Renderer3D::Renderer3D(SDL_Renderer* r, SDL_GPUDevice* dev, render::SpriteCache&
 
 Renderer3D::~Renderer3D() {
     releaseTargets();
+    if (stormEye_) SDL_DestroyTexture(stormEye_);
     if (weldTex_) SDL_DestroyTexture(weldTex_);
     if (glareGlowTex_) SDL_DestroyTexture(glareGlowTex_);
     if (glareGhostTex_) SDL_DestroyTexture(glareGhostTex_);
@@ -1018,7 +1028,7 @@ void Renderer3D::billboard(const render::Sprite* sp, float gx, float gy, float z
         g2y = gy - z + oy;
     }
     if (cardScale_ != 1.0f) {  // infantry size: the card grown about the feet
-        constexpr float foot = render::MapRenderer::kInfantryFootY;
+        const float foot = cardPivotY_ - gy;
         pushBillboard(t, base, ox * cardScale_, foot + (oy - foot) * cardScale_, sp->drawW * cardScale_, sp->drawH * cardScale_, rot,
                       pipe, r, g, b, alpha, flash, bias, g2x, g2y, true);
         return;
@@ -1363,7 +1373,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
         std::sort(list.begin(), list.end(),
                   [](const Entry& a, const Entry& b) { return a.key != b.key ? a.key < b.key : a.order > b.order; });
         for (const auto& e : list)
-            if (e.a > 0.0f) faded(e.a, [&] { addBuilding(w, *e.b); });
+            if (e.a > 0.0f) faded(e.a, [&] { addBuilding(w, *e.b, o.playerSide); });
     }
     // Units (ground units, infantry drawn behind vehicles too): billboards + ground shadows.
     for (const auto& side : w.sides())
@@ -1430,6 +1440,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
             for (int i = side.firstBullet; i >= 0; i = side.nextObject(i)) {
                 const auto& b = side.bullets[i];
                 if (!b.alive || b.delay != 0 || b.type < 0 || b.type >= formats::kMaxWeapons) continue;
+                if (game::mortar::shell(t_.bin,b.type)) continue;
                 // Modern draws its own projectiles and the sonic beam (as 2D).
                 if (o.effects && ((b.flags & kRangeLimited) || o.effects->replacesBullet(b.type))) continue;
                 const int art = t_.bin.weapons[b.type].projectileArt;
@@ -1461,6 +1472,112 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
     carriedLamps_.clear();
     if (!breaches_.active().empty()) addSandworms(w, o);
     if (o.effects) addEffects(*o.effects);
+    // Animate working plants with the existing depth-tested effect atlas.
+    // No image reads, new GPU resources, world mutations or simulation RNG.
+    static const bool foundryOn = [] {
+        const char* v = std::getenv("D2K_INDUSTRIAL_FX");
+        return !v || *v != '0';
+    }();
+    if (foundryOn && o.effects && models_ && models_->active() && !render::Effects::hideParticles()) {
+        render::FrameProbe::Scope sample("plantFX");
+        using FX = render::Effects;
+        auto* atlas = tex(o.effects->atlasTexture());
+        int remaining = atlas ? 320 : 0;
+        static const bool audit = std::getenv("D2K_PLANT_AUDIT") != nullptr;
+        static unsigned seen = 0;
+        // Two pulsating roof lights distinguish campaign specialists on the
+        // player's chassis. They share the industrial particle limit.
+        if (game::specialists::role(t_.bin,30)==0 && o.playerSide>=0 && o.playerSide<game::kMaxSides) {
+            const auto& s=w.sides()[o.playerSide];
+            for(int i=s.firstUnit;i>=0 && remaining>=2;i=s.nextObject(i)){
+                const auto& u=s.units[i];
+                const int r=game::specialists::role(t_.bin,u.type);
+                if(r<0 || !game::specialists::grounded(u) || (u.flags&0x200000) || !models_->hasUnitModel(u.type))continue;
+                const float x=u.posX/65536.f,y=u.posY/65536.f;
+                if(pointHidden(x,y))continue;
+                const float roof=terrain_.height(x,y)+std::max(6.f,models_->unitModelHeight(u.type))+1.f;
+                const float pulse=.72f+.25f*std::sin((w.gameTicks()+i)*.12f);
+                const foundry::Tint hues[]={{.15f,.92f,1.f},{1.f,.26f,.04f},{.15f,1.f,.46f},{1.f,.65f,.16f}};
+                const auto c=hues[r];
+                float u0,v0,u1,v1;
+                FX::texRect(FX::kGlow,u0,v0,u1,v1);
+                for(int sign:{-1,1}){
+                    float a=u.facing*.19634954f;
+                    if(pushBillboard(atlas,{x+sign*4*std::cos(a),roof,y+sign*4*std::sin(a)},-3,-3,6,6,0,kAdd,
+                        c.r,c.g,c.b,pulse,0,3,x,y-roof,false,u0,v0,u1,v1)) {
+                        --remaining;
+                        if(audit && !(seen&(1u<<(25+r)))){seen|=1u<<(25+r);SDL_Log("Specialist light %d",r);}
+                    }
+                }
+            }
+        }
+        for (const auto& side : w.sides()) {
+            for (int i = side.firstBuilding; remaining > 0 && i >= 0; i = side.nextObject(i)) {
+                const auto& b = side.buildings[i];
+                if (!b.alive || b.state == 17 || b.health <= 0 || (b.flags & 0x10000e) || b.type > 61) continue;
+                const auto& t = w.buildingTemplate(b);
+                const int g = t.buildingGroup;
+                if (g < 0 || g > 23 || g == 1 || g == 2 || g == 5 || g == 6 ||
+                    !models_->hasBuildingModel(b.type) || buildingHidden(b) || render::fogHidesBuilding(w,b)) continue;
+                // Model origin uses occupied cells. The art rectangle also
+                // includes the upper, empty row of several buildings.
+                const auto mask = t.tilesOccupiedAll ? t.tilesOccupiedAll : t.tilesOccupiedSolid;
+                int n = 0, sumX = 0, sumY = 0, first = -1, loX = 4, loY = 4, hiX = 0, hiY = 0;
+                for (int bit=0; bit<16; ++bit) if (mask & (1u<<bit)) {
+                    if (!n) first=bit;
+                    ++n; sumX+=bit%4; sumY+=bit/4;
+                    loX=std::min(loX,bit%4); hiX=std::max(hiX,bit%4);
+                    loY=std::min(loY,bit/4); hiY=std::max(hiY,bit/4);
+                }
+                if (!n) continue;
+                const float size = render::buildingSizeFor(t.specialBehavior);
+                float rx=(hiX-loX+1)*16.f*size, ry=(hiY-loY+1)*16.f*size;
+                if (b.turns & 1) std::swap(rx,ry);
+                const float x = (b.tileX + float(sumX)/n + .5f)*32.f;
+                const float y = (b.tileY + float(sumY)/n + .5f)*32.f;
+                const float roof = models_->buildingModelHeight(b.type)*size;
+                if (roof < 3 || pointHidden(x,y)) continue;
+                const float floor = terrain_.foundationAt(b.tileX+first%4,b.tileY+first/4,terrain_.height(x,y))+1.f;
+                const Vec3 centre{x,floor + roof*.5f,y};
+                float px,py;
+                if (!cam_.project(centre,px,py)) continue;
+                const float scale = cam_.pixelsPerUnit(cam_.depthOf(centre));
+                const float margin = (std::max(t.artWidth,t.artHeight)*.6f + roof + 36.f)*scale + cullMarginPx_;
+                if (scale < .28f || px < -margin || py < -margin || px > cam_.viewW()+margin || py > cam_.viewH()+margin) continue;
+                const bool broken = b.health*5 < int(t.hitPoints)*2;
+                const float fade = std::clamp((scale-.28f)*2.2f,0.f,1.f);
+                auto emit = [&](FX::Tex tile,float dx,float dy,float z,float width,float height,float rot,
+                                foundry::Tint c,float alpha,bool hot) {
+                    if (remaining <= 0 || alpha*fade < .012f) return;
+                    for (int turn = 0; turn < (b.turns & 3); ++turn) {
+                        const float old = dx;
+                        dx = -dy; dy = old;
+                    }
+                    const float wx=x+dx, wy=y+dy;
+                    if (pointHidden(wx,wy)) return;
+                    const float spread = hot ? 1.42f : 1.25f;
+                    width *= spread; height *= spread;
+                    float u0,v0,u1,v1;
+                    FX::texRect(tile,u0,v0,u1,v1);
+                    if (pushBillboard(atlas,{wx,floor+z,wy},-width*.5f,-height*.5f,width,height,rot,hot?kAdd:kAlpha,
+                                      c.r,c.g,c.b,alpha*fade,0,3,wx-width*.5f,wy-z-height*.5f,false,u0,v0,u1,v1)) {
+                        --remaining;
+                        if (audit) {
+                            const unsigned code = tile == FX::kArc ? 24 : unsigned(g);
+                            if (!(seen & (1u<<code))) {
+                                seen |= 1u<<code;
+                                SDL_Log("Plant effect %u at tick %u",code,unsigned(w.gameTicks()));
+                            }
+                        }
+                    }
+                };
+                foundry::animate(g,side.house,w.gameTicks(),unsigned(b.tileX)*181u+unsigned(b.tileY)*79u,
+                                 rx,ry,roof,(b.flags & 0x30)!=0,
+                                 broken,g==3 || side.powerPercent>=50,emit);
+            }
+        }
+    }
+
     if (o.lamps) addLampFlares(*o.lamps);
     if (o.lamps && (o.lamps->softBeams() || !carriedLamps_.empty()) && o.light) {
         // The shafts show at dusk and night only (the lamps' strength: day 0.12, dawn / dusk 0.3 / 0.6, night 1).
@@ -1535,7 +1652,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
             if (halo) {  // (a little inside the selection ring; two rings: a soft band)
                 for (const float k : {7.5f, 9.0f}) {
                     const float r = k * infScale_;
-                    decalTex(ring_, gx - r, gy - r, 2 * r, 2 * r, kAlpha, -1, hr, hg, hb, own ? 0.55f : 0.42f);
+                    decalTex(ring_, gx - r, gy - r, 2 * r, 2 * r, kAlpha, -1, hr, hg, hb, own ? 0.70f : 0.62f);
                 }
             }
             if (!u.selected) continue;
@@ -1575,7 +1692,7 @@ void Renderer3D::addTrackMarks(const render::Effects& fx) {
     static const bool off = std::getenv("D2K_TRACKS_OFF") != nullptr;  // A/B checks: no track marks
     if (off || !trackTex_ || trackTexW_ <= 0 || fx.treadSerial() == 0) return;
     constexpr float kLife = 45.0f;     // s until a mark is gone (it starts fading after a quarter of that)
-    constexpr float kStrength = 0.9f;  // overall depth of the imprint
+    constexpr float kStrength = 1.23f;  // overall depth of the imprint
     const std::uint32_t newest = fx.treadSerial();
     const float cap = float(std::max<std::size_t>(1, fx.treadCapacity()));
     auto fade = [&](const Tread& t) {
@@ -1617,9 +1734,10 @@ void Renderer3D::addTrackMarks(const render::Effects& fx) {
         if (n.serial == 0 || n.prev == 0) continue;
         const Tread* p = fx.treadBySerial(n.prev);
         if (!p) continue;
-        const float an = fade(n) * kStrength, ap = fade(*p) * kStrength;
+        const float an = std::min(1.f, fade(n) * kStrength), ap = std::min(1.f, fade(*p) * kStrength);
         if (an < 0.004f && ap < 0.004f) continue;
-        if (std::hypot(n.x - p->x, n.y - p->y) > 24) continue;
+        const float dx = n.x - p->x, dy = n.y - p->y;
+        if (dx*dx + dy*dy > 24*24) continue;
         if (pointHidden(n.x, n.y) && pointHidden(p->x, p->y)) continue;
         {
             const float mx = 0.5f * (n.x + p->x), my = 0.5f * (n.y + p->y);
@@ -1775,6 +1893,14 @@ void Renderer3D::addEffects(const render::Effects& fx) {
             const float sp = std::hypot(svx, svy);
             w = std::max(size, std::min(size * 6, sp * 0.03f));
             rot = std::atan2(svy, svx) * 180 / kPi;
+        } else if (p.fx & FX::kFxRoofFire) {
+            // Project buoyancy and wind into the camera plane. At steep
+            // viewing angles the flames shorten and reveal more of the roof.
+            const float drift = std::cos(p.rot);
+            const Vec3 rise{drift, -std::sin(p.rot), -.28f * drift};
+            const float dx = dot(rise, R), dy = -dot(rise, U);
+            w = p.len * std::clamp(std::hypot(dx, dy), .42f, 1.03f);
+            rot = std::atan2(dy, dx) * 180 / kPi;
         } else if (p.aligned) {  // a ground-plane direction (wavefronts, beam strips, tracers) on screen
             const Vec3 d{std::cos(p.rot), 0, std::sin(p.rot)};
             const float svx = dot(d, R), svy = -dot(d, U);
@@ -1860,7 +1986,8 @@ void Renderer3D::buildPointLights(const Options& o, int viewW, int viewH, SDL_GP
     };
     // D2K_MAX_LIGHTS (tests, measurements): the budget instead of kMaxGridLights.
     static const int maxEnv = SDL_getenv("D2K_MAX_LIGHTS") ? std::atoi(SDL_getenv("D2K_MAX_LIGHTS")) : -1;
-    const int budget = maxEnv >= 0 ? std::min(maxEnv, kMaxGridLights) : kMaxGridLights;
+    const int lightCap = o.graphicsLoad == 2 ? 96 : o.graphicsLoad == 1 ? 192 : kMaxGridLights;
+    const int budget = std::min(kMaxGridLights, maxEnv >= 0 ? maxEnv : lightCap);
 
     const std::vector<render::Effects::Light>* fxList = o.effects ? &o.effects->lights() : nullptr;
     if (fxList) {
@@ -2289,7 +2416,7 @@ int Renderer3D::buildingFirstFrame(const game::World& w, const game::Building& b
     return first + pack->buildingVariant(first, w.sides()[bld.side].house, {name, strnlen(name, sizeof name)});
 }
 
-void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
+void Renderer3D::addBuilding(const game::World& w, const game::Building& bld, int viewer) {
     // MapRenderer::drawBuilding (BlitVehicles 0x428e30), laid on the footprint.
     const auto& b = t_.bin.buildings[bld.type];
     if (b.buildingArt < 0 || b.buildingArt >= formats::kMaxBuildingArt) return;
@@ -2330,7 +2457,8 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
     const bool hasBarrel = b.barrelArt >= 0 && b.barrelArt < formats::kMaxBuildingArt;
     const int anchorX = bld.tileX * 32, anchorY = bld.tileY * 32 + b.artHeight;
     const int shiftX = hasBarrel ? b.exitPoint1X : 0, shiftY = hasBarrel ? b.exitPoint1Y : 0;
-    const float flash = (bld.flicker & 2) ? 0.43f : 0.0f;
+    const float flash = (bld.flicker & 2) ? 0.43f :
+                        render::highlightHostile(w, bld, viewer) ? 0.055f : 0.0f;
     const render::Sprite* mainSp = objSprite(mainFrame);
     const render::Sprite* barrelSp =
         hasBarrel ? objSprite(t_.buildingArtFirstFrame[b.barrelArt] + 1 + b.directionFrames[(bld.facing - yawSteps_) & 31])
@@ -2365,7 +2493,12 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
                               b.specialBehavior == game::building_behaviour::kConcrete;
     const float cxw = bld.tileX * 32.0f + fw * 16.0f, cyw = bld.tileY * 32.0f + fh * 16.0f;
     const float yaw = cam_.pose().yaw, sy = std::sin(yaw), cy = std::cos(yaw);
-    const float reach = std::abs(fw * 16.0f * sy) + std::abs(fh * 16.0f * cy);
+    const float size = render::buildingSizeFor(b.specialBehavior);
+    const float reach = size*(std::abs(fw * 16.0f * sy) + std::abs(fh * 16.0f * cy));
+    struct BuildingCards {float& scale; ~BuildingCards(){scale=1.f;}} reset{cardScale_};
+    cardScale_=size;
+    cardPivotX_=cxw;
+    cardPivotY_=cyw;
     const float ax3 = cxw - sy * reach, ay3 = cyw + cy * reach;  // nearest edge (ground forward = (sin, -cos))
     const float centreDepth = cam_.depthOf(Vec3{cxw, top, cyw});
     // Modern effects: a destroyed building collapses (render::Effects::collapseLook, as 2D).
@@ -2400,7 +2533,7 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
                 }
                 continue;
             }
-            pushBillboard(t, base, ox + p.u0 * sp->drawW, oy + p.sink * sp->drawH, pw, ph, 0, kAlpha, k, k * 0.93f, k * 0.86f, 1, 0,
+            pushBillboard(t, base, size*(ox + p.u0 * sp->drawW), size*(oy + p.sink * sp->drawH), size*pw, size*ph, 0, kAlpha, k, k * 0.93f, k * 0.86f, 1, 0,
                           4 + bias, x0 + p.u0 * sp->drawW, y0 + p.sink * sp->drawH, true, p.u0, 0, p.u1, 1 - p.sink);
             if (insts_.size() > before) {
                 Inst& in = insts_.back();
@@ -2423,8 +2556,10 @@ void Renderer3D::addBuilding(const game::World& w, const game::Building& bld) {
             return;
         }
         const std::size_t n = insts_.size();
+        cardPivotY_=ay3;
         billboard(sp, ax3, ay3, top - terrain_.height(ax3, ay3), x0 - cxw, y0 - (bld.tileY * 32.0f + fh * 32.0f), pipe, 1, fl,
                   4 + bias, 1, 1, 1, 0, x0, y0);
+        cardPivotY_=cyw;
         if (insts_.size() > n) insts_.back().depth = centreDepth - bias;
     };
     lay(mainSp, anchorX + shiftX, anchorY + shiftY, kAlpha, flash, 0);
@@ -2504,6 +2639,7 @@ void Renderer3D::addUnit(const game::World& w, const game::Unit& unit, const Opt
     const int house = render::sideColour(w, unit.side);
     float gx = float(unit.posX) / 65536.0f, gy = float(unit.posY) / 65536.0f;  // sub-pixel (tick interpolation)
     float z = float(game::fixToPixel(unit.posZ));
+    render::stormPosition(w,unit,gx,gy);
     // Vehicle animation: Modern - a sprite card bounces and recoils with the hull (no pitch / roll).
     float kickX = 0, kickY = 0;
     if (const render::VehicleMotion::Pose* vp = vm_ ? vm_->pose(unit.side, unit.index) : nullptr) {
@@ -2522,6 +2658,12 @@ void Renderer3D::addUnit(const game::World& w, const game::Unit& unit, const Opt
         alpha = 0.5f;
         flash = 0;
     }
+    // Sprite infantry bypass ModelRenderer. Lift the card before fog, preserving
+    // its alpha, house colour and the original stealth and shroud rules.
+    const float night = alpha == 1 && unit.health > 0 && o.light && !o.light->identity
+        ? std::clamp(o.light->lamps * 1.5f, 0.f, 1.f) : 0.f;
+    const float fill = 1.f + .45f * night;
+    flash = std::max(flash, .07f * night);
     // A unit on the deck of a building model (the docked harvester on the refinery's pad) stands
     // on top of it, pulled a little more towards the eye so the pad's own surface does not cut
     // it; tall parts of the model still hide it (ModelHook::groundOffset).
@@ -2540,7 +2682,9 @@ void Renderer3D::addUnit(const game::World& w, const game::Unit& unit, const Opt
         float& s;
         ~CardScale() { s = 1; }
     } cardScale{cardScale_};
-    if (u.isInfantry) cardScale_ = infScale_, cardPivotX_ = gx, cardPivotY_ = gy + render::MapRenderer::kInfantryFootY;
+    cardScale_ = render::unitSizeFor(u.specialBehavior)*(u.isInfantry ? infScale_ : 1.f);
+    cardPivotX_ = gx;
+    cardPivotY_ = gy + (u.isInfantry ? render::MapRenderer::kInfantryFootY : 0.f);
     const auto vehicleFrame = [&](int frame) {
         const auto* pack = sprites_.artPack();
         return pack && !u.isInfantry && !originalObjects()
@@ -2566,9 +2710,13 @@ void Renderer3D::addUnit(const game::World& w, const game::Unit& unit, const Opt
         shadowFrame = vehicleFrame(shadowFrame);
         if (const render::Sprite* sh = objectSprite(shadowFrame, house, "unit", unit.type, un); sh && sh->shadow && alpha >= 1)
             decal(sh, true, gx - sh->frame->x, gy - sh->frame->y, kMul);
-        if (const render::Sprite* sp = objectSprite(frame, house, "unit", unit.type, un))
-            billboard(sp, gx, gy, z + deck, -float(sp->frame->x), -float(sp->frame->y), kAlpha, alpha, flash, deckBias, 1, 1,
-                      1, rot);
+        if (const render::Sprite* sp = objectSprite(frame, house, "unit", unit.type, un)) {
+            const auto first = insts_.size();
+            billboard(sp, gx, gy, z + deck, -float(sp->frame->x), -float(sp->frame->y), kAlpha, alpha, flash, deckBias, fill, fill,
+                      fill, rot);
+            if (u.isInfantry && insts_.size() > first)
+                insts_.back().infantryRole = static_cast<unsigned char>(infantryRole(t_.bin, unit.type));
+        }
     }
     if (u.barrelArt >= 0 && u.barrelArt < formats::kMaxUnitArt) {
         int f32 = unit.facingTurret & 31;
@@ -2578,7 +2726,7 @@ void Renderer3D::addUnit(const game::World& w, const game::Unit& unit, const Opt
         const int frame = vehicleFrame(t_.unitArtFirstFrame[u.barrelArt] + u.directionFrames[(f32 - yawSteps_) & 31]);
         if (const render::Sprite* sp = objectSprite(frame, house, "unit turret", unit.type, t_.bin.unitNames[unit.type]))
             billboard(sp, gx + kickX, gy + kickY, z + deck, -float(sp->frame->x), -float(sp->frame->y), kAlpha, alpha, flash,
-                      0.5f + deckBias, 1, 1, 1, rot);
+                      0.5f + deckBias, fill, fill, fill, rot);
     }
 }
 
@@ -2609,6 +2757,10 @@ void Renderer3D::addFlyers(const game::World& w) {
         // Large maps: a flight's start / end fades (render/flyer_fade.hpp; the model flyers: ModelRenderer::collect).
         const float largeFade = (flyerFade_ ? flyerFade_->alpha(u.side, u.index) : 1.0f) * render::fogUnitAlpha(u);  // (+ fog of war)
         if (largeFade <= 0.0f) return;
+        struct ResetScale { float& s; ~ResetScale() { s=1.f; } } resetScale{cardScale_};
+        cardScale_=render::unitSizeFor(w.unitTemplate(u).specialBehavior);
+        cardPivotX_=gx;
+        cardPivotY_=gy;
         if (models_ && models_->active() && models_->hasUnitModel(u.type)) {
             // A model carrier's cargo without a model (Infantry: original sprites) hangs under it as a card.
             if (infSprites_ && (u.flags & 0x20000000) && !(dhLift >= 0)) {
@@ -3016,7 +3168,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             lightsU_.haze[0] = CinematicFx::kWindX / wl;
             lightsU_.haze[1] = CinematicFx::kWindZ / wl;
             lightsU_.haze[2] = float(std::fmod(double(w.gameTicks()) / 20.0 * double(kHazeSpeed), 1.0e6));
-            lightsU_.haze[3] = 1.0f - 0.5f * night;
+            lightsU_.haze[3] = .55f * (1.0f - 0.5f * night);
         }
         // Sand drift (Reimagined terrain; docs/3d-mode.md "Sand drift"): soft sand streamers skimming the open sand in
         // passing gusts, along the same wind. Real time (the frame clock: smooth at any game speed, fixed-step in
@@ -3115,7 +3267,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     int shroudMaskW = 0, shroudMaskH = 0;  // (its texels: the sand smoke's time-eased copy)
     if (o.showShroud && shroud_) {
         render::FrameProbe::Scope ps("3dShroud");
-        shroud_->setFrame(dt, o.shroudFade);
+        shroud_->setFrame(dt, o.shroudFade, o.light && !o.light->identity ? o.light->lamps : 0.f);
         if (SDL_Texture* m = shroud_->mask(w, stormReady)) {
             if (seen_.insert(m).second) newTextures_ = true;
             if (SDL_GPUTexture* g = gpuTextureOf(m)) {
@@ -3149,7 +3301,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             const float vals[kSpriteFloats] = {c.x, c.y, c.z, an.x, an.y, an.z,
                                                (k & 1) ? in.u1 : in.u0, (k & 2) ? in.v1 : in.v0,
                                                in.r, in.g, in.b, in.a * in.ka[k],
-                                               in.billboard ? (in.air ? 2.0f : 1.0f) : 0.0f, in.flash, in.gx[k], in.gy[k],
+                                               in.infantryRole ? 2.0f + in.infantryRole : in.billboard ? (in.air ? 2.0f : 1.0f) : 0.0f,
+                                               in.flash, in.gx[k], in.gy[k],
                                                in.s[k].x, in.s[k].y, in.s[k].z};
             std::memcpy(v, vals, sizeof vals);
             v += kSpriteFloats;
@@ -3460,7 +3613,10 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         mf.samples = samples_;
         mf.aniso = quality_.aniso;
         // before prepare(): it collects the draws, and a building's emission strength needs these two
+        mf.graphicsLoad = o.graphicsLoad;
         mf.lamps = o.light && !o.light->identity ? o.light->lamps : 0.0f;
+        mf.unitClarity = o.unitClarity;
+        mf.metalContrast = o.metalContrast;
         mf.time = double(w.gameTicks()) / 20.0;
         // Building life (docs/3d-mode.md "Building life"): part of Reimagined with Modern effects.
         mf.buildingLife = buildingLifeOn_;
@@ -3498,7 +3654,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         const Uint64 ts = SDL_GetTicksNS();
         const float range = lightRange;
         lightVP = lightFit;
-        shadowU[0] = 1;
+        shadowU[0] = 1.0f + float(o.graphicsLoad);  // Vulkan filter tier, zero remains disabled
         shadowU[3] = 1.0f / range;  // 1 world px of extra depth bias
         SDL_GPUDepthStencilTargetInfo sti{};
         sti.texture = shadowTex_;
@@ -3582,7 +3738,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
                     pins.push_back({Vec3{x, terrain_.height(x, y) + 16, y}, 0.45f * std::max(bw, bh), true});
                 }
         }
-        cine_->prepare(cmd, cf, o.effects, terrain_, cineHidden);
+        cine_->prepare(cmd, cf, o.effects, terrain_, cineHidden, w.tornado());
         // D2K_FX_HALF=0: every particle at full resolution in the scene pass (comparison / measurement).
         static const bool halfOff = [] {
             const char* e = std::getenv("D2K_FX_HALF");
@@ -3659,7 +3815,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         // (the night's grade deepens the blue of the lightning's light: a little less of it, so the flash stays the
         // pale silver-blue it is in 2D)
         look.flashCol[2] *= 1.0f - 0.13f * look.sun[2];
-        // The storm's lightning (render/storm_lightning.hpp) and the small gusts at its end (render/storm_gusts.hpp),
+        // The storm's lightning (render/storm_lightning.hpp),
         // on the ground the view shows.
         float quad[4][2];
         stormQuad(quad);
@@ -3667,9 +3823,6 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             lightning_.update(hazeClock_, quad, w.width(), w.height(), [&w](int x, int y) { return w.shrouded(x, y); });
             lightning_.apply(look);
         }
-        gusts_.update(hazeClock_, quad, look.wind[0], look.wind[1], w.width(), w.height(), [&w](int x, int y) { return w.shrouded(x, y); });
-        gusts_.apply(look);
-        render::stormClearDiscs(w, t_, o.playerSide, quad, lightsU_.edge[0] > 0.5f, look);  // (own units stay readable at the edge)
         // (smoke4: the sand smoke's mask eased over time - the base and the puffs dissolve a reveal over 2 .. 3 s, raggedly)
         if (terrain_.reimagined() && !stormFlatEnv() && !stormRaymarchEnv()) {
             ShroudHaze3D::View ev;
@@ -4300,6 +4453,8 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
     render::Grade grade;
     if (gradeOn_)
         grade = render::Grade::natural(1.0f - std::clamp(o.light && !o.light->identity ? (o.light->lamps - 0.12f) * 1.4f : 0.0f, 0.0f, 1.0f));
+    grade.casSharp = o.casSharp;
+    grade.smaaLite = o.smaaLite;
     if (hdrScene() && o.hdr) {
         // HDR scene: bloom from the unclamped values, both through the tone map (render/hdr.*);
         // without the Modern lighting just clamped (the picture from before).
@@ -4309,7 +4464,7 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         drawPostRefraction(viewW, viewH);
     } else {
         // (Realistic grade on an 8-bit scene: the tone map's shader without its shoulder, just the grade.)
-        if (!(grade.on() && o.gradePass && o.gradePass->compose(sceneSdl_, rw, rh, nullptr, 0.0f, dst, false, grade)))
+        if (!((grade.on() || grade.casSharp || grade.smaaLite) && o.gradePass && o.gradePass->compose(sceneSdl_, rw, rh, nullptr, 0.0f, dst, false, grade)))
             SDL_RenderTexture(r_, sceneSdl_, &src, &dst);
         drawPostRefraction(viewW, viewH);
         // Modern lighting: bloom around the brightest parts of the picture (render/bloom.*).
@@ -4617,7 +4772,7 @@ bool Renderer3D::pick(const game::World& w, float sx, float sy, float& wx, float
 }
 
 Renderer3D::BuildingBar Renderer3D::buildingBar(const game::Building& b) const {
-    const auto& t = t_.bin.buildings[b.type];
+    const auto t = game::rotateBuilding(t_.bin.buildings[b.type], b.turns);
     const int fw = std::max(1, int(t.artWidth) / 32), fh = std::max(1, int(t.artHeight) / 32);
     const float top = terrain_.maxHeight(b.tileX, b.tileY, b.tileX + fw - 1, b.tileY + fh - 1);
     // Billboard: the top edge of the art box. Model: above the model's top over the middle
@@ -4669,6 +4824,38 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
     frameWorld_ = &w;
     frameShroud_ = o.showShroud;
     infScale_ = o.infantryScale;
+    render::drawMortarFire(r_,w,[&](float x,float y,float z,float& sx,float& sy) {
+        return worldToScreen(x,y,z,sx,sy);
+    },[&](float x,float y){return pointHidden(x,y);});
+    // Upload during the first overlay pass, before the first storm interrupts play.
+    if (!triedStormEye_) {
+        triedStormEye_ = true;
+        auto file = platform::findBundledAsset("vfx/sand-eye.png");
+        if (file.empty()) file = platform::findBundledAsset("assets/vfx/sand-eye.png");
+        if (auto* image = file.empty() ? nullptr : SDL_LoadPNG(file.c_str())) {
+            stormEye_ = SDL_CreateTextureFromSurface(r_, image);
+            SDL_DestroySurface(image);
+        }
+        if (stormEye_) {
+            SDL_SetTextureBlendMode(stormEye_, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(stormEye_, SDL_SCALEMODE_LINEAR);
+            SDL_Log("Tornado crown: %s", file.c_str());
+        }
+    }
+    const auto& storm = w.tornado();
+    if (storm.age) {
+        const float base = terrain_.height(float(storm.x),float(storm.y));
+        auto project = [&](float x,float y,float z,float& sx,float& sy) {
+            return rcam_->project(Vec3{x,base+z,y},sx,sy);
+        };
+        // Fog hides the world, not the weather. The cinematic pass skips
+        // hidden cells, so draw just the funnel above the fog in that case.
+        if (!cineActive_ || pointHidden(float(storm.x), float(storm.y)))
+            render::drawTornado(r_,storm,project);
+        const float night = o.light && !o.light->identity ? std::clamp(o.light->lamps*1.5f,0.f,1.f) : 0.f;
+        render::drawStormEye(r_,stormEye_,storm,night,project);
+        render::stormFront(r_,float(storm.x),float(storm.y),storm.age,render::stormFade(storm),false,project);
+    }
     auto bar = [&](float cx, float y, float halfW, float h, float frac) {
         const SDL_FRect back{std::round(cx - halfW), std::round(y), std::round(2 * halfW), std::round(h)};
         if (o.boldSelection) {  // Settings::boldSelection (CTLN7, Discord): a dark frame round the bar
@@ -4691,7 +4878,7 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
         for (int i = side.firstBuilding; i >= 0; i = side.nextObject(i)) {
             const auto& b = side.buildings[i];
             if (!b.alive || b.state == 17 || (b.flags & 0x100000) || render::fogHidesBuilding(w, b)) continue;
-            const auto& t = t_.bin.buildings[b.type];
+            const auto& t = w.buildingTemplate(b);
             if (t.specialBehavior == game::building_behaviour::kConcrete || t.hitPoints == 0) continue;
             if (buildingHidden(b)) continue;
             const float frac = std::clamp(float(b.health) / float(t.hitPoints), 0.f, 1.f);
@@ -4734,7 +4921,7 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
                 if (!rcam_->project(base, sx, sy)) continue;
                 const float ppw = rcam_->pixelsPerUnit(rcam_->depthOf(base));
                 const float z = std::round(std::clamp(std::sqrt(ppw), 1.0f, 2.0f) * 2) / 2;
-                bar(sx, sy - 24 * ppw, 16 * ppw, std::round(3 * z), std::clamp(float(u.health) / float(t.hitPoints), 0.f, 1.f));
+                bar(sx, sy - 24 * ppw, 16 * ppw, std::round(3 * z), std::clamp(float(u.health) / float(w.unitMaxHealth(t)), 0.f, 1.f));
                 // A mark at half: below it a wandering worm dives and sleeps (ROADMAP 0.0.7; re/notes/crates-worms.md).
                 const SDL_FRect mark{std::round(sx) - 1, std::round(sy - 24 * ppw) - std::round(z), 2, std::round(5 * z)};
                 SDL_SetRenderDrawColor(r_, 255, 255, 255, 220);
@@ -4747,13 +4934,13 @@ void Renderer3D::drawOverlays(const game::World& w, const Options& o) {
             const int grp = o.groups ? o.groups->groupOf(u) : u.groupId;
             const bool badge = own && o.groupNumbers > 0 && groupFont && grp >= 1 && grp <= 10 &&
                                (u.selected || o.groupNumbers == 2);
-            const auto& ut = t_.bin.units[u.type];
+            const auto& ut = w.unitTemplate(u);
             const bool showBar = render::healthBarShown(o.healthBars, true, u.selected, ut.hitPoints > 0 && u.health < std::int64_t(ut.hitPoints),
                                                         o.hoverUnitSide == u.side && o.hoverUnit == i);  // (selection.hpp)
             if (!showBar && !badge && !(own && u.experience)) continue;
             if ((u.flags & 0x4) && u.side != o.playerSide) continue;
             if (pointHidden(float(game::fixToPixel(u.posX)), float(game::fixToPixel(u.posY)))) continue;
-            const auto& t = t_.bin.units[u.type];
+            const auto& t = w.unitTemplate(u);
             if (t.hitPoints == 0) continue;
             const float gx = float(u.posX) / 65536.0f, gy = float(u.posY) / 65536.0f;
             const float h = t.isInfantry ? 9.0f * infScale_ : 14.0f;  // (infantry size: the bar grows with the figure)

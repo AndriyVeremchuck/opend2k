@@ -118,6 +118,7 @@ public:
     bool campaignMapShown() const { return page_ == MenuPage::Campaign && campaign_->onGlobe(); }
     bool saveCampaignMap(int slot, std::string& error) { return campaign_->saveToSlot(slot, std::string(), error); }
     // Front-end music for the current page ("options", "score", "" = silence).
+    bool pumpSiegeAudio(unsigned device, bool music);
     std::string musicTrack() const;
     int cursorId() const;  // MOUSE.R16 cursor for the current page
     std::vector<MenuSound> takeSounds();
@@ -486,6 +487,7 @@ private:
     std::string forcedProbe_;               // --menu-page graphics-custom-N: the row compared
     int previewFor_ = -1;
 
+    std::shared_ptr<class SiegeReel> siege_;
     MenuPage page_ = MenuPage::Main;
     Stage st_;
     float ts_ = 1;  // text scale
@@ -512,6 +514,7 @@ private:
     void skirmishTable(const SDL_FRect& area, float rowHeight, float scale, bool phone);
     void skirmishRules(const SDL_FRect& area, float rowHeight, float gap, bool phone);
 
+    SaveDelete saveDelete_;
     std::vector<SaveSlot> slots_;  // Load page (read when the page opens)
     bool loadFromGlobe_ = false;   // Load page opened from the territory map: Back returns there
     int slotSel_ = 0;

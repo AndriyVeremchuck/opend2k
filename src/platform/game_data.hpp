@@ -58,6 +58,7 @@ struct GameStart {
     std::string mapFile;  // --map-file: a map by path (skirmish; tileset and _SPAWN.MIS as for 8PLAY1.MAP); overrides `map`
     // What this machine plays (game/map_policy.hpp; App::startGame fills it): loadGameData refuses a larger map.
     game::MapLimits limits;
+    int restoredWidth=0, restoredHeight=0; // zero for a fresh level
     std::string tileset;  // --tileset override (empty = from the mission / MP map table)
     bool skirmish = false;
     SkirmishOptions sk;
@@ -192,6 +193,7 @@ struct GameData {
     formats::Templates templates;
     formats::TileData tileData;
     formats::HouseColours colours;
+    std::array<std::uint32_t, 8> campaignRgb{}; // extended .MIS palettes, independent of technology
     formats::SpeedTable speed;
     formats::ArmourTable armour;
     formats::MisFile mission;
@@ -204,6 +206,9 @@ struct GameData {
     formats::FontPalette fontColPalette{};  // FONTCOL.FPL
     bool haveFontCol = false;
     formats::MapFile map;
+    std::vector<int> newRimSpice; // exclude the previous generator’s harvestable cells on load
+    bool campaignTech = false;  // Rebuild cached production icons on loading an older save.
+    bool expandedRim = false;  // Only generated local margins can be refreshed on load.
     formats::TileAtr tileAtr;
     formats::TechPos techPos;    // bin/TECHPOS.BIN (skirmish starting units)
     bool haveTechPos = false;

@@ -245,7 +245,9 @@ struct FU {
     float4 gplane;    // the model's ground plane: xyz normal, w = dot(normal, a point on it) (Realistic grade: sand dust)
     float4 dust;      // sand dust (docs/3d-mode.md "Realistic grade"): x = 1 / the foot band's height (px; 0 = none), y = share;
                       // zw: vehicle wrecks (lights_msl.hpp wreckChar; 0, 0 = a live model)
-    float4 ps1amb;    // PS1 disc models: rgb = the house ambient (GTE back colour / 4096), w = 1 on (0 = the scene's ambient)
+    float4 ps1amb;
+    float4 infantry;  // x is the role, zero for non-infantry
+    // PS1 disc models: rgb = the house ambient (GTE back colour / 4096), w = 1 on (0 = the scene's ambient)
 };
 // Look through the opening at a part underneath the workshop floor. The
 // projection retains parallax. Only rays crossing the well can see the part.
@@ -279,7 +281,7 @@ float shadowPCF(depth2d<float> sm, sampler ss, float3 lp, float4 sh) {
     return s / 9.0;
 }
 
-fragment float4 model_fs(VOut in [[stage_in]], bool front [[front_facing]], constant FU& u [[buffer(0)]],
+)MSL"), FIXSTR(R"MSL(fragment float4 model_fs(VOut in [[stage_in]], bool front [[front_facing]], constant FU& u [[buffer(0)]],
                          constant PointLights& pl [[buffer(1)]], const device uint4* plg [[buffer(2)]],
                          texture2d<float> tex [[texture(0)]], texture2d<float> shroud [[texture(1)]],
                          depth2d<float> shadowMap [[texture(2)]], texture2d<float> ssaoTex [[texture(3)]],
@@ -324,7 +326,16 @@ fragment float4 model_fs(VOut in [[stage_in]], bool front [[front_facing]], cons
         c.rgb = u.house.rgb;
     } else if (in.params.x > 0.0) {
         const float l = dot(c.rgb, float3(0.299, 0.587, 0.114)) / gk;
-        c.rgb = mix(c.rgb, clamp(u.house.rgb * l * 1.8, 0.0, 1.0), in.params.x);
+        // Existing team paint becomes red enamel with a metallic gold highlight.
+        if (u.infantry.w > .5) {
+            const float trim = smoothstep(.42, .71, l);
+            const float3 enamel = float3(.92, .042, .073) * (.24 + l * 1.22);
+            const float3 brass = float3(1., .63, .14) * (.50 + l * .76);
+            const float3 finishColor = mix(enamel, brass, trim);
+            c.rgb = mix(c.rgb, finishColor, clamp(in.params.x, 0.0, 1.0));
+        } else {
+            c.rgb = mix(c.rgb, clamp(u.house.rgb * l * 1.8, 0.0, 1.0), in.params.x);
+        }
     }
     float ember = 0.0;  // vehicle wrecks: a hulk is burnt black-brown, embers glow in it
     if (u.dust.z > 0.0) {
@@ -373,7 +384,7 @@ fragment float4 model_fs(VOut in [[stage_in]], bool front [[front_facing]], cons
         if (in.pbr.x > 0.0) {  // glTF materials (pbr.x > 0): a sun highlight (Blinn-Phong), tinted on metals
             const float3 h = normalize(u.sunDir.xyz + normalize(u.fog.xyz - in.wpos));
             const float sp = pow(max(dot(n, h), 0.0), 6.0 + 90.0 * in.pbr.x * in.pbr.x) * in.pbr.x * step(0.0, ndl);
-            c.rgb += sp * (0.25 + 0.45 * in.pbr.y) * mix(float3(1.0), base, in.pbr.y) * pl.info.y * pl.sunColor.rgb;
+            c.rgb += sp * (0.25 + 0.72 * in.pbr.y) * mix(float3(1.0), base, in.pbr.y) * pl.info.y * pl.sunColor.rgb;
         }
         c.rgb += base * pointLights(pl, plg, in.wpos, n, 0.25);  // dynamic lights
     } else if (in.params.y > 0.2) {  // flat-shaded parts: the time of day's light, like the billboards
@@ -396,6 +407,7 @@ fragment float4 model_fs(VOut in [[stage_in]], bool front [[front_facing]], cons
         float2 sp = in.wpos.xz;
         const float dy = u.fog.y - in.wpos.y;
         if (u.light.w > 1.5 && dy > 1.0) sp += (in.wpos.xz - u.fog.xz) * (max(in.wpos.y - u.gplane.w, 0.0) / dy);
+        c.rgb = baseFill(c.rgb, shroud.sample(shroudSamp, sp / u.map.xy).g);
         c.rgb *= 1.0 - shroudAt(pl, shroud, shroudSamp, sp, u.map.xy);
     }
     return float4(c.rgb, u.sunDir.w * saturate(2.2 * liftLight));

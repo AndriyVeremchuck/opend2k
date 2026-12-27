@@ -183,6 +183,12 @@ void Menu::applyInstalledArtPack() {
     if (!ArtPackDownloader::instance().takeInstalled(name)) return;
     // The new pack takes effect without a restart: the session reopens the art pack / model pack
     // when these settings change (or at the next battle).
+    if (settings_.lookLocked || (name == kArtPackName && ArtPackDownloader::installed(name).hasModels)) {
+        settings_.lockLocalLook();
+        welcomeWants3d_ = false;
+        wantSave = true;
+        return;
+    }
     settings_.artPack = name;
     const InstalledArtPack inst = ArtPackDownloader::installed(name);
     if (inst.hasModels) {
@@ -640,7 +646,7 @@ bool Menu::openWelcomePreview(const std::string& nameIn) {
         gPreviewInstalled = 1;
         dl.previewState(State::Done, m, m.size, "");
         // A pack on this machine: selected as after the download (the previews show it).
-        if (const std::string p = render::ArtPack::threeDPack(); !p.empty()) settings_.artPack = settings_.modelPack = p;
+        if (const std::string p = render::ArtPack::threeDPack(); !settings_.lookLocked && !p.empty()) settings_.artPack = settings_.modelPack = p;
     } else if (name == "welcome-graphics" || name == "welcome-graphics-custom") {
         // The Graphics page as a new player without the pack sees it (the art row's offer).
         overrideRedesignArtPackInstalled(0);
@@ -788,10 +794,10 @@ MenuResult Menu::pageWelcome() {
         const float cx = x0 + i * (cw + gap);
         const SDL_FRect card = st_.r(cx, y, cw, cardH);
         const bool disabled = Settings::isThreeDPreset(static_cast<GP>(i)) && !can3d;
-        const bool selected = disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
+        const bool selected = settings_.lookLocked ? i == static_cast<int>(GP::ThreeD) : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
         bool hot = false;
         ui_.fill(card, selected ? Colour{70, 48, 24, 230} : Colour{26, 18, 11, 200});
-        if (ui_.hotspot(card, &hot)) {
+        if (!settings_.lookLocked && ui_.hotspot(card, &hot)) {
             if (disabled) {
                 welcomeWants3d_ = !(welcomeWants3d_ && welcomeWanted3d_ == i);  // switched on once the pack is installed
                 welcomeWanted3d_ = i;
@@ -1163,10 +1169,10 @@ MenuResult Menu::pageWelcomePhone(bool installed, bool can3d) {
             const float cx = L + i * (cw + gap);
             const SDL_FRect card{cx, cy, cw, cardH};
             const bool disabled = Settings::isThreeDPreset(static_cast<GP>(i)) && !can3d;
-            const bool selected = disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
+            const bool selected = settings_.lookLocked ? i == static_cast<int>(GP::ThreeD) : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
             bool hot = false;
             ui_.fill(card, selected ? Colour{70, 48, 24, 235} : Colour{26, 18, 11, 215});
-            if (ui_.hotspot(card, &hot)) {
+            if (!settings_.lookLocked && ui_.hotspot(card, &hot)) {
                 if (disabled) {
                     welcomeWants3d_ = !(welcomeWants3d_ && welcomeWanted3d_ == i);  // switched on once the pack is installed
                     welcomeWanted3d_ = i;

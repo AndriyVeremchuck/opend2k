@@ -744,7 +744,8 @@ bool ShroudHaze3D::drawPuffs(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* scene, S
     const float eyeRel = v.eyeAboveGround >= 0 ? v.eyeAboveGround : v.eye.y - v.planeY;
     // The puffs that can show: the slots under the ground the view's corner rays reach between the lowest ground and the
     // tallest puff's top, widened by a puff's reach and drift, within the map and its storm margin.
-    const float S = std::max(8.0f, v.puffSpacing), rMax = v.puffRMax, rMin = v.puffRMin;
+    // Keep the continuous shroud mask. Grid density scales with inverse area.
+    const float S = std::max(8.0f, v.puffSpacing) / std::sqrt(.30f), rMax = v.puffRMax, rMin = v.puffRMin;
     float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
     static const float kNdc[4][2] = {{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
     for (const float py : {-64.0f, v.puffTop + 1.6f * rMax}) {

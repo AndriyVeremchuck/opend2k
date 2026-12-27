@@ -8,7 +8,7 @@
 //    starport; they open the production panel's Special sections),
 //  - "Transfers to allies" (multiplayer, when the lobby rule allows it): GIVE (the selected units) and 500 / 1000 /
 //    5000 (credits) above the minimap, away from routine production clicks,
-//  - top: OPTIONS (pause menu), the power readout (lamp, output / demand), the credits readout and
+//  - top: OPTIONS (pause menu), the credits readout and
 //    the mission timer when one runs.
 // Drawing only reads the World; clicks become CommandActions for the session.
 
@@ -21,7 +21,7 @@
 namespace d2k::render {
 
 struct CommandAction {
-    enum Kind { None, Options, RepairMode, RepairBuildings, RepairVehicles, SellMode, Guard, Retreat, Upgrade, Starport, GiveUnits, SendCredits } kind = None;
+    enum Kind { None, Options, Briefing, RepairMode, RepairBuildings, RepairVehicles, SellMode, Guard, AttackAll, Upgrade, Starport, GiveUnits, SendCredits } kind = None;
     int amount = 0;  // SendCredits
     int recipient = -1;  // ally shown when the transfer was pressed
 };
@@ -44,6 +44,8 @@ public:
         coopPartner_ = partner;
         coopHasUnits_ = hasUnits;
     }
+    void setBriefing(bool available) { briefingShown_ = available; }
+    bool overBriefing(float x, float y) const { return briefingShown_ && hit(x, y) == kBriefing; }
     SDL_FRect radarRect() const;
     SDL_FRect creditsRect() const;
     float topBarH() const { return skin_.px(compact_ ? 26 : 22); }
@@ -70,8 +72,8 @@ public:
     std::vector<SDL_FRect> navButtons(const game::World& w, int side) const;
 
 private:
-    enum Btn { kRepair, kRepairBuildings, kRepairVehicles, kSell, kGuard, kRetreat,
-               kUpgrade, kStarport, kOptions, kGive, kCr500, kCr1000, kCr5000, kCount };
+    enum Btn { kRepair, kRepairBuildings, kRepairVehicles, kSell, kGuard, kAttackAll,
+               kUpgrade, kStarport, kOptions, kBriefing, kGive, kCr500, kCr1000, kCr5000, kCount };
     bool visible(int b) const;
     float toolsHeight() const { return largeMap_ ? 22.0f : 0.0f; }
     bool largeMap_ = false;
@@ -79,7 +81,6 @@ private:
     SDL_FRect buttonRect(int b) const;
     bool enabled(int b, const game::World& w, int side) const;
     int hit(float x, float y) const;
-    SDL_FRect powerRect() const;
     SDL_FRect timerRect() const;
 
     UiSkin& skin_;
@@ -88,7 +89,7 @@ private:
     int outW_ = 0, outH_ = 0;
     int pressed_ = -1;
     float upgradePulse_ = -1;
-    bool timerShown_ = false;
+    bool timerShown_ = false, briefingShown_ = false;
     bool coopRow_ = false, coopHasUnits_ = false;
     int coopGive_ = -1, coopCredits_ = -1;
     std::string coopPartner_;

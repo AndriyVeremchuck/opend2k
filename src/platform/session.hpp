@@ -25,10 +25,12 @@
 #include "render/decor_sprites.hpp"
 #include "render/map_renderer.hpp"
 #include "render/camera_smooth.hpp"
+#include "render/radar_detail.hpp"
 #include "render/pan_slide.hpp"
 #include "render/scroll_input.hpp"
 #include "render/flyer_fade.hpp"
 #include "render/fog_fade.hpp"
+#include "render/field_hud.hpp"
 #include "render/motion.hpp"
 #include "render/order_feedback.hpp"
 #include "render/production_menu.hpp"
@@ -109,7 +111,7 @@ struct SessionConfig {
     bool vfxDemo = false;   // --vfx-demo: weapons fire and explode in a gallery around --at (effects demo)
     bool autoSaves = false;  // Settings::autoSave may write autosaves (a normal run; never one-frame / record runs)
     bool selectAll = false; // select all own units
-    bool asyncModels = false;  // Graphics previews: 3D models load on a worker thread (Session::setAsyncModels)
+    bool asyncModels = false;  // Load the 3D pack on a worker. Only previews may show temporary sprites.
     bool reveal = false;    // no shroud (debug / screenshots)
     int gameEnd = 0;        // --game-end won|lost (one-frame runs): myEndState() reports it (banner screenshots)
     int killX = -1, killY = -1;  // --kill-building: destroyed before the --ticks run (debug)
@@ -146,6 +148,7 @@ enum class SessionResult { None, QuitToMenu, QuitApp, LoadGame };
 class Session {
 public:
     // Play Music event (community extended events): track to switch to, consumed by the app.
+    bool scoreDanger() const;
     std::string takeMusicRequest() { std::string m; m.swap(musicRequest_); return m; }
     // "Next music track" (key / pause menu button; not original): true once per request, consumed by the app.
     bool takeNextTrack() { return std::exchange(nextTrack_, false); }
@@ -219,7 +222,7 @@ public:
     void previewCamera(float x, float y, float zoom, float tiltDeg, float yawDeg);
     void previewTick();
     // Graphics previews: the 3D models load on a worker thread (the menu keeps running, the scene shows
-    // billboards meanwhile); modelsLoading() is true until they are in. Games load them synchronously.
+    // billboards meanwhile); modelsLoading() is true until they are in. Local play waits on the loading screen.
     void setAsyncModels(bool on) { asyncModels_ = on; }
     bool modelsLoading() const { return modelsJob_.valid(); }
     SDL_Rect battlefieldRect() const;  // output pixels of the drawn battlefield
@@ -231,6 +234,7 @@ public:
         render::Cursor id = render::Cursor::Arrow;
         float scale = 1;
         bool hq = false;
+        bool shield = false;
     };
     CursorChoice cursorAt(float x, float y);
 
@@ -402,6 +406,7 @@ private:
     bool phoneWanted(int ptW, int ptH) const;
     void layoutPhone(int ptW, int ptH);
     void renderPhoneUi(game::World& world);
+    void drawRadarLayers(int viewHeight, float alpha);
     void veteranInfo(const game::Unit* hover, float messageBottom);
     int veteranFocus_ = -1;
     std::uint32_t veteranBorn_ = 0;
@@ -442,6 +447,7 @@ private:
     static constexpr float kSurroundScroll = 5 * 32.0f;  // world px the 3D view may go past a map edge
     bool surroundWanted() const;
     bool cameraBeyond() const;
+    bool moveToMapEdge(float sx, float sy);
     bool beyondMap(float sx, float sy) const;
     bool shroudFadeWanted() const;  // Shroud = Soft (Enhanced / 3D): the reveal dissolve (render/soft_shroud.hpp)
     bool naturalGradeWanted() const;  // Realistic grade (3D Reimagined; docs/3d-mode.md): shown?
@@ -473,7 +479,7 @@ private:
     void repairGroup(game::RepairGroup group, const SDL_FRect* box = nullptr);
     bool repairBoxEnabled() const { return cursorMode_ == 2 && (!originalControls() || touchInput_ || gamepadInput_); }
     void classicMapClick(float mx, float my);  // repair / sell / weapon-target cursor modes
-    void drawPlacement(const game::World& world);
+    void drawPlacement(const game::World& world, Ui& ui);
     void unitResponse(bool order);
     void unitVoice(int type, bool order);  // one unit type's select / order voice (speech queue)
     // Sounds (re/notes/audio.md): the original's channel rules through game::SoundSystem.
@@ -486,8 +492,9 @@ private:
     void selectInRect(float x0, float y0, float x1, float y1, bool additive);
     // Original mouse scheme (HandleBattlefieldClick 0x4433a0, left button released).
     void originalLeftClick(float sx, float sy);
-    // skipEconomy: "Box select harvesters: No" (render/selection.hpp skipEconomyUnits; the touch / gamepad box only).
-    bool originalBoxSelect(float x0, float y0, float x1, float y1, bool additive, bool skipEconomy = false);  // SelectAllUnitsInArea 0x4a5ae0
+    bool originalBoxSelect(float x0, float y0, float x1, float y1, bool additive);
+    bool clickOnlyHarvester(const game::Unit& u) const;
+    void clearGroupedHarvesters();
     void deselectAll();
     bool anyUnitSelected() const;
     // The battlefield hotkeys (keybindings.hpp, the one key table): the key's action; false = not handled here.
@@ -618,6 +625,14 @@ private:
     bool scrollBlockedX_ = false, scrollBlockedY_ = false;
 
     render::Camera cam_;
+    render::Camera strikeHome_;
+    float strikeAge_ = -1, strikeCooldown_ = 0;
+    int strikeX_ = 0, strikeY_ = 0;
+    bool strikeBlocked_ = false;
+    bool strikeMissile_ = false;
+    int strikeSide_ = -1;
+    float strikeReturnAt_ = 0;
+    bool strikeInProgress() const;
     // 3D mode: renderer + the wanted yaw / tilt (radians); the view centre and zoom come from cam_.
     std::unique_ptr<render3d::ModelRenderer> models3d_;  // before r3d_ (which points at it)
     std::string appliedModels_;
@@ -633,6 +648,8 @@ private:
     std::unique_ptr<render3d::Renderer3D> r3d_;
     // setAsyncModels: the models being read (declared after models3d_ / r3d_: joined first on destruction).
     bool asyncModels_ = false;
+    double cycleOrigin_ = -1;  // per loaded battle, independent of the last session's clock
+    double cycleAt(double ticks) const;
     double lastCycleSeconds_ = 0;  // the day / night cycle clock at the last frame (Settings::cyclePhase)
     // (a shared_ptr: its deleter is made in session.cpp, where ModelRenderer is complete)
     std::future<std::shared_ptr<std::unique_ptr<render3d::ModelRenderer>>> modelsJob_;
@@ -670,7 +687,7 @@ private:
     // smallest zoom the limit allows (view px per world px; 0 = no limit), the player's zoom floor (the view's own
     // minimum and the limit) and the per-frame clamp (keeps the view centre).
     float maxShownTilt() const;
-    float shownTiltAt(float zoom) const;
+    float shownTiltAt(float zoom, bool reference = false) const;
     float zoomLimitMin() const;
     float minZoom() const;
     void enforceZoomLimit();
@@ -693,6 +710,9 @@ private:
     // 3D resolution (Settings::resolution3d; platform/resolution3d.hpp): the Auto scale, and this
     // frame's CPU work for it (update() start .. the 3D view drawn).
     Resolution3D res3d_;
+    int graphicsLoad_ = 0;
+    float loadWindow_ = 0, recoveryTime_ = 0;
+    int loadFrames_ = 0;
     Uint64 updateStartNs_ = 0, frameCpuNs_ = 0;
     // Order feedback (render only): the original's cursor puffs (Graphics: Original) / modern
     // markers (Enhanced, 3D); flickerClock_ counts the attack-order flicker down at the original's
@@ -709,6 +729,7 @@ private:
     // click / the order click ends it). attackMoveClick: the order for a battlefield click at world
     // (wx, wy) - an enemy under the cursor is attacked as usual, anything else is an attack-move to
     // the cell. attackMoveHeld: the A key is down now (the keyboard state, so focus loss clears it).
+    int sectorX_ = -1, sectorY_ = -1; // first corner, not a live game order
     bool attackMoveArmed_ = false;
     bool rallyArmed_ = false;  // (rallyArmed())
     bool attackMoveHeld() const;
@@ -879,10 +900,12 @@ private:
     // The outcome for the local viewer (multiplayer: its own side's).
     game::GameEnd myEndState() const;
     void cycleViewSide();  // F9 (multiplayer, all human sides local): show the next human side
+    int placingTurns_ = 0;
     int placingType_ = -1;  // building type being placed (cursor footprint), -1 = none
     struct LogLine { std::string text; std::uint32_t until; };
     std::vector<LogLine> messageLog_;  // mission messages, shown ~400 ticks like the original
     double tickAccumulator_ = 0;  // model ticks owed (fraction = interpolation alpha)
+    bool firstLocalFrame_ = false;  // exclude initial terrain and shader setup from simulation time
     Uint64 last_ = 0;             // SDL_GetTicksNS of the previous update
     double fixedStep_ = 0;        // --record: fixed frame step (s), 0 = real time
     bool lightPrefetch_ = false;  // touch profiles: art prefetch only for the view (SpriteCache budget)
@@ -975,6 +998,29 @@ private:
     void drawTacticalPauseMark(float cx, float y, float scale);  // the "PAUSED" mark centred on cx
     // "Show last enemies" (not original; Settings::showLastEnemies, World::lastEnemyUnits; presentation only): the last
     // few units of computer sides without buildings, refreshed once per frame (empty when off / in a menu / game over).
+    struct RadarAlerts {
+        render::radar::UnitSight sight;
+        struct Pulse { float x, y; std::uint32_t tick; bool hostile; };
+        std::vector<Pulse> pulses;
+        std::uint32_t lastWarning = 0;
+        bool nearBase = false;
+    } radarAlerts_;
+    struct LabPanel {
+        struct Watch {bool active=false; std::uint32_t born=0,since=0; int x=0,y=0,load=0,state=0;};
+        std::vector<Watch> watch;
+        int building=-1,stalled=-1,pressed=0;
+        std::uint32_t birth=0;
+        bool confirm=false;
+        SDL_FRect panel{},research{},shield{},route{},alert{};
+    } lab_;
+    bool handleLab(const SDL_Event& e);
+    void drawLab(Ui& ui,int height);
+    render::FieldHud fieldHud_;
+    bool fieldHudEnabled() const;
+    bool handleFieldHud(const SDL_Event& e);
+    void drawFieldHud(Ui& ui, int height);
+    void updateRadarAlerts();
+    void drawRadarAlerts(const std::function<bool(float, float, float&, float&)>& toRadar, float scale);
     std::vector<game::World::LastEnemyUnit> lastEnemies_;
     // The Field orders hint: Pending until the first frame decides; Shown until clicked, a building of the player's is
     // selected or 40 s pass; D2K_FIELD_HINT=1 shows it in any run (check shots).
@@ -1005,10 +1051,12 @@ private:
         Settings::EffectsIntensity effectsIntensity = Settings::EffectsIntensity::Clean;
     } liveAdjustStart_;         // the values when the mode opened (its Reset)
     int pauseSlots_ = 0;        // pause menu shows the save (1) / load (2) slot page
+    bool briefingFromHud_ = false;
     bool pauseBriefing_ = false;   // pause menu shows the mission briefing page
     bool briefingBuilt_ = false;
     float briefingScroll_ = 0;
     std::string briefingHeading_, briefingText_;  // UTF-8 (RECAP: "Mission 1", then the IG_ text)
+    SaveDelete saveDelete_;
     std::vector<SaveSlot> slots_;
     int slotSel_ = 0, loadSlot_ = -1;
     float slotScroll_ = 0;

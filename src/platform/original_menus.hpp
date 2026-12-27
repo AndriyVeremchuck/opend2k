@@ -100,7 +100,6 @@ private:
     std::string dataDir_;
     OriginalMenuAction action_;
     UiStage st_;
-    std::vector<SaveSlot> slots_;      // LOAD page rows (used slots)
     std::vector<std::string> tracks_;  // data/MUSIC/*.AUD stems
     // Credits (FUN_0043d2a0 / FUN_0043d520).
     std::vector<std::string> credits_;

@@ -1,4 +1,20 @@
+#include "render/storm_front.hpp"
+#include "game/specialists.hpp"
+#include "game/captured_barracks.hpp"
+#include "platform/battlefield_keys.hpp"
+#include <string>
+#include <vector>
+#include "launcher/launcher_wrap.inl"
+#include "game/map_rim.hpp"
+#include "game/atreides_supply.hpp"
+#include "game/legacy_house.hpp"
+#include "game/rim_restore.hpp"
+#include "game/fog_save.hpp"
+#include "game/field_concrete.hpp"
+#include "game/infantry_squads.hpp"
 #include "platform/session.hpp"
+#include "game/rotation.hpp"
+#include "game/detection.hpp"
 
 #include "render/decor_assets.hpp"
 #include "platform/language.hpp"
@@ -43,6 +59,7 @@
 #include "render/command_panel.hpp"
 #include "render/ui_text.hpp"
 #include "render/minimap.hpp"
+#include "render/radar_detail.hpp"
 #include "render/large_radar.hpp"
 #include "render/phone_hud.hpp"
 #include "render/scene_lights.hpp"
@@ -54,6 +71,7 @@
 #include "render/sprites.hpp"
 #include "render/text.hpp"
 #include "render/tileset.hpp"
+#include "render3d/pan_limits.hpp"
 #include "render3d/gpu.hpp"
 #include "render3d/models.hpp"
 #include "render3d/renderer3d.hpp"
@@ -66,6 +84,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include "render/lighting.hpp"
 #include <cstdio>
 #include <ctime>
@@ -204,6 +223,9 @@ void spawnAtHook(game::World& world) {
 }
 }  // namespace
 
+// The local battle camera looks seven degrees closer to the horizon.
+static constexpr float kBattleTiltOffset = 7.0f * render3d::kPi / 180.0f;
+
 Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& settings, Audio* audio, SoundBank* sounds,
                  const SessionConfig& cfg)
     : r_(r), data_(std::move(data)), settings_(settings), audio_(audio), sounds_(sounds), cfg_(cfg) {
@@ -314,7 +336,8 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
                     ? std::clamp(settings_.lastZoom, render::kMinZoom, render::kMaxZoom3D) : cfg_.zoom;
     const bool savedZoom = cam_.zoom != cfg_.zoom;
     tiltAbsolute_ = cfg_.cameraTilt.has_value();  // an explicit start tilt is the camera tilt itself (reproducible screenshots)
-    camTilt_ = cfg_.cameraTilt ? render3d::radians(std::clamp(*cfg_.cameraTilt, 0.0f, 66.0f)) : render3d::Camera3D::kDefaultTilt;
+    camTilt_ = cfg_.cameraTilt ? render3d::radians(std::clamp(*cfg_.cameraTilt, 0.0f, 66.0f)) : render3d::Camera3D::kDefaultTilt +
+               (cfg_.presetPreview ? 0.f : kBattleTiltOffset);
     camYaw_ = cfg_.cameraYaw ? render3d::radians(*cfg_.cameraYaw) : 0.0f;
     sync3d();
     if (savedZoom) {  // the saved zoom within this view's range (3D goes closer than 2D)
@@ -327,6 +350,19 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
     if (modelsAfterWorld_) {  // (syncModels in sync3d above waited for the world)
         modelsAfterWorld_ = false;
         syncModels();
+        if (modelsJob_.valid() && !cfg_.presetPreview) {
+            // Keep the loading screen until both the pack and its GPU resources
+            // are ready. Do not advance the clock, mutate the world, or draw a
+            // temporary sprite scene while the worker owns the model data.
+            const Uint64 start = SDL_GetTicks();
+            while (modelsJob_.wait_for(std::chrono::milliseconds(16)) == std::future_status::timeout)
+                SDL_PumpEvents();
+            syncModels();  // get() propagates errors to App::startGame
+            asyncModels_ = false;
+            if (models3d_) models3d_->settle();
+            SDL_Log("3D models: ready before gameplay in %llu ms (tick %u)",
+                    (unsigned long long)(SDL_GetTicks() - start), world_->gameTicks());
+        }
         last_ = SDL_GetTicksNS();  // the game starts after the models are read
     }
     cursorMode_ = cfg_.cursorMode;
@@ -383,6 +419,7 @@ Session::~Session() {
     // The zoom carries over to the next game too (Enhanced / 3D; the Original view has no zoom).
     if (!cfg_.presetPreview && !classicUi() && ppp_ > 0)
         settings_.lastZoom = (camSmooth_.zooming() ? camSmooth_.zoomTarget() : cam_.zoom) / ppp_;  // (a zoom glide: its end)
+    if (strikeAge_ >= 0 && ppp_ > 0) settings_.lastZoom = strikeHome_.zoom / ppp_;
     if (cameraLog_) std::fclose(cameraLog_);
     if (!cfg_.presetPreview && settings_.timeOfDay == Settings::TimeOfDay::Cycle && lastCycleSeconds_ > 0)
         settings_.cyclePhase = std::fmod(lastCycleSeconds_, render::cycleLength());
@@ -417,6 +454,8 @@ void Session::toGameEvent(SDL_Event& e) const {
 
 
 void Session::createWorld() {
+    lab_ = {};
+    fieldHud_ = {};
     const GameData& g = *data_;
     game::Rules rules = rulesOf(g);
     // "Unit limit" (not original): chosen for new games; a loaded game keeps its own (applySave).
@@ -447,7 +486,9 @@ void Session::createWorld() {
         world_ = std::make_unique<game::World>(g.map, g.mission, g.tileAtr, g.tileData, rules, playerSide_,
                                                g.playAs() ? g.missionSide : -1, g.start.sk.difficulty, g.start.yourHouse);
     game::World& world = *world_;
+    for (int s = 0; s < game::kMaxSides; ++s) world.setCampaignColour(s, g.campaignRgb[s]);
     if (world.multiplayer()) world.setViewSide(playerSide_);  // the local viewer (presentation)
+    else if (!replay_) world.enableTowerBonus();
     groups_.setUseWorld(!world.multiplayer());  // multiplayer: this player's own groups, never World state
     groups_.clear();
     // "Unit movement" (not original): a rule of this game (GameStart; a load overwrites it from the save).
@@ -471,6 +512,17 @@ void Session::createWorld() {
     world.setNoMpOnlyUnits(g.start.mpUnitsRule < 0 ? settings_.noMpOnlyUnits : g.start.noMpOnlyUnits());
     world.setIdleHarvesters(g.start.idleHarvestersRule < 0 ? settings_.idleHarvesters : g.start.idleHarvesters());
     world.setPushInfantry(g.start.pushInfantryRule < 0 ? settings_.pushInfantry : g.start.pushInfantry());  // (GitHub #90)
+    if (!replay_ && !g.start.editorTest && g.start.mapFile.empty() && !g.playAs() &&
+        game::supplyAtreidesFive(world,g.start.map)>=0) SDL_Log("A5: second refinery and harvester dispatched");
+    if (!replay_ && !g.start.editorTest && g.start.mapFile.empty() && !g.playAs() &&
+        game::supplyAtreidesSeven(world,g.start.map))
+        SDL_Log("%s: initial credits %d, supply every 10 minutes",g.start.map.c_str(),int(world.sides()[0].cash));
+    if (!replay_ && !g.start.mp && !g.start.editorTest && g.start.mapFile.empty() && !g.playAs()) {
+        if (g.campaignTech && world.configureCampaignMissile(g.start.map, false))
+            SDL_Log("%s: Harkonnen missile base supplied", g.start.map.c_str());
+        const int extra = game::reinforceAtreidesEight(world,g.start.map);
+        if (extra >= 0) SDL_Log("A8: initial credits %d, extra heavy vehicles %d",int(world.sides()[0].cash),extra);
+    }
     // The rules this game runs with (the pause options tag the rows whose Options value differs: "next game").
     rulesRef_ = settings_;
     rulesRef_.infantryTurns = world.infantryTurns();
@@ -713,7 +765,7 @@ void Session::createWorld() {
                     break;
                 }
             spawnAtHook(world);  // D2K_SPAWN_AT (check)
-            world.tick();
+            world.tick(ruleTicksPerSecond());
             coopAfterTick(world);
         }
     }
@@ -804,11 +856,19 @@ void Session::createWorld() {
         centreOnSelection();  // (check: the selected factory in view)
     if (infantryAtlas_) infantryAtlas_->reset();
     if (machineryAtlas_) machineryAtlas_->reset();
+    const int oldParticles = r3d_ ? r3d_->lastCinematicParticles() : 0;
+    mapRenderer_->resetEffects();
+    if (r3d_) r3d_->resetMissionEffects();
+    if (std::getenv("D2K_TEST_RESTART"))
+        SDL_Log("Mission reset effects: 3D %d -> %d, 2D %d", oldParticles,
+                r3d_ ? r3d_->lastCinematicParticles() : 0, mapRenderer_->effectParticles());
+    firstLocalFrame_ = r3d_ && !cfg_.presetPreview && !net_ && !replay_;
     if (models3d_) models3d_->settle();  // Assemble: the buildings that stand at the start do not assemble
     motion_.reset();
     drive_.reset();
     camSmooth_.reset();
     vmClock_ = -1;
+    radarAlerts_ = {};
     minimap_->reset(world, playerSide_);
     // Open the view on the player's first building or unit (unless --at is given).
     if (!cfg_.at) {
@@ -824,6 +884,8 @@ void Session::createWorld() {
     }
     tickAccumulator_ = 0;
     messageLog_.clear();
+    if (const char* check=std::getenv("D2K_TEST_MESSAGE"))
+        messageLog_.push_back({check,world.gameTicks()+400});
     placingType_ = -1;
     endSeenAt_ = 0;
     leftDown_ = repairDrag_ = dragging_ = minimapDrag_ = false;
@@ -1026,12 +1088,136 @@ void lastEnemyRing(SDL_Renderer* r, float cx, float cy, float rad, float t) {
 }
 }  // namespace
 
+void Session::updateRadarAlerts() {
+    const auto& w = *world_;
+    if (!radarOn() || myEndState() != game::GameEnd::None) {
+        radarAlerts_ = {};
+        return;
+    }
+    const auto now = w.gameTicks();
+    auto& alerts = radarAlerts_;
+    auto& pulses = alerts.pulses;
+    std::erase_if(pulses, [now](const auto& p) { return now - p.tick >= 80; });
+    const auto pulse = [&](float x, float y, bool hostile = false) {
+        for (auto& p : pulses) {
+            if (p.hostile != hostile) continue;
+            const float dx = x - p.x, dy = y - p.y;
+            if (dx * dx + dy * dy <= 96 * 96) {
+                p.tick = now;
+                return;
+            }
+        }
+        if (pulses.size() < 8) pulses.push_back({x, y, now, hostile});
+        else {
+            auto oldest = std::min_element(pulses.begin(), pulses.end(), [](auto a, auto b) { return a.tick < b.tick; });
+            if (oldest->tick != now) *oldest = {x, y, now, hostile};
+        }
+    };
+    const auto& me = w.sides()[playerSide_];
+    for (int i = me.firstUnit; i >= 0; i = me.nextObject(i)) {
+        const auto& u = me.units[i];
+        if (u.alive && u.lastAttacked < 2 && !(u.flags & game::unit_flags::kCarried))
+            pulse(game::fixToPixel(u.posX), game::fixToPixel(u.posY));
+    }
+    const bool scan = now % 12 == 0;
+    std::vector<SDL_FPoint> base;
+    for (int i = me.firstBuilding; i >= 0; i = me.nextObject(i)) {
+        const auto& b = me.buildings[i];
+        if (!b.alive || b.state == 17 || (b.flags & game::building_flags::kSold)) continue;
+        const auto& t = w.buildingTemplate(b);
+        const float x = b.tileX * 32 + t.artWidth * .5f, y = b.tileY * 32 + t.artHeight * .5f;
+        if (b.lastAttacked < 2) pulse(x, y);
+        if (scan && t.specialBehavior != game::building_behaviour::kWall &&
+            t.specialBehavior != game::building_behaviour::kConcrete) base.push_back({x, y});
+    }
+    if (!scan) return;
+    alerts.sight.update(w, playerSide_);
+    for (int s = 0; s < game::kMaxSides && !base.empty(); ++s) {
+        if (!render::radar::enemyContact(w, playerSide_, s)) continue;
+        const auto& side = w.sides()[s];
+        for (int i = side.firstUnit; i >= 0; i = side.nextObject(i)) {
+            const auto& u = side.units[i];
+            const int tx = u.tileX(), ty = u.tileY();
+            if (!u.alive || u.health <= 0 || (u.flags & (game::unit_flags::kCarried | game::unit_flags::kGone)) ||
+                !alerts.sight.sees(tx, ty) || !render::radar::visible(w.shroudOf(playerSide_, tx, ty))) continue;
+            const auto& t = w.unitTemplate(u);
+            const int beh = t.specialBehavior;
+            if (t.primaryWeapon < 0 && beh != game::behaviour::kEngineer && beh != game::behaviour::kSaboteur) continue;
+            const auto mark = render::radar::mark(0, u.flags, beh, t.isInfantry, false);
+            if (mark == render::radar::Mark::None || mark == render::radar::Mark::Worm) continue;
+            const float x = game::fixToPixel(u.posX), y = game::fixToPixel(u.posY);
+            for (const auto& b : base) {
+                const float dx = b.x - x, dy = b.y - y;
+                if (dx * dx + dy * dy > 256 * 256) continue;
+                if (!alerts.nearBase && (!alerts.lastWarning || now - alerts.lastWarning >= 200)) {
+                    coopNotice(render::tr("Enemy approaching the base!"), 4000);
+                    alerts.lastWarning = now;
+                    pulse(x, y, true);
+                }
+                alerts.nearBase = true;
+                return;
+            }
+        }
+    }
+    alerts.nearBase = false;
+}
+
+void Session::drawRadarAlerts(const std::function<bool(float, float, float&, float&)>& toRadar, float scale) {
+    const auto& storm = world_->tornado();
+    const bool activeRadar = radarOn();
+    if (!storm.age && (radarAlerts_.pulses.empty() || !activeRadar)) return;
+    SDL_BlendMode blend;
+    SDL_GetRenderDrawBlendMode(r_, &blend);
+    Uint8 r, g, b, a;
+    SDL_GetRenderDrawColor(r_, &r, &g, &b, &a);
+    SDL_Rect oldClip{};
+    const bool clipped = SDL_RenderClipEnabled(r_);
+    if (clipped) SDL_GetRenderClipRect(r_, &oldClip);
+    if (!classicUi()) {
+        const auto area = minimap_->paintArea();
+        SDL_Rect box{int(area.x), int(area.y), int(area.w), int(area.h)};
+        if (clipped && !SDL_GetRectIntersection(&box, &oldClip, &box)) return;
+        SDL_SetRenderClipRect(r_, &box);
+    }
+    SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
+    // Public weather marker, independent of enemy sight and radar power.
+    float sx = 0, sy = 0;
+    if (storm.age && toRadar(float(storm.x),float(storm.y),sx,sy)) {
+        const float angle = float(SDL_GetTicks() % 1800) * (6.2831853f/1800.f);
+        const float radius = std::clamp(7.f * scale, 7.f, 13.f);
+        SDL_SetRenderDrawColor(r_, 35, 15, 3, 225);
+        lastEnemyRing(r_,sx,sy,radius,4.f);
+        SDL_SetRenderDrawColor(r_, 255, 184, 46, 255);
+        lastEnemyRing(r_,sx,sy,radius,2.f);
+        SDL_FPoint arc[33];
+        for (int i=0;i<=32;++i) {
+            const float a = angle + i * .34f, r = radius * (.04f + i * .036f);
+            arc[i] = {sx + r*std::cos(a), sy + r*std::sin(a)};
+        }
+        SDL_SetRenderDrawColor(r_, 255, 252, 197, 255);
+        SDL_RenderLines(r_,arc,33);
+    }
+    if (activeRadar) for (const auto& p : radarAlerts_.pulses) {
+        if (p.hostile && !render::radar::SightScope::sees(int(p.x) >> 5, int(p.y) >> 5)) continue;
+        float x = 0, y = 0;
+        if (!toRadar(p.x, p.y, x, y)) continue;
+        const float phase = float(world_->gameTicks() % 20) / 20.f;
+        SDL_SetRenderDrawColor(r_, 255, 28, 16, Uint8(255 - 145 * phase));
+        lastEnemyRing(r_, x, y, (5.f + 11.f * phase) * scale, std::max(2.f, 1.5f * scale));
+    }
+    SDL_SetRenderDrawColor(r_, r, g, b, a);
+    SDL_SetRenderDrawBlendMode(r_, blend);
+    if (!classicUi()) SDL_SetRenderClipRect(r_, clipped ? &oldClip : nullptr);
+}
+
 void Session::drawLastEnemyBlips(const std::function<bool(float, float, float&, float&)>& toMinimap, float scale) {
+    drawRadarAlerts(toMinimap, scale);
     if (lastEnemies_.empty()) return;
     const float p = lastEnemyPulse();
     SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
     for (const auto& e : lastEnemies_) {
         float sx = 0, sy = 0;
+        if (!render::radar::SightScope::sees(int(e.x) >> 5, int(e.y) >> 5)) continue;
         if (!toMinimap(e.x, e.y, sx, sy)) continue;
         SDL_SetRenderDrawColor(r_, 255, 70, 40, Uint8(255 - 150 * p));
         lastEnemyRing(r_, sx, sy, (3.0f + 6.0f * p) * scale, std::max(1.0f, 1.5f * scale));
@@ -1129,6 +1315,7 @@ void Session::setPaused(bool p) {
     if (p && !paused_) { pauseOpened_ = true; pauseOptions_ = false; liveAdjust_ = false; pauseSlots_ = 0; pauseBriefing_ = false; }
     if (!p) OptionClips::release();  // the options' hover clips
     paused_ = p;
+    sectorX_ = sectorY_ = -1;
     attackMoveArmed_ = rallyArmed_ = false;
     leftDown_ = repairDrag_ = dragging_ = minimapDrag_ = false;
     last_ = SDL_GetTicksNS();
@@ -1167,6 +1354,7 @@ void Session::cycleViewSide() {
         playerSide_ = s;
         world_->setViewSide(s);
         mapRenderer_->playerSide = playerSide_;
+        radarAlerts_ = {};
         minimap_->reset(*world_, playerSide_);
         placingType_ = -1;
         SDL_Log("Multiplayer: now viewing side %d", s);
@@ -1191,12 +1379,50 @@ bool Session::saveToSlot(int slot, std::string& error, const std::string& name, 
     game::SaveMeta m = saveMetaOf(data_->start, playerSide_);
     if (!name.empty()) m.name = name;
     m.savedAt = static_cast<std::int64_t>(std::time(nullptr));
-    m.cameraX = cam_.x;
-    m.cameraY = cam_.y;
-    m.cameraZoom = cam_.zoom / ppp_;  // in points: the same view at either render resolution
+    m.extendedShore = data_->expandedRim;
+    const auto& savedView = strikeAge_ >= 0 ? strikeHome_ : cam_;
+    m.cameraX = savedView.x;
+    m.cameraY = savedView.y;
+    m.cameraZoom = savedView.zoom / ppp_;  // in points: the same view at either render resolution
     m.gameTicks = world_->gameTicks();
+    if (!world_->multiplayer()) {
+        // The start descriptor can contain unresolved defaults or the rules
+        // of an older slot. Mirror the world that is actually being saved.
+        m.modernAi = world_->modernAi();
+        m.modernMovement = world_->modernMovement();
+        m.infantryTurns = world_->infantryTurns();
+        m.veterancy = world_->veterancy();
+        m.factoryQueues = world_->factoryQueues();
+        m.starportRetry = world_->starportRetry();
+        m.buildTopRow = world_->buildTopRow();
+        m.wallRepair = world_->wallRepair();
+        m.starportOrderLimit = world_->starportOrderLimit();
+        m.ignoreLastHarvesters = world_->ignoreLastHarvesters();
+        m.wormsEatThumpers = world_->wormsEatThumpers();
+        m.freeHarvester = world_->freeHarvester();
+        m.noBuildingDecay = world_->noBuildingDecay();
+        m.fireOnTheMove = world_->fireOnTheMove();
+        m.buildSpeed = world_->buildSpeedPercent();
+        m.noMpOnlyUnits = world_->noMpOnlyUnits();
+        m.idleHarvesters = world_->idleHarvesters();
+        const double day = render::cycleLength();
+        // Autosaves run inside stepSimulation, before the accumulator is
+        // decremented. Save the clock of the serialized tick only, so future
+        // steps are never counted twice when restoring a busy frame.
+        m.cycleSeconds = float(std::fmod(std::fmod(cycleAt(m.gameTicks), day) + day, day));
+        m.hasView = true;
+        m.yaw = std::remainder(camYaw_, 2.f * render3d::kPi);
+        m.tilt = camTilt_;
+        m.tiltAbsolute = tiltAbsolute_;
+        const auto q = world_->buildingQueue(playerSide_);
+        if (placingType_ >= 0 && !placeForced_ &&
+            ((q.active && q.ready && q.type == placingType_) || game::directPlacement(*world_, playerSide_, placingType_))) {
+            m.placingType = placingType_;
+            m.placingTurns = static_cast<std::uint8_t>(placingTurns_ & 3);
+        }
+    }
     for (const LogLine& l : messageLog_) m.messages.push_back({l.text, l.until});
-    if (!writeSaveSlot(slot, game::writeSaveFile(m, *world_), error)) return false;
+    if (!writeSaveSlot(slot, game::writeBattleSave(m, *world_, fog_), error)) return false;
     if (!quiet) mentatSpeech("GAMESAVED", true);  // FUN_00474e20 (autosaves are silent)
     SDL_Log("Saved %s (tick %u) to %s", m.name.c_str(), m.gameTicks, slotPath(slot).c_str());
     return true;
@@ -1238,16 +1464,67 @@ void Session::autoSaveTick() {
 }
 
 void Session::applySave(const game::SaveMeta& meta, std::span<const std::uint8_t> worldSection) {
+    lab_ = {};
+    fieldHud_ = {};
     loadedFromSave_ = true;
     game::loadWorldState(*world_, worldSection, meta.version);
+    // Old saves retain casualties. Never respawn missing units on load.
+    if (!world_->skirmish && !world_->multiplayer() && !replay_) {
+        for (int s = 0; s < game::kMaxSides; ++s) {
+            auto& side = world_->sides()[s];
+            if (side.house >= game::kMaxSides) side.house = game::campaignHouse(side.house);
+            world_->setCampaignColour(s, data_->campaignRgb[s]);
+            // Old saves store the pre-unlock lists. Re-evaluate normal prerequisites
+            // and build overrides immediately, without granting a free upgrade.
+            if (data_->campaignTech) world_->updateIcons(s);
+        }
+    }
+    if (data_->expandedRim) {
+        const int n = game::rim::refreshSand(*world_, data_->map, data_->tileAtr, game::rim::border);
+        if (n) SDL_Log("Restored local edge terrain on %d empty sand cells", n);
+        if (!meta.extendedShore) {
+            const int added = game::rim::restoreExtension(*world_, data_->map, data_->newRimSpice, game::rim::border);
+            SDL_Log("New border spice on %d vacant cells", added);
+        }
+    }
+    if (!replay_ && data_->campaignTech && !data_->playAs() &&
+        world_->configureCampaignMissile(data_->start.map, true))
+        SDL_Log("%s: restored missing Harkonnen missile infrastructure", data_->start.map.c_str());
+    if (const int n = game::repairSavedFog(*world_)) SDL_Log("Recovered %d units masked by saved fog", n);
+    world_->enableTowerBonus();
+    strikeAge_ = -1;
+    strikeCooldown_ = 0;
+    if (!data_->start.editorTest && data_->start.mapFile.empty() && !data_->playAs() &&
+        game::supplyAtreidesFive(*world_,data_->start.map)>=0) SDL_Log("A5: second refinery added to loaded base");
+    if (!replay_ && !data_->start.editorTest && data_->start.mapFile.empty() && !data_->playAs())
+        game::supplyAtreidesSeven(*world_,data_->start.map);
+    if (!world_->multiplayer()) {
+        const auto& own = world_->sides()[world_->mySide()];
+        for (int i = own.firstBuilding; i != -1; i = own.nextObject(i))
+            game::detection::exploreBase(*world_, own.buildings[i]);
+    }
+    cycleOrigin_ = -1;
+    if (!world_->multiplayer() && meta.cycleSeconds >= 0 && meta.cycleSeconds <= render::cycleLength()) {
+        const double day = render::cycleLength();
+        cycleOrigin_ = std::fmod(meta.cycleSeconds + day - std::fmod(world_->gameTicks() / 20.0, day), day);
+    }
     groups_.setUseWorld(!world_->multiplayer());
     groups_.clear();  // (single player: the groups come with the save, in Unit::groupId)
     if (infantryAtlas_) infantryAtlas_->reset();
     if (machineryAtlas_) machineryAtlas_->reset();
+    const int oldParticles = r3d_ ? r3d_->lastCinematicParticles() : 0;
+    mapRenderer_->resetEffects();
+    if (r3d_) r3d_->resetMissionEffects();
+    if (std::getenv("D2K_TEST_RESTART"))
+        SDL_Log("Mission reset effects: 3D %d -> %d, 2D %d", oldParticles,
+                r3d_ ? r3d_->lastCinematicParticles() : 0, mapRenderer_->effectParticles());
+    firstLocalFrame_ = r3d_ && !cfg_.presetPreview && !net_ && !replay_;
     if (models3d_) models3d_->settle();  // Assemble: a loaded game's buildings stand finished
     if (world_->multiplayer()) world_->setViewSide(playerSide_);  // the viewer stays (multiplayer)
     else playerSide_ = world_->mySide();
     mapRenderer_->playerSide = playerSide_;
+    strikeAge_ = -1;
+    strikeCooldown_ = 0;
     cam_.x = meta.cameraX;
     cam_.y = meta.cameraY;
     if (meta.cameraZoom > 0.1f && settings_.enhanced()) cam_.zoom = meta.cameraZoom * ppp_;
@@ -1262,10 +1539,27 @@ void Session::applySave(const game::SaveMeta& meta, std::span<const std::uint8_t
     camSmooth_.reset();
     vmClock_ = -1;
     snapCamera_ = true;
+    radarAlerts_ = {};
     minimap_->reset(*world_, playerSide_);
     tickAccumulator_ = 0;
     messageLog_.clear();
+    for (const auto& msg : meta.messages)
+        if (msg.until > world_->gameTicks()) messageLog_.push_back({msg.text, msg.until});
     placingType_ = -1;
+    placingTurns_ = 0;
+    if (meta.hasView && !world_->multiplayer()) {
+        if (!cfg_.cameraYaw) camYaw_ = meta.yaw;
+        if (!cfg_.cameraTilt) {
+            camTilt_ = meta.tilt;
+            tiltAbsolute_ = meta.tiltAbsolute;
+        }
+        const auto q = world_->buildingQueue(playerSide_);
+        if (meta.placingType >= 0 && ((q.active && q.ready && q.type == meta.placingType) ||
+            game::directPlacement(*world_, playerSide_, meta.placingType))) {
+            placingType_ = meta.placingType;
+            placingTurns_ = meta.placingTurns;
+        }
+    }
     cursorMode_ = 0;
     endSeenAt_ = 0;
     leftDown_ = repairDrag_ = dragging_ = minimapDrag_ = false;
@@ -1293,16 +1587,25 @@ float Session::clampManualTilt(float t) const {
 // horizon with a limit on (Free: the camera's own range). Previews frame their own shots.
 float Session::maxShownTilt() const {
     if (cfg_.presetPreview) return render3d::Camera3D::kMaxTilt;
+    if (settings_.zoomLimit == Settings::ZoomLimit::Wider) return render3d::radians(62.f);
     return render::zoomLimitMaxTilt(static_cast<int>(settings_.zoomLimit), render3d::Camera3D::kMaxTilt);
 }
 
 // The tilt the 3D camera shows at `zoom` (view px per world px): the manual tilt, Tilt with zoom's curve, the caps
 // (as the pose in render() and Renderer3D::constrainPose).
-float Session::shownTiltAt(float zoom) const {
+float Session::shownTiltAt(float zoom, bool reference) const {
     float t = camTilt_;
     if (settings_.tiltWithZoom && !tiltAbsolute_)
         t += render3d::Camera3D::tiltForZoom(zoom / std::max(ppp_, 0.01f)) - render3d::Camera3D::kDefaultTilt;
     t = std::clamp(t, render3d::Camera3D::kMinTilt, maxShownTilt());
+    // Raise the elevation above the horizon by 20%. Apply once to the
+    // displayed angle, so a saved manual tilt never accumulates the offset.
+    if (!cfg_.presetPreview && !tiltAbsolute_) {
+        constexpr float vertical = render3d::kPi * 0.5f;
+        t = std::max(0.f, vertical - 1.20f * (vertical - t));
+        // Tilt is measured from vertical. Look five degrees closer to the horizon.
+        if (!reference) t = std::min(maxShownTilt(), t + render3d::radians(5.f));
+    }
     if (const render3d::Renderer3D* v = view3d()) {
         float yaw = camYaw_;
         v->constrainPose(yaw, t);
@@ -1312,11 +1615,10 @@ float Session::shownTiltAt(float zoom) const {
 
 // The smallest zoom the Zoom-out limit allows: the view (the visible battlefield, viewW_ x viewH_) shows at most the
 // limit's ground area (render/zoom_limit.hpp) - in 3D the camera's ground footprint at the tilt it would show there.
-// 0 = no limit (Free, Original graphics, previews). Never above the view's zoom-in end.
+// Even Free 3D has a physical height cap. Previews and classic graphics keep their own framing.
 float Session::zoomLimitMin() const {
     if (cfg_.presetPreview || classicUi() || viewW_ <= 0 || viewH_ <= 0) return 0.0f;
     const float area = render::zoomLimitArea(static_cast<int>(settings_.zoomLimit));
-    if (!(area > 0)) return 0.0f;
     const float vw = float(viewW_), vh = float(viewH_);
     if (!view3d()) return std::min(render::minZoomForArea(vw, vh, area), render::kMaxZoom2D * ppp_);
     // 3D: Tilt with zoom lowers the camera as it zooms in (a larger footprint): from the view's zoom-out end, step to
@@ -1324,11 +1626,33 @@ float Session::zoomLimitMin() const {
     const float halfFov = render3d::Camera3D::kFovY * 0.5f, hi = render::kMaxZoom3D * ppp_;
     float z = render::kMinZoom3D * ppp_;
     for (int i = 0; i < 8; ++i) {
-        const float n = std::min(hi, render::minZoomForArea3D(vw, vh, shownTiltAt(z), halfFov, area));
+        // The extra tilt must not force the wider camera back in.
+        float limitTilt = shownTiltAt(z, true);
+        if (settings_.zoomLimit == Settings::ZoomLimit::Wider)
+            limitTilt = std::min(limitTilt, render::zoomLimitMaxTilt(1, render3d::Camera3D::kMaxTilt));
+        const float n = std::min(hi, render::minZoomForArea3D(vw, vh, limitTilt, halfFov, area));
         if (n <= z * 1.0005f) break;
         z = n;
     }
-    return z;
+    // Camera3D::eyeAbove is proportional to cos(tilt)/zoom. Limit the eye
+    // height, not the whole zoom range. Account for the angle changing with
+    // zoom and leave the near end, scripted camera angles and previews alone.
+    if (tiltAbsolute_) return area > 0 ? z : 0.f;
+    // Measure the previous reachable height, including the area floor.
+    // Raising only the nominal cap would strand the view at that floor.
+    const float floorZoom = render::kMinZoom3D * ppp_;
+    const float priorCap = 0.80f * std::cos(shownTiltAt(z, true)) / z;
+    const float priorHeight = std::min(priorCap, std::cos(shownTiltAt(z)) / z);
+    const float ceiling = 1.20f * priorHeight;
+    float upper = std::min(hi, z / 0.80f);
+    z = floorZoom;
+    if (std::cos(shownTiltAt(z)) <= ceiling * z) return z;
+    for (int i = 0; i < 15; ++i) {
+        const float mid = (z + upper) * 0.5f;
+        if (std::cos(shownTiltAt(mid)) > ceiling * mid) z = mid;
+        else upper = mid;
+    }
+    return upper;
 }
 
 float Session::minZoom() const {
@@ -1448,7 +1772,7 @@ void Session::runTicks(int n) {
         }
     }
     for (int t = 0; t < n; ++t) {
-        world_->tick();
+        world_->tick(ruleTicksPerSecond());
         if (dump && every > 0 && (t + 1) % every == 0) dumpUnits(*world_, dump);
     }
     if (dump) {
@@ -1459,6 +1783,7 @@ void Session::runTicks(int n) {
     drive_.reset();
     camSmooth_.reset();
     vmClock_ = -1;
+    radarAlerts_ = {};
     minimap_->reset(*world_, playerSide_);
 }
 
@@ -1636,7 +1961,8 @@ void Session::syncModels() {
         if (!modelsJob_.valid()) {
             if (src == M::New && pack.empty()) SDL_Log("3D models: no model pack found (artpacks/<name>/models)");
             modelsJobKey_ = key;
-            r3d_->setModelHook(nullptr);  // billboards until the models are in
+            // A temporary sprite fallback must not reset the saved 3D camera.
+            r3d_->setModelHook(nullptr, src == M::New && !pack.empty());
             modelsJob_ = std::async(std::launch::async, [t = &data_->templates, c = &data_->colours, ma = &data_->modArt, rs,
                                                          ps1 = settings_.ps1Image, pack, overlay, previous,
                                                          want = render3d::ModelRenderer::wantedFor(data_->templates, *world_),
@@ -1818,12 +2144,16 @@ void Session::refreshBoxAnchor() {
     leftY_ = (leftWY_ - cam_.y) * cam_.zoom;
 }
 
+// Keep saved camera coordinates, wheel steps and tilt in logical zoom units.
+// Convert to the wider projection only at the 3D view boundary.
+static constexpr float kBattleCameraDistance = 1.69f * 1.20f * 0.90f * 1.30f;
+
 void Session::panView(float dx, float dy, bool keepSpeed) {
     if (view3d()) {
         const float yaw = view3d()->camera().pose().yaw, c = std::cos(yaw), s = std::sin(yaw);
         const float x = c * dx - s * dy, y = s * dx + c * dy;
-        dx = x;
-        dy = y;
+        dx = x * kBattleCameraDistance;
+        dy = y * kBattleCameraDistance;
         // Slide along a map edge at the asked speed (issue #19): the clamp below only ever removes the blocked axis.
         render::PanRange rx, ry;
         camera3dCentreRange(rx, ry);
@@ -1832,6 +2162,8 @@ void Session::panView(float dx, float dy, bool keepSpeed) {
     }
     cam_.x += dx;
     cam_.y += dy;
+    if ((dx || dy) && !minimapDrag_ && minimap_ && !classicUi())
+        minimap_->followCamera(cam_.x + viewW_ / (2 * cam_.zoom), cam_.y + viewH_ / (2 * cam_.zoom));
 }
 
 // The map's four corners projected to the screen: their bounding box (view pixels); false when one is not visible
@@ -1849,11 +2181,8 @@ bool Session::mapScreenBox3d(float& minx, float& maxx, float& miny, float& maxy)
     return true;
 }
 
-// The 3D view centre's allowed range per world axis (see update()): the view's half extent turned with the yaw
-// stays inside the map (+ the surround margin); a map smaller than the view is centred (lo == hi).
+// Shared by minimap jumps, edge scrolling and the per-frame clamp.
 void Session::camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) const {
-    const float c = std::cos(camYaw_), sn = std::sin(camYaw_), hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
-    const float ex = hw * c * c + hh * sn * sn, ey = hh * c * c + hw * sn * sn;
     const float mapW = data_->scenario.width * 32.0f, mapH = data_->scenario.height * 32.0f;
     float m = surroundWanted() ? kSurroundScroll : 0.0f;
     if (const char* e = std::getenv("D2K_CAM_MARGIN")) m = std::atof(e) * 32.0f;  // (check: scroll further past the edge, for clips)
@@ -1863,13 +2192,13 @@ void Session::camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) co
     const bool freeFar = settings_.sandstormShroud() && !std::getenv("D2K_SANDSTORM_OFF");
     float bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
     const bool fits = freeFar && mapScreenBox3d(bx0, bx1, by0, by1) && bx1 - bx0 <= viewW_ && by1 - by0 <= viewH_;
-    auto axis = [&](float map, float e) {
-        if (fits) return render::PanRange{-1e7f, 1e7f};
-        if (e * 2 < map + 2 * m) return render::PanRange{e - m, map - e + m};
-        return render::PanRange{map / 2, map / 2};
-    };
-    rx = axis(mapW, ex);
-    ry = axis(mapH, ey);
+    if (fits) {
+        rx = ry = render::PanRange{-1e7f, 1e7f};
+        return;
+    }
+    const float projectionZoom = cfg_.presetPreview ? cam_.zoom : cam_.zoom / kBattleCameraDistance;
+    render3d::panLimits(mapW, mapH, viewW_, viewH_, drawW_, cam_.zoom, projectionZoom,
+                        camYaw_, shownTiltAt(cam_.zoom), m, rx, ry);
 }
 
 bool Session::unitInScreenBox(const game::Unit& u, float x0, float y0, float x1, float y1) const {
@@ -2363,10 +2692,11 @@ void Session::playDropInSounds(const game::World& world, const render::Effects& 
 std::pair<int, int> Session::placementTile(float sx, float sy) const {
     float wx = 0, wy = 0;
     screenToWorld(sx, sy, wx, wy, false);
-    const auto& t = data_->templates.bin.buildings[std::max(0, placingType_)];
+    const auto& t = world_->placementTemplate(std::max(0, placingType_), placingType_ < 0 ? 0 : placingTurns_);
     if (t.specialBehavior == game::building_behaviour::kConcrete) return {int(wx) / 32, int(wy) / 32};
     const int fw = std::max(1, t.artWidth / 32), fh = std::max(1, t.artHeight / 32);
-    return {int(wx) / 32 - (fw - 1) / 2, int(wy) / 32 - (fh - 1) / 2};
+    const int top = world_->buildTopRow() ? 0 : 1;
+    return {int(wx) / 32 - (fw - 1) / 2, std::max(top, int(wy) / 32 - (fh - 1) / 2)};
 }
 
 // Picking / box selection with the units where they are drawn (Session::pickDrawn), for one call.
@@ -2391,18 +2721,16 @@ void Session::selectInRect(float x0, float y0, float x1, float y1, bool additive
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
     const bool click = (x1 - x0) < 4 && (y1 - y0) < 4;
-    // "Box select harvesters: No" (Settings::boxSelectHarvesters; not original): a box with other units in it leaves the
-    // harvesters / MCVs out (render/selection.hpp skipEconomyUnits). Only this (Modern) box: Original controls use
-    // originalBoxSelect.
-    const bool skipEconomy = !click && !settings_.boxSelectHarvesters;
+    if (click && additive) clearGroupedHarvesters();
     if (view3d() && !click) {  // 3D: the box is a screen rectangle, not a world one
         if (!additive) deselectAll();
         auto& me3 = world_->sides()[playerSide_];
         std::vector<int> boxed;
         for (int i = me3.firstUnit; i != -1; i = me3.nextObject(i))
-            if (render::unitSelectable(*world_, me3.units[i]) && unitInScreenBox(me3.units[i], x0, y0, x1, y1)) boxed.push_back(i);
-        render::skipEconomyUnits(*world_, playerSide_, boxed, skipEconomy);
+            if (render::unitSelectable(*world_, me3.units[i]) &&
+                unitInScreenBox(me3.units[i], x0, y0, x1, y1)) boxed.push_back(i);
         for (int i : boxed) me3.units[i].selected = true;
+        if (!settings_.boxSelectHarvesters) render::filterBoxHarvesters(*world_, playerSide_);
         return;
     }
     if (view3d()) {  // 3D click: the picked world point as a tiny box
@@ -2422,8 +2750,26 @@ void Session::selectInRect(float x0, float y0, float x1, float y1, bool additive
     auto& me = world_->sides()[playerSide_];
     if (!additive) deselectAll();
     // Own selectable units only: never a carryall / frigate / ornithopter, a carried or dead one (render/selection.hpp).
-    const bool any = render::selectUnitsInWorldBox(*world_, playerSide_, wx0, wy0, wx1, wy1, click, skipEconomy,
+    const bool any = render::selectUnitsInWorldBox(*world_, playerSide_, wx0, wy0, wx1, wy1, click, false,
                                                    click ? render::PanelCorner{} : panelWorldCorner());
+    if (!click) {
+        if (!settings_.boxSelectHarvesters) render::filterBoxHarvesters(*world_, playerSide_);
+    } else if (any && additive && !settings_.boxSelectHarvesters) {
+        // Shift-click on a harvester picks that vehicle alone.
+        for (int i = me.firstUnit; i != -1; i = me.nextObject(i)) {
+            if (!me.units[i].selected || !clickOnlyHarvester(me.units[i])) continue;
+            deselectAll();
+            me.units[i].selected = true;
+            break;
+        }
+    }
+    if (click && any && !additive) {
+        for (int i = me.firstUnit; i >= 0; i = me.nextObject(i))
+            if (me.units[i].selected) {
+                game::InfantrySquads::select(*world_, me.units[i]);
+                break;
+            }
+    }
     if (click && !any) {
         // Clicked no unit: select an own building on that tile (GetBuildingOnTile_0).
         int bs = -1, bi = -1;
@@ -2440,6 +2786,18 @@ void Session::selectInRect(float x0, float y0, float x1, float y1, bool additive
             else if (bs >= 0) world_->sides()[bs].buildings[bi].selected = true;
         }
     }
+}
+
+bool Session::clickOnlyHarvester(const game::Unit& u) const {
+    return !settings_.boxSelectHarvesters && u.type >= 0 &&
+           world_->unitTemplate(u).specialBehavior == game::behaviour::kHarvester;
+}
+
+void Session::clearGroupedHarvesters() {
+    if (settings_.boxSelectHarvesters) return;
+    auto& me = world_->sides()[playerSide_];
+    for (int i = me.firstUnit; i != -1; i = me.nextObject(i))
+        if (me.units[i].selected && clickOnlyHarvester(me.units[i])) me.units[i].selected = false;
 }
 
 // DeselectAllForAllSides: other sides' objects can be selected for viewing too.
@@ -2460,7 +2818,7 @@ bool Session::anyUnitSelected() const {
 // SelectAllUnitsInArea 0x4a5ae0: own units whose pixel position lies strictly inside the box
 // (not carried/flying 0x140, not still leaving a factory, not state 0x11). Only when there is
 // at least one does it replace the selection. Shift adds instead (not original).
-bool Session::originalBoxSelect(float x0, float y0, float x1, float y1, bool additive, bool skipEconomy) {
+bool Session::originalBoxSelect(float x0, float y0, float x1, float y1, bool additive) {
     const DrawnScope drawn(*this);
     const int wx0 = int(cam_.x + std::min(x0, x1) / cam_.zoom), wx1 = int(cam_.x + std::max(x0, x1) / cam_.zoom);
     const int wy0 = int(cam_.y + std::min(y0, y1) / cam_.zoom), wy1 = int(cam_.y + std::max(y0, y1) / cam_.zoom);
@@ -2479,8 +2837,8 @@ bool Session::originalBoxSelect(float x0, float y0, float x1, float y1, bool add
         if (inBox(me.units[i])) boxed.push_back(i);
     if (boxed.empty()) return false;
     if (!additive) deselectAll();
-    render::skipEconomyUnits(*world_, playerSide_, boxed, skipEconomy);  // (not original; off with the default "Yes")
     for (int i : boxed) me.units[i].selected = true;
+    if (!settings_.boxSelectHarvesters) render::filterBoxHarvesters(*world_, playerSide_);
     return true;
 }
 
@@ -2509,7 +2867,9 @@ static bool deployable(const game::World& world, int side, int unitIndex) {
 
 // (The gamepad's Original clicks do not change the key table: only touch and the mouse scheme do.)
 KeyContext Session::keyContext() const {
-    return {!(touchInput_ || settings_.controls == Settings::Controls::Original), view3d() != nullptr, &settings_.keys};
+    const bool modern = !touchInput_ && settings_.controls != Settings::Controls::Original;
+    const bool threeD = view3d() != nullptr;
+    return {modern, threeD, &battlefieldKeys(settings_.keys, modern, threeD)};
 }
 
 // The hotkeys' camera helpers. The original places the view in whole pixels (BattleFieldPos); glideViewOn is a cut
@@ -2562,7 +2922,7 @@ void Session::selectNextUnit() {
     auto& me = world_->sides()[playerSide_];
     auto eligible = [&](const game::Unit& u) {  // not leaving a building / dead / hidden (0x140)
         return u.state != game::UnitState::LeavingBuilding && u.state != game::UnitState::Dead && !(u.flags & 0x140) &&
-               !render::unitNeverSelectable(*world_, u);
+               !render::unitNeverSelectable(*world_, u) && !clickOnlyHarvester(u);
     };
     int cur = -1;  // the first selected unit in list order
     for (int i = me.firstUnit; i != -1 && cur < 0; i = me.nextObject(i))
@@ -2657,7 +3017,7 @@ bool Session::doHotkey(KeyAction a) {
     case KeyAction::ResetCamera:  // 3D: north up, default tilt
         if (view3d()) {
             camYaw_ = std::round(camYaw_ / (2 * render3d::kPi)) * 2 * render3d::kPi;
-            camTilt_ = render3d::Camera3D::kDefaultTilt;
+            camTilt_ = render3d::Camera3D::kDefaultTilt + kBattleTiltOffset;
         }
         return true;
     default: return false;
@@ -2667,7 +3027,36 @@ bool Session::doHotkey(KeyAction a) {
 // Left click on the battlefield in the original scheme (HandleBattlefieldClick 0x4433a0, mode 0,
 // left button released; re/notes/timing.md §Input). Ctrl = force attack, Shift = toggle an own
 // unit in the selection.
+// A click on the scenery outside the board is always a movement order.
+// Never attack an incidental unit or building at the clamped coordinates.
+bool Session::moveToMapEdge(float sx, float sy) {
+    if (!anyUnitSelected() || cursorMode_ || placingType_ >= 0) return false;
+    float x, y;
+    if (view3d() && view3d()->ready()) {
+        if (!view3d()->outsidePoint(sx, sy, x, y) && !view3d()->screenToGround(sx, sy, x, y)) {
+            render3d::Vec3 origin, dir;
+            view3d()->camera().ray(sx, sy, origin, dir);
+            if (dir.y >= -.0001f) return false;
+            x = origin.x - origin.y * dir.x / dir.y;
+            y = origin.z - origin.y * dir.z / dir.y;
+        }
+    } else screenToWorld(sx, sy, x, y, false);
+    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    const int w = world_->width(), h = world_->height();
+    if (x >= 0 && y >= 0 && x < w * 32 && y < h * 32) return false;
+    const int tx = int(std::clamp(x, 0.f, w * 32.f - 1)) / 32;
+    const int ty = int(std::clamp(y, 0.f, h * 32.f - 1)) / 32;
+    const auto from = queueOrdersFrom();
+    for (int i : world_->orderGroup(playerSide_)) world_->orderMove(playerSide_, i, tx, ty);
+    queueOrdersEnd(from, shiftQueueHeld());
+    attackMoveArmed_ = false;
+    orderFeedback(Feedback::Move, tx * 32 + 16, ty * 32 + 16);
+    unitResponse(true);
+    return true;
+}
+
 void Session::originalLeftClick(float sx, float sy) {
+    if (moveToMapEdge(sx, sy)) return;
     game::World& world = *world_;
     const int side = playerSide_;
     auto& me = world.sides()[side];
@@ -2683,7 +3072,7 @@ void Session::originalLeftClick(float sx, float sy) {
     // World::smartOrder = the order part of 0x4433a0 (units, or a selected own turret when no
     // units are selected). Unit orders play the unit response; turret orders are silent.
     auto order = [&] {
-        const game::SmartOrder r = world.smartOrder(side, wx, wy, ctrl, alt);
+        const game::SmartOrder r = world.smartOrder(side, wx, wy, ctrl, alt, fogOfWarOn());
         logOrder("left click", r, wx, wy);
         if (r == game::SmartOrder::Move || r == game::SmartOrder::AttackUnit || r == game::SmartOrder::AttackBuilding ||
             r == game::SmartOrder::AttackTile)
@@ -2714,6 +3103,11 @@ void Session::originalLeftClick(float sx, float sy) {
     if (const game::Unit* u = world.unitAt(wx, wy, us, ui); u && !(u->flags & game::unit_flags::kExcluded)) {
         if (us == side && !ctrl) {
             game::Unit& own = me.units[ui];
+            if (!alt && !shift && world.canGuardHarvester(side,own) && order()==game::SmartOrder::Perimeter) {
+                unitResponse(true);
+                orderFeedback(Feedback::Move,fx,fy);
+                return;
+            }
             // Not original (owner 2026-11-26): Alt + click on own infantry with units selected moves them onto that
             // cell, so a soldier joins a group of 1..4 (the original's click only selects there and ignores Alt -
             // re/notes/movement.md §4.3; the move itself is the original's: CanUnitUseSquare lets own infantry join
@@ -2724,7 +3118,8 @@ void Session::originalLeftClick(float sx, float sy) {
                 orderFeedback(Feedback::Move, fx, fy);
                 return;
             }
-            if (shift) {  // SelectUnit(.., toggle)
+            if (shift) clearGroupedHarvesters();
+            if (shift && !clickOnlyHarvester(own)) {  // SelectUnit(.., toggle)
                 own.selected = !own.selected;
             } else if (own.selected && deployable(world, side, ui)) {  // second click on a selected deployer (MCV, Devastator, thumper, saboteur)
                 world.orderDeploy(side, ui);  // an MCV with no room says CANTDEPLOY (cursor 13 in the original)
@@ -2732,6 +3127,7 @@ void Session::originalLeftClick(float sx, float sy) {
             } else {  // SelectUnit(.., 0): deselect everything, select this one
                 deselectAll();
                 own.selected = true;
+                game::InfantrySquads::select(world, own);
             }
             unitResponse(false);
             return;
@@ -2884,7 +3280,7 @@ bool Session::attackMoveClick(float wx, float wy) {
                     !(u->flags & game::unit_flags::kCloaked);
         if (!enemy && world.buildingAt(tx, ty, os, oi)) enemy = os != side && world.diplomacy(side, os) != 0;
         if (enemy) {
-            const game::SmartOrder r = world.smartOrder(side, int(wx), int(wy), false, false);
+            const game::SmartOrder r = world.smartOrder(side, int(wx), int(wy), false, false, fogOfWarOn());
             logOrder("attack-move click", r, int(wx), int(wy));
             if (r == game::SmartOrder::AttackUnit || r == game::SmartOrder::TurretAttackUnit)
                 orderFeedback(Feedback::AttackUnit, wx, wy, os, oi);
@@ -2930,13 +3326,14 @@ bool Session::minimapOrder(float wx, float wy, bool smart) {
         !fogHidesAt(int(cx), int(cy))) {
         const SDL_Keymod mod = SDL_GetModState();
         game::SmartOrder r =
-            world.smartOrder(side, int(cx), int(cy), (mod & SDL_KMOD_CTRL) != 0, (mod & SDL_KMOD_ALT) != 0);
+            world.smartOrder(side, int(cx), int(cy), (mod & SDL_KMOD_CTRL) != 0, (mod & SDL_KMOD_ALT) != 0, fogOfWarOn());
         if (r == game::SmartOrder::Friendly) {
             for (int i : world.orderGroup(side)) world.orderMove(side, i, tx, ty);
             r = game::SmartOrder::Move;
         }
         int ts = -1, ti = -1;
         switch (r) {
+        case game::SmartOrder::Perimeter:
         case game::SmartOrder::Move: orderFeedback(Feedback::RadarMove, cx, cy); break;
         case game::SmartOrder::AttackTile: if (!mapRenderer_->classicSelection) orderFeedback_.addMove(cx, cy, true); break;
         case game::SmartOrder::AttackUnit:
@@ -2987,7 +3384,10 @@ bool Session::minimapPoint(float sx, float sy, float& wx, float& wy) const {
 bool Session::centreFromMinimap(float sx, float sy) {
     float wx = 0, wy = 0;
     if (!minimapPoint(sx, sy, wx, wy)) return false;
-    glideViewOn(wx, wy);
+    if (minimapDrag_) {
+        camSmooth_.cancelGlide();
+        centreViewOn(wx, wy);
+    } else glideViewOn(wx, wy);
     return true;
 }
 
@@ -3177,13 +3577,13 @@ SDL_FRect Session::productionFootprint(const game::Building& b) {
 void Session::drawProductionMenu() {
     const auto& w = *world_;
     const bool field = fieldOrders();
-    if (!settings_.desktopSidebar() || !settings_.showProductionMenu(w.factoryQueues()) || cfg_.presetPreview ||
+    if (!settings_.desktopSidebar() || cfg_.presetPreview ||
         rallyArmed_ || attackMoveActive() ||
         cursorMode_ != 0 || placingType_ >= 0 || touchPlacing() || padSidebar_ || leftDown_ || middleDrag_ ||
         sidebar_->drawerOpen() || (cheatMenu_ && cheatMenu_->placing())) return productionMenu_.hide();
     const auto* pinned = field ? producers_.find(producers_.open.id) : nullptr;
     const int id = pinned ? pinned->site.id : render::selectedSite(w, playerSide_, field);
-    if (id < 0 || (!pinned && anyUnitSelected())) return productionMenu_.hide();
+    if (id < 0 || (!pinned && anyUnitSelected()) || !settings_.showProductionMenu(game::privateLine(w, playerSide_, id))) return productionMenu_.hide();
     const float pad = std::max(5.f, skin_->px(4));
     float top = std::max(command_->topBarH(), sidebar_->fieldBottom()) + pad;
     if (settings_.activeProducerDock() == Settings::ProducerDock::Credits && !producers_.tiles.empty()) {
@@ -3307,6 +3707,8 @@ bool Session::overUi(float x, float y) const {
         const SDL_FPoint p{x, y};
         return hud_->contains(x, y) || hud_->inDrawer(x, y) || SDL_PointInRectFloat(&p, &minimapArea_) || radarToolAt(x, y) >= 0;
     }
+    if (fieldHud_.inside(lab_.panel,x,y) || fieldHud_.inside(lab_.alert,x,y)) return true;
+    if (fieldHudEnabled() && fieldHud_.inside(fieldHud_.panel, x, y)) return true;
     return x >= mapInputWidth() || command_->contains(x, y) || sidebar_->contains(x, y) || productionMenu_.contains(x, y) ||
            fieldHintHit(x, y) ||
            (fieldOrders() && producers_.contains(x, y));
@@ -3316,11 +3718,15 @@ bool Session::overUi(float x, float y) const {
 // player's own table - the UI never changes simulated World state outside the order stream.
 void Session::controlGroup(int grp, bool assign, bool add) {
     if (assign) {
+        const auto& me = world_->sides()[playerSide_];
+        for (int i = me.firstUnit; i != -1; i = me.nextObject(i))
+            if (me.units[i].selected && clickOnlyHarvester(me.units[i])) return;
         groups_.assign(*world_, playerSide_, grp);
         return;
     }
     if (!add) deselectAll();  // also another side's object being viewed (add: Shift+N keeps the selection)
     groups_.select(*world_, playerSide_, grp, add);
+    clearGroupedHarvesters();  // Also for groups saved before the option changed.
 }
 
 // Original UI input (HandleBattlefieldClick 0x4433a0): clicks outside the battlefield go to the
@@ -3337,20 +3743,11 @@ bool Session::handleClassicEvent(SDL_Event& e) {
         if (!classic_->inBattlefield(x, y)) {
             if (ended) return true;
             if (e.button.button == SDL_BUTTON_RIGHT) placingType_ = -1;
-            // Modern controls on the original radar: left = camera (also with units selected), right =
-            // order there (minimapOrder smart). Original controls: the original's radar (left with units
-            // selected = move there, else centre the view; right = deselect), in ClassicSidebar.
+            // Left drag always navigates, even with a selection or attack-move armed.
             int rwx = 0, rwy = 0;
-            if (!originalControls() && classic_->radarToWorld(x, y, world, playerSide_, rwx, rwy)) {
-                // (Minimap without radar: Navigate - radar off: the camera only, no orders.)
-                if (e.button.button == SDL_BUTTON_RIGHT) {
+            if (classic_->radarToWorld(x, y, world, playerSide_, rwx, rwy)) {
+                if (e.button.button == SDL_BUTTON_RIGHT && (!originalControls() || attackMoveActive())) {
                     if (radarOn()) minimapOrder(rwx + 16.0f, rwy + 16.0f, true);
-                    return true;
-                }
-                // (Attack-move confirm: Right click - the right click above gives it; the left click stays the camera.)
-                if (e.button.button == SDL_BUTTON_LEFT && radarOn() && attackMoveActive() && !attackMoveOnRight() &&
-                    anyUnitSelected()) {
-                    minimapOrder(rwx + 16.0f, rwy + 16.0f, false);  // attack-move (not original)
                     return true;
                 }
                 if (e.button.button == SDL_BUTTON_LEFT) {
@@ -3408,6 +3805,13 @@ bool Session::buildingIconClick(int type, bool cancel, BuildInput input) {
     auto& w = *world_;
     const int side = playerSide_;
     const auto q = w.buildingQueue(side);
+    if (!cancel && game::directPlacement(w, side, type)) {
+        if (!game::canAffordPlacement(w, side, type)) { mentatSpeech("LOWMONEY", true); return false; }
+        placingType_ = lastBuildType_ = type;
+        lastBuildBuilding_ = true;
+        placingTurns_ = cursorMode_ = 0;
+        return true;
+    }
     const int waiting = w.buildingCountQueued(side, type);
     const auto click = input.yard(ruleExtendedQueue(), cancel, q.active && q.type == type && q.onHold, waiting > 0);
     bool ordered = false;
@@ -3439,7 +3843,7 @@ void Session::unitIconClick(int type, bool cancel, int target, BuildInput input)
     game::World& world = *world_;
     const int side = playerSide_;
     // Encode the local selection here. Other peers consume only the resulting building ID.
-    if (target != game::kNoIndex && (!world.factoryQueues() || !world.canProduceAt(side, type, target))) return;
+    if (target != game::kNoIndex && (!game::privateLine(world, side, target) || !world.canProduceAt(side, type, target))) return;
     const int factory = target != game::kNoIndex ? target : world.selectedProducer(side, type);
     if (!cancel) {
         lastBuildType_ = type;
@@ -3487,7 +3891,7 @@ void Session::sidebarAction(const render::SidebarAction& act, int target, BuildI
     switch (act.kind) {
     case A::BuildBuilding: buildingIconClick(act.type, false, input); break;
     case A::CancelBuilding: buildingIconClick(act.type, true, input); break;
-    case A::BeginPlacement: placingType_ = act.type; cursorMode_ = 0; break;
+    case A::BeginPlacement: placingTurns_ = 0; placingType_ = act.type; cursorMode_ = 0; break;
     case A::BuildUnit: unitIconClick(act.type, false, target, input); break;
     case A::CancelUnit: unitIconClick(act.type, true, target, input); break;
     case A::SpecialWeapon: world.orderSpecialWeapon(side, act.type); break;
@@ -3520,7 +3924,7 @@ void Session::classicAction(const render::ClassicAction& a, BuildInput input) {
     switch (a.kind) {
     case A::BuildBuilding: buildingIconClick(a.type, false, input); break;
     case A::CancelBuilding: buildingIconClick(a.type, true, input); break;
-    case A::BeginPlacement: placingType_ = a.type; cursorMode_ = 0; break;
+    case A::BeginPlacement: placingTurns_ = 0; placingType_ = a.type; cursorMode_ = 0; break;
     case A::BuildUnit: unitIconClick(a.type, false, game::kNoIndex, input); break;
     case A::CancelUnit: unitIconClick(a.type, true, game::kNoIndex, input); break;
     case A::SpecialWeapon: world.orderSpecialWeapon(side, a.type); break;
@@ -3610,13 +4014,32 @@ void Session::commandAction(const render::CommandAction& ca) {
     const int side = playerSide_;
     switch (ca.kind) {
     case C::Options: setPaused(true); return;
+    case C::Briefing:
+        if (hasBriefing()) {
+            setPaused(true);
+            openBriefing();
+            briefingFromHud_ = true;
+        }
+        return;
     case C::RepairMode: cursorMode_ = cursorMode_ == 2 ? 0 : 2; placingType_ = -1; break;
     case C::RepairBuildings: repairGroup(game::RepairGroup::Buildings); break;
     case C::RepairVehicles: repairGroup(game::RepairGroup::Vehicles); break;
     case C::SellMode: cursorMode_ = cursorMode_ == 3 ? 0 : 3; placingType_ = -1; break;
     // 0x4433a0: the mentat confirms guard / retreat (QueueAudioToPlay flag 0), no unit voice.
     case C::Guard: if (world.orderGuardSelected(side)) mentatSpeech("GUARDING", false); break;
-    case C::Retreat: if (world.orderRetreatSelected(side)) mentatSpeech("RETREAT", false); break;
+    case C::AttackAll: {
+        const int count = world.orderAttackAll(side, fogOfWarOn());
+        const std::string msg = count < 0 ? render::tr("Select combat units") :
+                                count == 0 ? render::tr("No nearby targets") : render::trf("Attacking units: %d", count);
+        messageLog_.push_back({msg, world.gameTicks() + 65});
+        if (count > 0) {
+            attackMoveArmed_ = false;
+            cursorMode_ = 0;
+            placingType_ = -1;
+            unitResponse(true);
+        }
+        break;
+    }
     case C::Upgrade: sidebar_->showUpgrades(true); break;
     case C::Starport: sidebar_->showStarport(true); break;
     case C::GiveUnits: if (ca.recipient == transferTarget(false)) giveSelectedTo(ca.recipient); break;
@@ -3627,7 +4050,17 @@ void Session::commandAction(const render::CommandAction& ca) {
     if (fieldOrders() && ca.kind != C::Upgrade && ca.kind != C::Starport) sidebar_->closeDrawer();
 }
 
+#include "platform/field_hud.inc"
+#include "platform/lab88.inc"
+
 void Session::handleEvent(const SDL_Event& ev) {
+    // Keep the displayed pose on takeover: clicks still hit what the player saw.
+    if (strikeAge_ >= 0 && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        ev.type == SDL_EVENT_MOUSE_WHEEL || ev.type == SDL_EVENT_FINGER_DOWN ||
+        ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_WINDOW_RESIZED)) {
+        strikeAge_ = -1;
+        camSmooth_.reset();
+    }
     if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) cancelRadarDrag();
     if (keyCaptureActive() && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP)) return;  // the key is the page's
     if (net_ && handleChatEvent(ev)) {
@@ -3682,15 +4115,169 @@ void Session::handleEvent(const SDL_Event& ev) {
         toggleTacticalPause();
         return;
     }
+    // Shift+F1..F6 are local economic orders. Consume key repeats before
+    // either UI's normal F-key handler (groups, camera bookmarks).
+    if (!net_ && !replay_ && !mpGame() && myEndState() == game::GameEnd::None &&
+        ev.type == SDL_EVENT_KEY_DOWN && (ev.key.mod & SDL_KMOD_SHIFT) &&
+        !(ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) &&
+        ev.key.scancode >= SDL_SCANCODE_F1 && ev.key.scancode <= SDL_SCANCODE_F6) {
+        if (ev.key.repeat) return;
+        using Cmd = game::World::BaseCommand;
+        const auto cmd = static_cast<Cmd>(ev.key.scancode - SDL_SCANCODE_F1);
+        int tx = -1, ty = -1;
+        if (cmd == Cmd::SpiceField && inMapColumn(mouseX_,mouseY_) && mouseY_ >= 0 &&
+            mouseY_ < viewH_ && !beyondMap(mouseX_,mouseY_)) {
+            float x, y;
+            screenToWorld(mouseX_, mouseY_, x, y, false);
+            tx = int(x) >> 5;
+            ty = int(y) >> 5;
+        }
+        const int status = world_->baseCommand(cmd, tx, ty);
+        const bool uk = (settings_.languageText.empty() ? settings_.language : settings_.languageText) == "uk";
+        const auto label = [&](const char* ua, const char* en) { return std::string(uk ? ua : en); };
+        const auto toggle = status ? label(" увімкнено", " on") : label(" вимкнено", " off");
+        std::string text;
+        switch (cmd) {
+        case Cmd::AutoRepair: text = label("Авторемонт нижче 70%", "Auto repair below 70%") + toggle; break;
+        case Cmd::Reserve: text = label("Резерв 1 000", "Reserve 1,000") + toggle; break;
+        case Cmd::DefencePower: text = label("Пріоритет оборони", "Defence power priority") + toggle; break;
+        case Cmd::SpiceField:
+            text = status < 0 ? label("Виберіть завод і наведіть курсор на спайс", "Select a refinery and point at spice") :
+                   status ? label("Поле спайсу призначено", "Spice field assigned") :
+                            label("Автоматичний пошук спайсу", "Automatic spice search");
+            break;
+        case Cmd::MaintainSelection:
+            text = status < 0 ? label("Виберіть юнітів, яких можна виробляти", "Select trainable units") :
+                               label("Підтримувати чисельність ", "Maintain strength ") + std::to_string(status);
+            break;
+        case Cmd::ClearStrength: text = label("Поповнення вимкнено", "Replacements off"); break;
+        }
+        messageLog_.push_back({text, world_->gameTicks() + 90});
+        return;
+    }
+    // A physical R works with Ukrainian and Latin keyboard layouts.
+    // Consume repeats too so holding the key cannot issue Retreat.
+    if (placingType_ >= 0 && ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_R &&
+        !(ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_ALT))) {
+        if (!ev.key.repeat && !mpGame() && view3d() && models3d_ && models3d_->active() &&
+            models3d_->hasBuildingModel(placingType_) &&
+            game::rotatable(data_->templates.bin.buildings[placingType_]))
+            placingTurns_ = (placingTurns_ + ((ev.key.mod & SDL_KMOD_SHIFT) ? 3 : 1)) & 3;
+        return;
+    }
     SDL_Event e = ev;
     if (classicUi()) toGameEvent(e);
     if (classicUi() && handleClassicEvent(e)) return;
     game::World& world = *world_;
     const int side = playerSide_;
     const bool ended = myEndState() != game::GameEnd::None;
+    if (!classicUi() && handleLab(e)) return;
+    if (!classicUi() && handleFieldHud(e)) return;
     if (!ended && !classicUi() && handleRadarEvent(e)) return;
     switch (e.type) {
     case SDL_EVENT_KEY_DOWN:
+        if (e.key.key == SDLK_ESCAPE && sectorX_ >= 0) {
+            sectorX_ = sectorY_ = -1;
+            break;
+        }
+        if (!ended && !net_ && !replay_ && !mpGame() && !cheatsOpen_ && placingType_ < 0 &&
+            (e.key.mod & SDL_KMOD_CTRL) && (e.key.mod & SDL_KMOD_SHIFT) &&
+            !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+            using T = game::World::Tactic;
+            struct Binding { SDL_Scancode key; T mode; const char* en; const char* uk; };
+            static constexpr Binding commands[] = {
+                {SDL_SCANCODE_Q,T::Line,"Line","Лінія"},
+                {SDL_SCANCODE_W,T::Wedge,"Wedge","Клин"},
+                {SDL_SCANCODE_E,T::Column,"Column","Колона"},
+                {SDL_SCANCODE_R,T::Disperse,"Disperse","Розосередження"},
+                {SDL_SCANCODE_H,T::Escort,"Harvester escort","Супровід харвестера"},
+                {SDL_SCANCODE_Z,T::Sector,"Defend area","Оборона території"},
+                {SDL_SCANCODE_B,T::Reverse,"Reverse","Відхід заднім ходом"},
+                {SDL_SCANCODE_V,T::Ambush,"Ambush","Засідка"}
+            };
+            for (const auto& cmd : commands) if (cmd.key == e.key.scancode) {
+                if (e.key.repeat) return;
+                const bool uk = (settings_.languageText.empty() ? settings_.language : settings_.languageText) == "uk";
+                auto notice = [&](std::string s) { messageLog_.push_back({std::move(s), world.gameTicks()+150}); };
+                float wx = 0, wy = 0;
+                if (cmd.mode != T::Ambush) {
+                    if (!inMapColumn(mouseX_,mouseY_) || mouseY_ < 0 || mouseY_ >= viewH_ || overUi(mouseX_,mouseY_))
+                        return;
+                    screenToWorld(mouseX_,mouseY_,wx,wy,cmd.mode == T::Escort);
+                }
+                const int x = int(wx)/32, y = int(wy)/32;
+                if (wx < 0 || wy < 0 || !world.inBounds(x,y)) return;
+                if (cmd.mode == T::Sector && sectorX_ < 0) {
+                    sectorX_ = x; sectorY_ = y;
+                    notice(uk ? "Ctrl+Shift+Z на протилежному куті · Esc скасувати" :
+                                "Ctrl+Shift+Z at opposite corner · Esc cancels");
+                    return;
+                }
+                const int n = world.orderTactic(side,cmd.mode,x,y,sectorX_,sectorY_);
+                sectorX_ = sectorY_ = -1;
+                if (!n) {
+                    if (cmd.mode == T::Escort)
+                        notice(uk ? "Виберіть охорону й наведіть на свій харвестер" : "Select escorts and point at your harvester");
+                    else if (cmd.mode == T::Reverse)
+                        notice(uk ? "Виберіть техніку з поворотною баштою" : "Select vehicles with rotating turrets");
+                    else notice(render::tr("Select combat units"));
+                    return;
+                }
+                notice(std::string(uk ? cmd.uk : cmd.en) + " · " + std::to_string(n));
+                if (cmd.mode != T::Ambush) orderFeedback(Feedback::Move,wx,wy);
+                attackMoveArmed_ = rallyArmed_ = false;
+                cursorMode_ = 0;
+                unitResponse(true);
+                return;
+            }
+        }
+        if (e.key.scancode == SDL_SCANCODE_DELETE) {
+            if (e.key.repeat || ended || tacticalPaused_ || mpGame() || net_ || replayPlayer_ || replay_ ||
+                placingType_ >= 0 || cursorMode_ || cheatsOpen_ || side < 0 || side >= game::kMaxSides ||
+                side != world.mySide() || (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_ALT))) return;
+            auto& own = world.sides()[side];
+            std::vector<int> troops, structures;
+            for (int i = own.firstUnit; i >= 0; i = own.nextObject(i)) {
+                const auto& u = own.units[i];
+                if (u.selected && u.alive && u.side == side && u.health > 0 && u.state != game::UnitState::Dead)
+                    troops.push_back(i);
+            }
+            for (int i = own.firstBuilding; i >= 0; i = own.nextObject(i)) {
+                const auto& b = own.buildings[i];
+                if (b.selected && b.alive && b.side == side && b.health > 0 && b.state != 17 &&
+                    !(b.flags & (game::building_flags::kSelling | game::building_flags::kSold)))
+                    structures.push_back(i);
+            }
+            const auto count = troops.size() + structures.size();
+            if (count > 1) {
+                const auto question = std::string("Знищити вибрані власні об’єкти (") + std::to_string(count) + ")?";
+                const SDL_MessageBoxButtonData buttons[] = {
+                    {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Скасувати"},
+                    {0, 1, "Знищити"}};
+                const SDL_MessageBoxData dlg{SDL_MESSAGEBOX_WARNING, SDL_GetKeyboardFocus(), "OpenD2K",
+                                             question.c_str(), 2, buttons, nullptr};
+                int id = 0;
+                const bool yes = SDL_ShowMessageBox(&dlg, &id) && id == 1;
+                last_ = SDL_GetTicksNS();
+                if (!yes) return;
+            }
+            for (int i : troops) {
+                auto& u = own.units[i];
+                if (!u.alive || u.side != side || u.health <= 0 || u.state == game::UnitState::Dead) continue;
+                u.selected = false;
+                ++own.unitsLost;
+                ++own.unitsLostPerType[u.type];
+                world.destroyUnit(u);
+            }
+            for (int i : structures) {
+                auto& b = own.buildings[i];
+                if (!b.alive || b.side != side || b.health <= 0 || b.state == 17) continue;
+                ++own.buildingsLost;
+                b.health = 0;
+                world.destroyBuilding(b, false);
+            }
+            return;
+        }
         if (e.key.key == SDLK_ESCAPE && attackMoveArmed_) {  // Esc first drops a pending attack-move
             attackMoveArmed_ = false;
             break;
@@ -3762,6 +4349,11 @@ void Session::handleEvent(const SDL_Event& ev) {
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (!classicUi() && !phone_ && e.button.button != SDL_BUTTON_LEFT &&
+            command_->overBriefing(e.button.x, e.button.y)) {
+            if (e.button.button == SDL_BUTTON_RIGHT) rightMoved_ = true;
+            break;
+        }
         if (view3d() && e.button.button == SDL_BUTTON_MIDDLE && inMapColumn(e.button.x, e.button.y)) { middleDrag_ = true; break; }
         if (ended) break;  // the end prompt takes clicks
         // World beyond the map: a click on the land out there shows a red cross (the click itself goes on as ever).
@@ -3791,22 +4383,14 @@ void Session::handleEvent(const SDL_Event& ev) {
                     break;
                 }
             }
-            // The minimap (Enhanced / 3D; radar active). Original controls = the original radar: left
-            // with units selected moves them there, else centres the view (drag keeps centring); right
-            // deselects. Modern controls: left = camera (drag), right = order there (minimapOrder).
-            // Minimap without radar (Navigate, radar off): left = camera only; no radar orders.
+            // Radar navigation never spends a pending order or moves the selection.
             if (float mwx = 0, mwy = 0; minimapPoint(x, y, mwx, mwy)) {
                 if (button == SDL_BUTTON_LEFT) {
-                    // (Attack-move confirm: Right click - the right click below gives it, the armed mode stays while the
-                    // left click moves the camera.)
-                    if (radarOn() && (originalControls() || (attackMoveActive() && !attackMoveOnRight())) && anyUnitSelected()) {
-                        minimapOrder(mwx, mwy, false);
-                    } else {
-                        glideViewOn(mwx, mwy);
-                        minimapDrag_ = true;
-                    }
+                    camSmooth_.stop();
+                    glideViewOn(mwx, mwy);
+                    minimapDrag_ = true;
                 } else if (button == SDL_BUTTON_RIGHT) {
-                    if (originalControls()) deselectAll();
+                    if (originalControls() && !attackMoveActive()) deselectAll();
                     else if (radarOn()) minimapOrder(mwx, mwy, true);
                 }
                 break;
@@ -3816,7 +4400,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                 if (button != SDL_BUTTON_LEFT && button != SDL_BUTTON_RIGHT) break;
                 if (const auto* tile = producers_.hit(x, y)) {
                     const int repeat = producers_.activate(world, side, *tile, button == SDL_BUTTON_RIGHT);
-                    if (repeat >= 0) unitIconClick(repeat, false, world.factoryQueues() ? tile->site.id : game::kNoIndex);
+                    if (repeat >= 0) unitIconClick(repeat, false, game::privateLine(world, side, tile->site.id) ? tile->site.id : game::kNoIndex);
                     if (repeat < 0 || producers_.open.id < 0) productionMenu_.hide();
                 } else {
                     producers_.turn(producers_.arrow(x, y));
@@ -3833,7 +4417,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                     productionMenu_.hide();
                 }
                 if (choice.primary >= 0 && world.orderSetPrimary(side, choice.primary)) mentatSpeech("PRIMARY", false);
-                sidebarAction(choice.action, pin && world.factoryQueues() ? pin->id : game::kNoIndex, input);
+                sidebarAction(choice.action, pin && game::privateLine(world, side, pin->id) ? pin->id : game::kNoIndex, input);
                 break;
             }
             if (producers_.open.id >= 0) {
@@ -3877,9 +4461,12 @@ void Session::handleEvent(const SDL_Event& ev) {
                 mentatSpeech("CANTBUILD", true);
             } else if (e.button.button == SDL_BUTTON_LEFT) {
                 const auto [px, py] = placementTile(e.button.x, e.button.y);
-                if (world.canPlaceBuilding(side, placingType_, px, py) && world.orderPlaceBuilding(side, placingType_, px, py))
-                    placingType_ = -1;
-                else
+                if (world.orderPlaceBuilding(side, placingType_, px, py, placingTurns_)) {
+                    // Keep laying segments until right click, even while the yard is busy.
+                    if (!game::directPlacement(world, side, placingType_) ||
+                        world.rules().templates->bin.buildings[placingType_].specialBehavior != game::building_behaviour::kWall)
+                        placingType_ = -1;
+                } else
                     mentatSpeech("CANTBUILD", true);  // 0x4433a0 placement mode
             } else if (e.button.button == SDL_BUTTON_RIGHT) {
                 placingType_ = -1;
@@ -3923,6 +4510,8 @@ void Session::handleEvent(const SDL_Event& ev) {
             if (dragging_ && rightMoved_ && smoothCam() && !pushDragScroll())
                 camSmooth_.dragRelease(double(SDL_GetTicksNS()) / 1e9, 6000.0f / cam_.zoom);
             dragging_ = false;
+            if (!rightMoved_ && inMapColumn(e.button.x, e.button.y) && !ended &&
+                !originalControls() && moveToMapEdge(e.button.x, e.button.y)) break;
             if (!rightMoved_ && inMapColumn(e.button.x, e.button.y) && !ended && !beyondMap(e.button.x, e.button.y)) {
                 if (originalControls()) {
                     // Original: a plain right click (no drag-scroll) deselects (already done on the press if the
@@ -3951,7 +4540,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                         uiSound("BUTTON");
                     } else {
                         game::SmartOrder r = world.smartOrder(side, int(wx), int(wy), (mod & SDL_KMOD_CTRL) != 0,
-                                                              (mod & SDL_KMOD_ALT) != 0);
+                                                              (mod & SDL_KMOD_ALT) != 0, fogOfWarOn());
                         logOrder("right click", r, int(wx), int(wy));
                         if (r == game::SmartOrder::Friendly && anyUnitSelected()) {
                             const int tx = int(wx) >> 5, ty = int(wy) >> 5;
@@ -3959,7 +4548,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                             r = game::SmartOrder::Move;
                         }
                         int ts = -1, ti = -1;
-                        if (r == game::SmartOrder::Move) orderFeedback(Feedback::Move, wx, wy);
+                        if (r == game::SmartOrder::Move || r == game::SmartOrder::Perimeter) orderFeedback(Feedback::Move, wx, wy);
                         else if (r == game::SmartOrder::AttackTile) orderFeedback(Feedback::AttackGround, wx, wy);
                         else if ((r == game::SmartOrder::AttackUnit || r == game::SmartOrder::TurretAttackUnit) &&
                                  world.unitAt(int(wx), int(wy), ts, ti))
@@ -3969,7 +4558,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                             orderFeedback(Feedback::AttackBuilding, wx, wy, ts, ti);
                         if (r == game::SmartOrder::Move || r == game::SmartOrder::AttackUnit ||
                             r == game::SmartOrder::AttackBuilding || r == game::SmartOrder::AttackTile ||
-                            r == game::SmartOrder::Enter)
+                            r == game::SmartOrder::Enter || r == game::SmartOrder::Perimeter)
                             unitResponse(true);
                     }
                     queueOrdersEnd(queueFrom, queue);
@@ -3989,7 +4578,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                 else if (inMapColumn(x, y) && !overUi(x, y) && !beyondMap(x, y)) classicMapClick(x, y);
                 break;
             }
-            if (leftDown_ && !(plainClick && beyondMap(e.button.x, e.button.y))) {  // (a click beyond the map does nothing)
+            if (leftDown_ && (originalControls() || !(plainClick && beyondMap(e.button.x, e.button.y)))) {
                 // "Transfers to allies": Alt + drag from an own selected unit onto an ally's unit or building gives the selection.
                 if (!plainClick && (SDL_GetModState() & SDL_KMOD_ALT) && coopDropGive(leftX_, leftY_, e.button.x, e.button.y)) {
                     leftDown_ = false;
@@ -4047,9 +4636,7 @@ void Session::handleEvent(const SDL_Event& ev) {
                         uiSound("BUTTON");
                     else if (attackMove && attackMoveClick(awx, awy)) {
                     } else if (!box) originalLeftClick(e.button.x, e.button.y);
-                    // "Box select harvesters: No" (not original) applies to this box too, mouse included (zutmkr, GitHub
-                    // #92: with Original controls the option did nothing). The default "Yes" keeps the 1998 box exactly.
-                    else if (originalBoxSelect(leftX_, leftY_, e.button.x, e.button.y, shift, !settings_.boxSelectHarvesters))
+                    else if (originalBoxSelect(leftX_, leftY_, e.button.x, e.button.y, shift))
                         unitResponse(false);
                 } else {
                     // A then left click / A + left click: attack-move (not original); a drag still selects. Attack-move
@@ -4519,9 +5106,13 @@ bool Session::selectVisibleUnitsOfTypeAt(float x, float y, bool wholeMap) {
     for (int i = me.firstUnit; i != -1 && ui < 0; i = me.nextObject(i))
         if (me.units[i].alive && me.units[i].selected) ui = i;
     if (ui < 0 || !render::unitSelectable(*world_, me.units[ui])) return false;  // (the click selected nothing / a building)
+    if (clickOnlyHarvester(me.units[ui])) {
+        unitResponse(false);
+        return true;  // Keep the single hit, even for Shift + double-click.
+    }
     const int type = me.units[ui].type;
     if (wholeMap)  // Shift + double-click: added to the selection
-        for (int i : before) me.units[i].selected = true;
+        for (int i : before) if (!clickOnlyHarvester(me.units[i])) me.units[i].selected = true;
     const DrawnScope drawn(*this);
     // "Double-click selects: within N cells" (Settings::doubleClickRadius; not original; TAK02): the units of that type
     // around the clicked one (off screen too), instead of those on the screen. Shift (wholeMap) still takes the map.
@@ -4680,7 +5271,7 @@ bool Session::gamepadArmAttackMove() {
 
 void Session::gamepadForceMove(float x, float y) {
     if (myEndState() != game::GameEnd::None || !anyUnitSelected()) return;
-    if (!toBattlefield(x, y) || beyondMap(x, y)) return;
+    if (!toBattlefield(x, y) || moveToMapEdge(x, y) || beyondMap(x, y)) return;
     float wx = 0, wy = 0;
     screenToWorld(x, y, wx, wy, false);
     const int tx = int(wx) >> 5, ty = int(wy) >> 5;
@@ -4717,7 +5308,9 @@ void Session::gamepadRadarScroll(float vx, float vy, double dt) {
     if ((vx == 0 && vy == 0) || !world_) return;
     if (zoomableRadar()) {
         auto& radar = *minimap_->large();
-        radar.aim.move(radar.view, vx, vy, dt);
+        const auto& turn = minimap_->orientation();
+        const auto dir = turn.delta(vx, vy);
+        radar.aim.move(radar.view, dir.x * turn.scale, dir.y * turn.scale, dt);
         return;
     }
     const float normal = settings_.scrollPixelsPerSecond() / (classicUi() ? 1.0f : cam_.zoom / ppp_);  // world px / s
@@ -4844,7 +5437,7 @@ std::string Session::gamepadProducerTitle(const render::BuildRingSite& site, int
     const auto number = render::siteNumber(w, playerSide_, site.id);
     // Shared production follows the primary even if the player is
     // browsing a different factory with the triggers.
-    if (!w.factoryQueues() && site.page == render::BuildRingPage::Units) {
+    if (!game::privateLine(w, playerSide_, site.id) && site.page == render::BuildRingPage::Units) {
         const auto id = w.primaryProducer(playerSide_, unit);
         if (id != game::kNoIndex && (id != site.id || !number.empty())) {
             const auto& b = w.sides()[playerSide_].buildings[id];
@@ -5288,6 +5881,20 @@ void Session::veteranInfo(const game::Unit* hover, float messageBottom) {
     render::drawVeteranCard(r_, *skin_, w, *focus, sidebar_->unitName(w, focus->type), area, mouseX_, mouseY_, docked);
 }
 
+void Session::drawRadarLayers(int viewHeight, float alpha) {
+    std::vector<SDL_FPoint> footprint;
+    const bool perspective = viewFootprint3D(footprint);
+    const double yaw = perspective ? view3d()->camera().pose().yaw : 0.;
+    minimap_->oriented(minimapArea_, yaw, [&](const SDL_FRect& area) {
+        minimap_->draw(area, cam_, viewW_, viewHeight, alpha, !phone_, perspective ? &footprint : nullptr,
+                       phone_ || compactSidebar_);
+        if (!phone_ && compactSidebar_) render::compact::radarGrid(*skin_, minimap_->placement(area, true));
+        auto project = [&](float x, float y, float& sx, float& sy) { return minimap_->worldToScreen(x, y, sx, sy); };
+        drawLastEnemyBlips(project, ppp_);
+        drawPartnerMinimap(project, ppp_);
+    });
+}
+
 void Session::renderPhoneUi(game::World& world) {
     const int side = playerSide_;
     if (phoneReopen_ && placingType_ < 0) {  // placed or cancelled: the drawer comes back
@@ -5302,13 +5909,7 @@ void Session::renderPhoneUi(game::World& world) {
         updateMinimap(world, side, !radarOn());  // radar off (Minimap without radar: Navigate): black
         const float ra = (phoneRadar_ == 1 ? 0.72f : 0.52f) * (0.6f + 0.4f * a);
         skin_->fill(minimapArea_, render::Colour{0, 0, 0, Uint8(80 * ra)});
-        std::vector<SDL_FPoint> footprint;
-        // Phone layout already fitted this frame. Keep the same tap area on
-        // Navigate's black screen, including the frame when power changes.
-        minimap_->draw(minimapArea_, cam_, viewW_, viewH_, ra, false, viewFootprint3D(footprint) ? &footprint : nullptr, true);
-        // "Show last enemies"
-        drawLastEnemyBlips([&](float x, float y, float& sx, float& sy) { return minimap_->worldToScreen(x, y, sx, sy); }, ppp_);
-        drawPartnerMinimap([&](float x, float y, float& sx, float& sy) { return minimap_->worldToScreen(x, y, sx, sy); }, ppp_);
+        drawRadarLayers(viewH_, ra);
         skin_->outline(minimapArea_, render::Colour{255, 236, 200, Uint8(110 * ra)}, std::max(1.0f, std::round(ppp_)));
         drawRadarTools();
     }
@@ -5432,6 +6033,43 @@ void Session::applyDemoClicks(double dt) {
     }
 }
 
+// Only follow the strike that acquired the camera. Track live ordnance
+// rather than estimating the end from FPS or the current game speed.
+bool Session::strikeInProgress() const {
+    const auto& w = *world_;
+    const auto& s = w.sides()[strikeSide_];
+    const auto& t = w.rules().templates->bin;
+    const int kind = strikeMissile_ ? game::behaviour::kDeathHand : game::behaviour::kOrnithopter;
+    const int tolerance = strikeMissile_ ? 0 : 2;
+    for (int i = s.firstUnit; i >= 0; i = s.nextObject(i)) {
+        const auto& u = s.units[i];
+        if (!u.alive || u.state == game::UnitState::Dead || w.unitTemplate(u).specialBehavior != kind) continue;
+        if (std::abs(w.coords().t8(u.targetX) - strikeX_) > tolerance ||
+            std::abs(w.coords().t8(u.targetY) - strikeY_) > tolerance) continue;
+        if (strikeMissile_ ? u.facing == 16 : u.byte29 > 0) return true;
+    }
+    auto nearby = [&](const auto& obj, int radius) {
+        return std::abs(game::fixToPixel(obj.posX) / 32 - strikeX_) <= radius &&
+               std::abs(game::fixToPixel(obj.posY) / 32 - strikeY_) <= radius;
+    };
+    if (strikeMissile_) {
+        for (int i = s.firstExplosion; i >= 0; i = s.nextObject(i)) {
+            const auto& e = s.explosions[i];
+            if (e.alive && nearby(e, 7) &&
+                (e.type == t.groupIds[62] || (e.flags & game::explosion_flags::kHidden))) return true;
+        }
+    } else {
+        const int plane = t.groupIds[18];
+        if (plane < 0 || plane >= t.unitCount) return false;
+        const int bomb = t.units[plane].primaryWeapon;
+        for (int i = s.firstBullet; i >= 0; i = s.nextObject(i)) {
+            const auto& b = s.bullets[i];
+            if (b.alive && b.type == bomb && nearby(b, 7)) return true;
+        }
+    }
+    return false;
+}
+
 void Session::update() {
     if (restartPending_) {  // requestRestart(): between frames
         restart();
@@ -5454,7 +6092,8 @@ void Session::update() {
     // on the cursor (a co-op stream, 2026-12-09).
     if (placingType_ >= 0 && world_ && !placeForced_) {
         const auto q = world_->buildingQueue(playerSide_);
-        if (!q.active || !q.ready || q.type != placingType_) placingType_ = -1;
+        if ((!q.active || !q.ready || q.type != placingType_) &&
+            !game::directPlacement(*world_, playerSide_, placingType_)) placingType_ = -1;
     }
     if (world_ && !world_->multiplayer()) {  // (multiplayer: lobby rules, kept by the World)
         world_->rallyPointsEnabled = settings_.rallyPoints;  // "Factory rally points" (not original)
@@ -5482,13 +6121,21 @@ void Session::update() {
     // Fullscreen edge scrolling against the display edges (platform/pointer.hpp): also works
     // with the pointer in the notch / menu-bar band above the content area.
     ScreenEdges se;
-    const bool edges = !gamepadInput_ && ping_.source == PingSource::None && screenEdges(SDL_GetRenderWindow(r_), se, settings_.fullscreen);  // (gamepad: its own)
+    float radarX, radarY;
+    if (minimapDrag_ && !classicUi() && minimapLive() &&
+        minimap_->dragEdge(mouseX_, mouseY_, dt, radarX, radarY)) {
+        camSmooth_.stop();
+        centreViewOn(radarX, radarY);
+    }
+    const bool edges = !minimapDrag_ && !gamepadInput_ && ping_.source == PingSource::None && screenEdges(SDL_GetRenderWindow(r_), se, settings_.fullscreen);  // (gamepad: its own)
     applyDemoInput(dt);  // D2K_DEMO_INPUT (recordings): wheel / held arrows / drags
     // The scroll keys (keybindings.cpp: the arrows, or W A S D with that preset); not while typing a chat line.
     int nScrollKeys = 0;
     SDL_GetKeyboardState(&nScrollKeys);
     const KeyContext skc = keyContext();
-    auto scrollKey = [&](KeyAction a) { return !chatOpen_ && actionHeld(a, keys, nScrollKeys, skc); };
+    const SDL_Keymod modsNow = SDL_GetModState();
+    const bool fieldChord = !mpGame() && (modsNow & SDL_KMOD_CTRL) && (modsNow & SDL_KMOD_SHIFT);
+    auto scrollKey = [&](KeyAction a) { return !chatOpen_ && !cheatsOpen_ && !fieldChord && actionHeld(a, keys, nScrollKeys, skc); };
     const bool kl = scrollKey(KeyAction::ScrollLeft) || (demoKeys_ & 1), kr = scrollKey(KeyAction::ScrollRight) || (demoKeys_ & 2);
     const bool ku = scrollKey(KeyAction::ScrollUp) || (demoKeys_ & 4), kd = scrollKey(KeyAction::ScrollDown) || (demoKeys_ & 8);
     const bool el = edges && se.left, er = edges && se.right, eu = edges && se.up, ed = edges && se.down;
@@ -5518,20 +6165,47 @@ void Session::update() {
         int nKeys = 0;
         SDL_GetKeyboardState(&nKeys);
         const KeyContext kc = keyContext();
-        const bool typing = chatOpen_ || cheatsOpen_;
+        const bool typing = chatOpen_ || cheatsOpen_ || fieldChord;
         auto held = [&](KeyAction a) { return !typing && actionHeld(a, keys, nKeys, kc); };
         const float turn = (held(KeyAction::TurnRight) ? 1.6f : 0.0f) - (held(KeyAction::TurnLeft) ? 1.6f : 0.0f);
         const float tilt = (held(KeyAction::TiltDown) ? 0.8f : 0.0f) - (held(KeyAction::TiltUp) ? 0.8f : 0.0f);
+        if (turn || tilt) strikeAge_ = -1;
         camYaw_ += smoothCam() ? camSmooth_.turn(turn, fdt) : turn * fdt;
         camTilt_ = clampManualTilt(camTilt_ + (smoothCam() ? camSmooth_.tilt(tilt, fdt) : tilt * fdt));
         r3d_->constrainPose(camYaw_, camTilt_);  // sprites: north up, modest tilt (docs/3d-mode.md)
     }
+    strikeCooldown_ = std::max(0.f, strikeCooldown_ - float(dt));
+    strikeBlocked_ = wantX || wantY || leftDown_ || dragging_ || middleDrag_ || minimapDrag_ ||
+                     placingType_ >= 0 || cursorMode_ != 0 || tacticalPaused_ || classicUi();
+    if (strikeBlocked_) strikeAge_ = -1;
+    if (strikeAge_ >= 0) {
+        strikeAge_ += float(dt);
+        // One tightening orbit. Hold through the blast and glide home in a
+        // straight line. Always sample from the saved pose, never accumulate.
+        auto smooth = [](float t) {
+            t = std::clamp(t, 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+        const float t = std::min(1.f, strikeAge_ / 0.62f);
+        const float blend = smooth(t) * (1.f - smooth((strikeAge_ - strikeReturnAt_) / 0.72f));
+        const float radius = std::min(104.f, viewH_ * 0.14f / strikeHome_.zoom) * 4.f * t * (1.f - t);
+        const float a = 6.2831853f * t;
+        const float z = strikeHome_.zoom;
+        cam_.zoom = z + blend * std::max(0.f, std::min(z * 1.42f, render::maxZoom(r3d_ != nullptr) * ppp_) - z);
+        centreViewOn(strikeX_ * 32.f + 16, strikeY_ * 32.f + 16);
+        // Interpolate centres rather than top-left corners during zoom.
+        const float dz = 0.5f * (1.f / z - 1.f / cam_.zoom);
+        cam_.x = (strikeHome_.x + viewW_ * dz) * (1.f - blend) + cam_.x * blend + radius * std::cos(a);
+        cam_.y = (strikeHome_.y + viewH_ * dz) * (1.f - blend) + cam_.y * blend + radius * std::sin(a);
+        if (strikeAge_ >= strikeReturnAt_ + 0.72f) {
+            if (cameraLog_) SDL_Log("Strike camera returned at tick %u", world_->gameTicks());
+            cam_ = strikeHome_;
+            strikeAge_ = -1;
+        }
+    }
     enforceZoomLimit();  // Zoom-out limit (Settings::zoomLimit): before the edge clamp below
     if (view3d()) {
-        // 3D: keep the view centre inside the map by the view's half extent turned with the yaw
-        // (the screen width lies along world x at yaw 0, along world y at 90), so every edge stays
-        // reachable (minimap clicks land) whichever way the camera faces. Yaw 0 on a map larger
-        // than the view is the 2D clamp; a smaller map is centred.
+        // Use the same perspective limits as panView.
         const float hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
         const float offX = hw, offY = hh;
         render::PanRange rx, ry;
@@ -5645,7 +6319,34 @@ void Session::stepSimulation(double dt) {
                             SDL_Log("--kill-building %d %d at tick %d: %s", cfg_.killX, cfg_.killY, std::atoi(kt), ks >= 0 ? "destroyed" : "no building there");
                         }
                 spawnAtHook(world);  // D2K_SPAWN_AT (check)
-                world.tick();
+                if (!world.multiplayer() && world.gameTicks() % 10 == 0 && myEndState() == game::GameEnd::None)
+                    world.orderRepairs(playerSide_, game::RepairGroup::CriticalVehicles);
+                world.tick(ruleTicksPerSecond());
+                const auto& cue = world.extUiRequests();
+                // Start the spiral one approach duration before the flash,
+                // even when the player changes the simulation speed.
+                if (cue.strikeX >= 0 && cue.missileTicks <= ruleTicksPerSecond() * 0.62f &&
+                    !cue.viewport && strikeAge_ < 0 && !strikeBlocked_ && !strikeCooldown_ &&
+                    !world.multiplayer() && world.inBounds(cue.strikeX, cue.strikeY) &&
+                    (!mapRenderer_->showShroud || (world.shroudOf(playerSide_, cue.strikeX, cue.strikeY) & 15) != 1) &&
+                    (cue.strikeSide == playerSide_ || !fogOfWarOn() || fog_.visible(cue.strikeX, cue.strikeY))) {
+                    if (cameraLog_) SDL_Log("Strike camera: %s %d,%d tick %u",
+                        cue.missileTicks >= 0 ? "missile" : "air", int(cue.strikeX), int(cue.strikeY), world.gameTicks());
+                    strikeHome_ = cam_;
+                    strikeX_ = cue.strikeX;
+                    strikeY_ = cue.strikeY;
+                    strikeAge_ = 0;
+                    strikeSide_ = cue.strikeSide;
+                    strikeMissile_ = cue.missileTicks >= 0;
+                    strikeReturnAt_ = 1.28f;
+                    strikeCooldown_ = cue.missileTicks >= 0 ? 3.f : 5.f;
+                    camSmooth_.reset();
+                }
+                if (strikeAge_ >= 0 && strikeAge_ < strikeReturnAt_ && strikeInProgress()) {
+                    // Keep the final flash in view before the smooth return.
+                    strikeReturnAt_ = std::max(strikeReturnAt_, strikeAge_ + (strikeMissile_ ? 0.95f : 0.65f));
+                }
+                if (!world.multiplayer() && world.gameTicks() % 4 == 0) updateRadarAlerts();
                 autoSaveTick();  // (single player only)
             }
         }
@@ -5665,6 +6366,7 @@ void Session::stepSimulation(double dt) {
         // Community extended events: Change Viewport / Play Music requests.
         if (auto& req = world.extUiRequests(); req.viewport || !req.music.empty()) {
             if (req.viewport) {
+                strikeAge_ = -1;
                 const float vw = viewW_ / cam_.zoom, vh = viewH_ / cam_.zoom;
                 cam_.x = req.viewportCentred ? req.viewportX - vw / 2 : float(req.viewportX);
                 cam_.y = req.viewportCentred ? req.viewportY - vh / 2 : float(req.viewportY);
@@ -5696,15 +6398,16 @@ void Session::stepSimulation(double dt) {
 
 // Placement cursor: per footprint cell, the original DATA.R16 markers (Display__DrawPlacementMarkers
 // 0x4285c0: buildable / non-buildable stripes) in Original mode, tinted squares in Enhanced.
-void Session::drawPlacement(const game::World& world) {
+void Session::drawPlacement(const game::World& world, Ui& ui) {
     if (placingType_ < 0 || !inMapColumn(mouseX_, mouseY_) || mouseY_ < 0) return;
-    const GameData& g = *data_;
     const auto [px, py] = placementTile(mouseX_, mouseY_);
     std::array<bool, 16> ok{};
-    world.canPlaceBuilding(playerSide_, placingType_, px, py, &ok);
+    const bool valid = world.canPlaceBuilding(playerSide_, placingType_, px, py, &ok, placingTurns_) &&
+                       !beyondMap(mouseX_, mouseY_);
+    if (beyondMap(mouseX_, mouseY_)) ok.fill(false);
     // Concrete slabs lay their tilesOccupiedSolid cells (2x2 / 3x3); the generic
     // footprint mask is a single tile for them (0x428ca0 passes template +0x594 for both).
-    const auto& pt = g.templates.bin.buildings[placingType_];
+    const auto& pt = world.placementTemplate(placingType_, placingTurns_);
     const std::uint32_t mask =
         pt.specialBehavior == game::building_behaviour::kConcrete ? pt.tilesOccupiedSolid : pt.tilesOccupiedAll;
     const float camX = classicUi() ? std::floor(cam_.x) : cam_.x, camY = classicUi() ? std::floor(cam_.y) : cam_.y;
@@ -5714,6 +6417,16 @@ void Session::drawPlacement(const game::World& world) {
         if (view3d()) {  // 3D: the cell lying on the terrain
             const SDL_FColor fill = ok[i] ? SDL_FColor{0.24f, 0.86f, 0.35f, 0.35f} : SDL_FColor{0.9f, 0.2f, 0.16f, 0.43f};
             view3d()->fillGroundRect(tx, ty, tx + 32, ty + 32, fill, SDL_FColor{1, 1, 1, 0.47f});
+            // Amber stripe on the rotating front edge, even for square buildings.
+            if (!mpGame() && game::rotatable(pt)) {
+                const bool left = placingTurns_ == 1 && i % 4 == 0, right = placingTurns_ == 3 && i % 4 + 1 == pt.artWidth / 32;
+                const bool top = placingTurns_ == 2 && i / 4 == 0, bottom = !placingTurns_ && i / 4 + 1 == pt.artHeight / 32;
+                if (left || right || top || bottom) {
+                    const SDL_FColor gold{1.f, .79f, .18f, .96f};
+                    view3d()->fillGroundRect(tx + (right ? 28 : 0), ty + (bottom ? 28 : 0),
+                                            tx + (left ? 4 : 32), ty + (top ? 4 : 32), gold, gold);
+                }
+            }
             continue;
         }
         const SDL_FRect rc{std::round((tx - camX) * cam_.zoom), std::round((ty - camY) * cam_.zoom), 32 * cam_.zoom,
@@ -5728,6 +6441,18 @@ void Session::drawPlacement(const game::World& world) {
         SDL_RenderFillRect(r_, &rc);
         SDL_SetRenderDrawColor(r_, 255, 255, 255, 120);
         SDL_RenderRect(r_, &rc);
+    }
+    if (view3d() && !mpGame() && models3d_ && models3d_->active() &&
+        models3d_->hasBuildingModel(placingType_) && game::rotatable(pt)) {
+        const bool uk = (settings_.languageText.empty() ? settings_.language : settings_.languageText) == "uk";
+        const std::string label = "R  " + std::to_string(placingTurns_ * 90) + "°   " +
+            (uk ? (valid ? "Можна будувати" : "Не можна будувати") : (valid ? "Can build" : "Cannot build"));
+        const float scale = Ui::bodyScaleFor(outW_, outH_);
+        const float width = ui.textWidth(label, scale) + 20, height = ui.textHeight(scale) + 10;
+        const float x = std::clamp(float(mouseX_) - width / 2, 0.f, std::max(0.f, float(mapInputWidth()) - width));
+        const float y = std::clamp(float(mouseY_) + 62 * scale, 0.f, std::max(0.f, float(outH_) - height));
+        ui.panel(SDL_FRect{x, y, width, height});
+        ui.text(label, x + 10, y + 5, valid ? render::Colour{123, 244, 128, 255} : theme::kBad, scale);
     }
 }
 
@@ -5756,17 +6481,20 @@ const render::Wildlife* Session::updateWildlife(const game::World& w, const floa
     return wildlife_.get();
 }
 
+double Session::cycleAt(double ticks) const {
+    static const double start = std::getenv("D2K_CYCLE_START") ? std::atof(std::getenv("D2K_CYCLE_START")) : 0.0;
+    return (cycleOrigin_ >= 0 ? cycleOrigin_ : (cfg_.presetPreview ? 0.0 : settings_.cyclePhase) + start) + ticks / 20.0;
+}
+
 bool Session::prepareLighting(const game::World& w, double& seconds) {
     light_ = render::SceneLight{};
     if (appliedGraphics_ == Settings::Graphics::Original) return false;
-    // D2K_CYCLE_START (recordings, debug): game seconds added to the clock of the day / night cycle.
-    static const double cycleStart = std::getenv("D2K_CYCLE_START") ? std::atof(std::getenv("D2K_CYCLE_START")) : 0.0;
     // Multiplayer "Sync day/night" (lobby rule): the shared Cycle clock from the game tick, whatever this player's
     // Time of day setting; Lighting stays this player's choice.
     const int synced = syncedDayNight();
     seconds =
         synced ? render::syncedCycleSeconds(synced, w.gameTicks(), tickAccumulator_)
-               : (cfg_.presetPreview ? 0.0 : settings_.cyclePhase) + cycleStart + (double(w.gameTicks()) + tickAccumulator_) / 20.0;
+               : cycleAt(double(w.gameTicks()) + tickAccumulator_);
     if (!synced) lastCycleSeconds_ = seconds;  // (the shared clock never moves this player's own cycle)
     const bool lite = settings_.deviceProfile == "lite";
     light_ = render::sceneLight(synced ? render::TimeOfDay::Cycle : static_cast<render::TimeOfDay>(settings_.timeOfDay),
@@ -5841,7 +6569,16 @@ bool Session::fogHidesAt(int wx, int wy) const {
 }
 
 void Session::render(Ui& ui) {
+    const Uint64 frameStart = firstLocalFrame_ ? SDL_GetTicksNS() : 0;
     renderFrame(ui);
+    if (firstLocalFrame_ && frameStart) {
+        // Terrain generation and initial uploads can take longer than a frame.
+        // A new match must not catch up that time on the next update.
+        last_ = SDL_GetTicksNS();
+        firstLocalFrame_ = false;
+        SDL_Log("3D first frame: %llu ms, tick %u, models pending %d",
+                (unsigned long long)((last_ - frameStart) / 1000000), world_->gameTicks(), int(modelsLoading()));
+    }
     static const bool inputCheckOn = [] { const char* e = std::getenv("D2K_INPUT_CHECK"); return e && *e && *e != '0'; }();
     if (inputCheckOn) inputCheck();
     if (net_) drawNetOverlay(ui);
@@ -5885,6 +6622,9 @@ void Session::renderFrame(Ui& ui) {
         ~FogView() { fog.restore(w); }
     } fogView(fog_, world, fogOfWarOn());
     const render::FogScope fogScope(fog_.applied() ? &fog_ : nullptr);
+    const bool localRadar = !world.multiplayer();
+    if (localRadar) radarAlerts_.sight.update(world, playerSide_);
+    const render::radar::SightScope radarSight(localRadar ? &radarAlerts_.sight : nullptr);
     if (auto* large = minimap_->large()) {
         render::FrameProbe::Scope ps("overview");
         large->prepare(world, playerSide_, g.colours, render::currentFog(), radarOn());
@@ -6144,6 +6884,10 @@ void Session::renderFrame(Ui& ui) {
         o3.mapSurroundings = settings_.mapSurroundings;
         o3.mapSurroundingsFull = settings_.mapSurroundingsFull;
         o3.naturalGrade = naturalGradeWanted();
+        o3.metalContrast = settings_.metalContrast;
+        o3.unitClarity = settings_.unitClarity;
+        o3.smaaLite = settings_.smaaLite;
+        o3.casSharp = settings_.casSharp;
         // Photo terrain / ambient occlusion (docs/3d-mode.md; the renderer applies them on a Reimagined terrain only
         // and reads D2K_PHOTO_OFF / D2K_SSAO_OFF itself).
         o3.photoTerrain = settings_.photoTerrain;
@@ -6169,6 +6913,29 @@ void Session::renderFrame(Ui& ui) {
             const bool measure = cfg_.liveTiming && fixedStep_ <= 0 && !paused_ && !snapCamera_ && !throttled;
             // (the share of the window's real pixels the whole drawing already has - Resolution (fullscreen) / Render: Half
             // on Windows: Auto's floor is half of the REAL pixels, so it does not halve an already halved drawing; #7)
+            // Adapt secondary effects at native resolution. Average over a
+            // window, with a separate, slower recovery to prevent flicker.
+            if (measure && !tacticalPaused_ && frameDt > 0 && frameDt < .1f) {
+                loadWindow_ += frameDt;
+                ++loadFrames_;
+                if (loadWindow_ >= .85f) {
+                    const float ms = 1000.f * loadWindow_ / loadFrames_;
+                    const float target = std::max(1000.f / 60.f, float(targetMs));
+                    if (ms > target * (graphicsLoad_ == 0 ? 1.23f : 1.55f)) {
+                        graphicsLoad_ = std::min(2, graphicsLoad_ + 1);
+                        recoveryTime_ = 0;
+                    } else if (ms < target * (graphicsLoad_ == 2 ? 1.25f : 1.07f)) {
+                        recoveryTime_ += loadWindow_;
+                        if (recoveryTime_ > 4.f) {
+                            graphicsLoad_ = std::max(0, graphicsLoad_ - 1);
+                            recoveryTime_ = 0;
+                        }
+                    } else recoveryTime_ = 0;
+                    loadFrames_ = 0;
+                    loadWindow_ = 0;
+                }
+            }
+            o3.graphicsLoad = graphicsLoad_;
             const float share = renderScaleFactor();
             o3.renderScale = res3d_.update(settings_.resolution3d, viewW, viewH, settings_.msaa, double(frameDt) * 1000.0,
                                            double(frameCpuNs_) / 1e6, targetMs, measure, share);
@@ -6192,12 +6959,13 @@ void Session::renderFrame(Ui& ui) {
             models3d_->setAssemble(settings_.buildingPlacement == Settings::BuildingPlacement::Assemble);
             models3d_->setRise(false);  // the new rise (render/building_rise.hpp) waits for 0.0.7 (owner 2026-12-11): Rise = the 0.0.5 look
         }
-        const float shownTilt = camTilt_ + tiltZoomDelta();  // Tilt with zoom: the zoom's curve, the manual tilt on top
-        const render3d::CameraPose pose{cam_.x + viewW / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom), cam_.zoom, camYaw_,
+        const float shownTilt = shownTiltAt(cam_.zoom);
+        const float projectionZoom = cfg_.presetPreview ? cam_.zoom : cam_.zoom / kBattleCameraDistance;
+        const render3d::CameraPose pose{cam_.x + viewW / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom), projectionZoom, camYaw_,
                                         std::clamp(shownTilt, render3d::Camera3D::kMinTilt, maxShownTilt())};
         {  // time of day / lighting: the ground rectangle the 3D view sees (about twice the 2D one)
-            float view[4] = {pose.cx - viewW / cam_.zoom, pose.cy - viewH / cam_.zoom, pose.cx + viewW / cam_.zoom,
-                             pose.cy + viewH / cam_.zoom};
+            float view[4] = {pose.cx - viewW / pose.zoom, pose.cy - viewH / pose.zoom, pose.cx + viewW / pose.zoom,
+                             pose.cy + viewH / pose.zoom};
             // ... grown to the camera's whole ground footprint (last frame's camera): a wide (21:9) or tilted view
             // sees further to the sides / the far edge than that rectangle, and lamps there went dark.
             if (const render3d::Renderer3D* v = view3d(); v && v->ready()) {
@@ -6233,16 +7001,16 @@ void Session::renderFrame(Ui& ui) {
             }
             o3.hdr = hdrIfOn();
             // Realistic grade without the HDR scene: the tone map's shader grades the 8-bit picture.
-            if (o3.naturalGrade && !o3.hdr) {
+            if ((o3.naturalGrade || o3.casSharp || o3.smaaLite) && !o3.hdr) {
                 if (!hdr_) hdr_ = std::make_unique<render::Hdr>(r_);
                 o3.gradePass = hdr_->available() ? hdr_.get() : nullptr;
             }
         }
         if (render::Effects* fx = mapRenderer_->effects()) {  // Modern effects, drawn in world space
             // Emitters cull to a ground rectangle: the 3D view sees about twice the 2D one.
-            const render::Camera wide{pose.cx - viewW / cam_.zoom, pose.cy - viewH / cam_.zoom, cam_.zoom * 0.5f};
+            const render::Camera wide{pose.cx - viewW / pose.zoom, pose.cy - viewH / pose.zoom, pose.zoom * 0.5f};
             mapRenderer_->setEffectClock(double(world.gameTicks()) + tickAccumulator_);
-            fx->setDetail(effectDetail());
+            fx->setDetail(effectDetail() * (graphicsLoad_ == 2 ? .54f : graphicsLoad_ == 1 ? .78f : 1.f));
             fx->setIntensity(static_cast<render::FxIntensity>(settings_.effectsIntensity));  // (same order: Clean, Balanced, Cinematic)
             fx->setCardTilt(pose.tilt);  // effects on building art stand on the cards (render3d)
             fx->setAnchors(view3d());   // ... or leave the models' anchors (refinery flues)
@@ -6485,7 +7253,7 @@ void Session::renderFrame(Ui& ui) {
         }
     };
     auto groundMarkers = [&] {
-        drawPlacement(world);
+        drawPlacement(world, ui);
         // Co-op awareness (session_coop.cpp): the allies' placement footprints and the map pings, in every graphics mode.
         drawPartnerPlacements(ui, world);
         if (!peek) {
@@ -6580,6 +7348,7 @@ void Session::renderFrame(Ui& ui) {
         SDL_SetRenderDrawColor(r_, repair ? 111 : 255, 255, repair ? 151 : 255, originalBox ? 255 : 220);
         SDL_RenderRect(r_, &box);
     }
+    if (!classic && !peek && !eyes) { drawFieldHud(ui, viewH); drawLab(ui,viewH); }
     if (peek) drawClassicPeekLabel();
     // Overlays: mission messages (top-left), mission timer (top centre), game end banner.
     messageLog_.erase(std::remove_if(messageLog_.begin(), messageLog_.end(),
@@ -6589,12 +7358,31 @@ void Session::renderFrame(Ui& ui) {
     float mx = 12 * ppp_;
     if (phone_ && minimapArea_.w > 0) mx = minimapArea_.x + minimapArea_.w + 8 * ppp_;
     else if (phone_) mx = safe_.x + 8 * ppp_;
-    for (const auto& l : messageLog_) {
-        if (classic) break;  // drawn by the original UI
-        // One font pixel per window point (2x2 output pixels at Render resolution: Full on Retina).
-        text_->draw(l.text, mx, my, render::Colour{240, 225, 190, 255}, ppp_);
-        my += text_->height(ppp_) + 3 * ppp_;
-    }
+    auto drawMessages = [&](SDL_FRect menu) {
+        if (messageLog_.empty()) return;
+        // Match panel hint sizing, also after a live UI-scale change.
+        const float scale=2.f*skin_->ts();
+        const float line=skin_->textH(scale)+skin_->px(3);
+        const float room=std::max(32.f,viewW_-mx-skin_->px(8));
+        auto width=[&](const std::string& t){return skin_->textW(t,scale);};
+        std::vector<std::string> rows;
+        for(const auto& msg:messageLog_) {
+            if(width(msg.text)<=room) rows.push_back(msg.text);
+            else for(const auto& part:launcher::wrapText(msg.text,room,width)) rows.push_back(part);
+        }
+        // Keep production controls stationary when an alert arrives.
+        const float gap=skin_->px(6);
+        const float visible=std::min(float(rows.size())*line,(viewH_-my)*.5f);
+        if(menu.w>0 && menu.y<my+visible && menu.y+menu.h>my &&
+           menu.y+menu.h+gap+line<=viewH_)
+            my=menu.y+menu.h+gap;
+        const int first=std::max(0,int(rows.size())-std::max(1,int((viewH_-my)*.5f/line)));
+        for(int i=first;i<int(rows.size());++i) {
+            skin_->label(rows[i],mx,my,render::Colour{255,238,200,255},scale);
+            my+=line;
+        }
+    };
+    if (phone_ && !classic) drawMessages({});
     const auto end = myEndState();
     if (end != game::GameEnd::None) {
         // UI_ENG.R16 banners: frames with "MISSION ACCOMPLISHED" / "MISSION FAILED".
@@ -6681,7 +7469,7 @@ void Session::renderFrame(Ui& ui) {
                 SDL_RenderTexture(r_, classicTarget_, &src, &dst);
             }
         }
-        if (!lastEnemies_.empty() || !partners_.empty() || !netPings_.empty() || ping_.drawing) {  // "Show last enemies" and the co-op marks
+        if (!radarAlerts_.pulses.empty() || !lastEnemies_.empty() || !partners_.empty() || !netPings_.empty() || ping_.drawing) {  // "Show last enemies" and the co-op marks
             SDL_SetRenderViewport(r_, nullptr);                                    // on the original radar (window pixels)
             SDL_SetRenderClipRect(r_, nullptr);
             SDL_SetRenderScale(r_, 1.0f, 1.0f);
@@ -6731,13 +7519,7 @@ void Session::renderFrame(Ui& ui) {
         radarFade_ = 0;
         updateMinimap(world, playerSide_, !world.radarActive(playerSide_));
         skin_->fill(minimapArea_, render::Colour{4, 4, 4, 255});
-        std::vector<SDL_FPoint> footprint;
-        minimap_->draw(minimapArea_, cam_, viewW_, viewH, 1.0f, true, viewFootprint3D(footprint) ? &footprint : nullptr,
-                       compactSidebar_);
-        if (compactSidebar_) render::compact::radarGrid(*skin_, minimap_->placement(minimapArea_, true));
-        // "Show last enemies": also in the Navigate box without a radar (finding them is the point).
-        drawLastEnemyBlips([&](float x, float y, float& sx, float& sy) { return minimap_->worldToScreen(x, y, sx, sy); }, ppp_);
-        drawPartnerMinimap([&](float x, float y, float& sx, float& sy) { return minimap_->worldToScreen(x, y, sx, sy); }, ppp_);
+        drawRadarLayers(viewH, 1.f);
     } else {
         if (radarFade_ == 0) radarFade_ = 1;
         skin_->radarOff(minimapArea_, float(std::min(radarFade_, 64)) / 64.0f, render::tr("RADAR OFFLINE"));
@@ -6749,6 +7531,7 @@ void Session::renderFrame(Ui& ui) {
     const float blockBottom = command_->blockBottom();
     sidebar_->draw(SDL_FRect{float(viewW_), blockBottom, float(outW_ - viewW_), float(outH_) - blockBottom}, world, playerSide_,
                    mouseX_, mouseY_, compactSidebar_, fieldOrders(), settings_.productionColumns() && !padPanel_);
+    command_->setBriefing(!net_ && !replay_ && !cfg_.presetPreview && end == game::GameEnd::None && hasBriefing());
     command_->drawTopBar(world, playerSide_, mouseX_, mouseY_);
     if (fieldOrders()) {
         const int target = cursorMode_ == 4 || cursorMode_ == 5 ? weaponBehaviour_ : -1;
@@ -6770,6 +7553,7 @@ void Session::renderFrame(Ui& ui) {
         drawTacticalPauseMark(viewW_ / 2.0f, command_->topBarH() + skin_->px(peek ? 26 : 8), skin_->ts());
     if (!paused_ && end == game::GameEnd::None) drawProductionMenu();
     else productionMenu_.hide();
+    drawMessages(productionMenu_.bounds());
     if (!paused_ && end == game::GameEnd::None) drawFieldOrdersHint();
     // Hover tooltips (panel icons / buttons); not over menus.
     if (!paused_ && end == game::GameEnd::None) {
@@ -6867,6 +7651,12 @@ Session::CursorChoice Session::cursorAt(float x, float y) {
     }
     c.id = render::pickCursor(world, q);
     if (q.mode == 0) c.id = render::scrollCursor(c.id, scrollDx_, scrollDy_, scrollBlockedX_, scrollBlockedY_);
+    if (q.overBattlefield && q.mode == 0 && !q.ctrl && !q.alt && !q.attackMove &&
+        (!q.shift || q.modernControls) && !scrollDx_ && !scrollDy_) {
+        int owner=-1, index=-1;
+        const auto* unit=world.unitAt(q.worldX,q.worldY,owner,index);
+        c.shield=unit && owner==playerSide_ && world.canGuardHarvester(playerSide_,*unit);
+    }
     lastCursor_ = c.id;
     return c;
 }
@@ -6901,7 +7691,10 @@ void Session::drawEndPrompt(Ui& ui) {
     const std::string msg = render::tr("Click or press Enter to return to the menu");
     const float s = ui.textScale;
     const float w = ui.textWidth(msg, s) + 40, h = ui.textHeight(s) + 18;
-    const SDL_FRect box{viewW_ / 2.0f - w / 2, viewH_ / 3.0f + 31 * 3 + 30, w, h};
+    SDL_FRect box{viewW_ / 2.0f - w / 2, viewH_ / 3.0f + 31 * 3 + 30, w, h};
+    // On short windows the standard prompt would cover the battle report.
+    if (fieldHudEnabled() && SDL_HasRectIntersectionFloat(&box, &fieldHud_.panel))
+        box.y = command_->topBarH() + 6 * ppp_;
     ui.panel(box);
     const float pulse = 0.65f + 0.35f * std::sin(now / 300.0f);
     ui.text(msg, box.x + w / 2, box.y + 9, Colour{255, 226, 170, static_cast<unsigned char>(255 * pulse)}, s, Align::Centre);
@@ -6919,7 +7712,7 @@ void Session::openCheats(bool fromPause) {
 }
 
 void Session::drawCheats(Ui& ui) {
-    switch (cheatMenu_->frame(ui, *world_, playerSide_, sprites_.get(), outW_, outH_)) {
+    switch (cheatMenu_->frame(ui, *world_, playerSide_, iconSprites_.get(), outW_, outH_)) {
     case CheatMenu::Result::None: break;
     case CheatMenu::Result::Close:
         cheatsOpen_ = false;
@@ -6938,7 +7731,7 @@ void Session::drawCheats(Ui& ui) {
 void Session::drawPauseMenu(Ui& ui) {
     // Our own pages (Enhanced pause menu / options / slots, the cheat menu in any mode) use the
     // TrueType UI font. The Original single-player menus use the bitmap font.
-    const bool modernPage = settings_.enhancedMenus() || net_ || pauseOptions_;
+    const bool modernPage = settings_.enhancedMenus() || net_ || pauseOptions_ || pauseBriefing_;
     Ui::ModernScope modern(ui, modernPage || (cheatsOpen_ && cheatMenu_));
     if (testRestart_) {  // D2K_TEST_RESTART: the button's request (update() restarts, then probes the picking)
         testRestart_ = false;
@@ -6959,7 +7752,7 @@ void Session::drawPauseMenu(Ui& ui) {
     if (net_ && net_->session) { drawNetPauseMenu(ui); return; }  // a network game: its own Esc menu (session_net.cpp)
     const float s = Ui::bodyScaleFor(outW_, outH_);
     ui.textScale = Ui::labelScaleFor(outW_, outH_);
-    const bool briefing = hasBriefing();  // campaign / custom missions (not skirmish: INGAME_SKIRMISH)
+    const bool briefing = (classicUi() || phone_ || replay_ || cfg_.presetPreview || myEndState() != game::GameEnd::None) && hasBriefing();
     const int kRows = 7 + (ruleCheats() ? 1 : 0) + (briefing ? 1 : 0);
     const float gap = 10 * s;
     // Short windows (phones in landscape): Resume across, the other buttons in two columns, so
@@ -7004,24 +7797,34 @@ void Session::drawPauseMenu(Ui& ui) {
 
 void Session::openSlots(bool saving) {
     pauseSlots_ = saving ? 1 : 2;
+    saveDelete_ = {};
     pauseOptions_ = false;
-    slots_ = listSaveSlots(!saving);  // loading: the autosaves too (never written by hand)
+    slots_ = menuSaveSlots(!saving);  // loading: the autosaves too (never written by hand)
     slotStatus_.clear();
     slotScroll_ = 0;
     // Saving: the first empty slot (else the oldest); loading: the newest save.
     slotSel_ = 0;
     std::int64_t best = saving ? INT64_MAX : INT64_MIN;
     bool foundEmpty = false;
-    for (const SaveSlot& sl : slots_) {
-        if (saving && !sl.used && !foundEmpty) { slotSel_ = sl.index; foundEmpty = true; }
+    for (int row = 0; row < int(slots_.size()); ++row) {
+        const auto& sl = slots_[row];
+        if (saving && !sl.used && !foundEmpty) { slotSel_ = row; foundEmpty = true; }
         if (!sl.valid || foundEmpty) continue;
-        if (saving ? sl.meta.savedAt < best : sl.meta.savedAt > best) { best = sl.meta.savedAt; slotSel_ = sl.index; }
+        if (saving ? sl.meta.savedAt < best : sl.meta.savedAt > best) { best = sl.meta.savedAt; slotSel_ = row; }
     }
 }
 
 // Save / load slot page of the pause menu.
 void Session::drawPauseSlots(Ui& ui) {
     const bool saving = pauseSlots_ == 1;
+    if (saveDelete_.pending) {
+        if (saveDelete_.draw(ui)) {
+            slots_ = menuSaveSlots(!saving);
+            slotScroll_ = Ui::kShowSelected;
+            slotStatus_.clear();
+        }
+        return;
+    }
     const float s = Ui::bodyScaleFor(outW_, outH_);
     ui.textScale = Ui::labelScaleFor(outW_, outH_);
     ui.bodyScale = ui.textScale;
@@ -7039,7 +7842,7 @@ void Session::drawPauseSlots(Ui& ui) {
                             ? std::string(render::tr(sl.error.find("version") != std::string::npos ? "incompatible version"
                                                                                                     : "unreadable"))
                             : slotDetail(sl),
-                        saving || sl.valid});
+                        saving || sl.used});
     const SDL_FRect listR{box.x + 20 * s, box.y + 80 * s, w - 40 * s, listH};
     const int activated = ui.list(listR, rows, slotSel_, slotScroll_);
     const bool selValid = slotSel_ >= 0 && slotSel_ < int(slots_.size());
@@ -7051,32 +7854,41 @@ void Session::drawPauseSlots(Ui& ui) {
     else if (saving && sel && sel->used)
         ui.text(render::tr("This overwrites the selected save"), box.x + w / 2, statusY, theme::kDim, ui.textScale, Align::Centre);
     const float by = statusY + ui.textHeight(ui.textScale) + 16 * s;
-    const bool back = ui.button(SDL_FRect{box.x + 20 * s, by, 180 * s, bh}, render::tr("Back"));
+    const float bw = (w - 80 * s) / 3;
+    const bool back = ui.button({box.x + 20 * s, by, bw, bh}, render::tr("Back"));
+    const bool erase = ui.button({box.x + (w - bw) / 2, by, bw, bh}, render::tr("Delete"),
+                                 ButtonStyle::Normal, sel && sel->used);
+    if (!back && saveDelete_.request(ui, sel, erase)) return;
     const bool canAct = sel && (saving || sel->valid);
     const char* label = render::tr(saving ? (sel && sel->used ? "Overwrite" : "Save") : "Load");
-    const bool act = ui.button(SDL_FRect{box.x + w - 200 * s, by, 180 * s, bh}, label, ButtonStyle::Primary, canAct) ||
+    const bool act = ui.button(SDL_FRect{box.x + w - 20 * s - bw, by, bw, bh}, label, ButtonStyle::Primary, canAct) ||
                      (activated >= 0 && canAct);
     if (back || ui.takeBack()) {
         pauseSlots_ = 0;
-        ui.resetFocus((saving ? 2 : 3) + (hasBriefing() ? 1 : 0));
+        ui.resetFocus((saving ? 2 : 3) + ((classicUi() || phone_ || replay_ || cfg_.presetPreview || myEndState() != game::GameEnd::None) && hasBriefing() ? 1 : 0));
         return;
     }
     if (!act) return;
     if (saving) {
         std::string err;
-        if (saveToSlot(slotSel_, err)) {
-            slots_ = listSaveSlots();
-            slotStatus_ = render::trf("Saved to slot %d", slotSel_ + 1);
+        const int slot = sel->index;
+        if (saveToSlot(slot, err)) {
+            slots_ = menuSaveSlots();
+            slotScroll_ = 0;
+            for (int row = 0; row < int(slots_.size()); ++row)
+                if (slots_[row].index == slot) slotSel_ = row;
+            slotStatus_ = render::trf("Saved to slot %d", slot + 1);
         } else {
             slotStatus_ = std::string(render::tr("Save failed:")) + " " + err;
         }
     } else {
-        loadSlot_ = slotSel_;
+        loadSlot_ = sel->index;
         result_ = SessionResult::LoadGame;
     }
 }
 
 void Session::openBriefing() {
+    briefingFromHud_ = false;
     pauseBriefing_ = true;
     pauseOptions_ = false;
     pauseSlots_ = 0;
@@ -7125,7 +7937,10 @@ void Session::drawPauseBriefing(Ui& ui) {
                 theme::kDim, ui.textScale, Align::Right);
     if (ui.button(back, render::tr("Back"), ButtonStyle::Primary) || ui.takeBack()) {
         pauseBriefing_ = false;
-        ui.resetFocus(2);
+        if (briefingFromHud_) {
+            briefingFromHud_ = false;
+            setPaused(false);
+        } else ui.resetFocus(2);
     }
 }
 
@@ -7249,7 +8064,7 @@ void Session::drawLiveAdjust(Ui& ui) {
     const bool picture = render3d::gpuHdrOk();
     const bool grade = settings_.threeD();
     const bool depth = settings_.threeD() && settings_.stereo != Settings::Stereo::Off && stereoFrame() != nullptr;
-    const int nSliders = (picture ? 4 : 0) + (depth ? 2 : 0), nChoices = 1 + (grade ? 1 : 0);
+    const int nSliders = (picture ? 4 : 0) + (depth ? 2 : 0), nChoices = (settings_.lookLocked ? 0 : 1) + (grade ? 1 : 0);
     const float rh = 34 * s, gap = 8 * s, pad = 10 * s;
     // The battlefield's part of the screen (the Enhanced sidebar stays as it is; phones: the safe area).
     const float x0 = phone_ ? safe_.x : 0.0f, x1 = phone_ ? safe_.x + safe_.w : float(std::max(viewW_, 64));
@@ -7322,7 +8137,7 @@ void Session::drawLiveAdjust(Ui& ui) {
         int g = settings_.naturalGrade ? 1 : 0;
         if (ui.choice(cells[c++], render::tr("Colour grade"), g, {render::tr("Vivid"), render::tr("Realistic")})) settings_.naturalGrade = g == 1;
     }
-    {
+    if (!settings_.lookLocked) {
         int v = static_cast<int>(settings_.effectsIntensity);
         if (ui.choice(cells[c++], render::tr("Effects intensity"), v,
                       {render::tr("Clean"), render::tr("Balanced"), render::tr("Cinematic")}))
@@ -7343,3 +8158,19 @@ void Session::drawLiveAdjust(Ui& ui) {
 }
 
 }  // namespace d2k::platform
+
+namespace d2k::platform {
+bool Session::scoreDanger() const {
+    if(!world_ || playerSide_<0 || playerSide_>=game::kMaxSides) return false;
+    const auto& side=world_->sides()[playerSide_];
+    for(int i=side.firstUnit; i>=0; i=side.nextObject(i)) {
+        const auto& u=side.units[i];
+        if (u.alive && (u.lastAttacked<=2 || u.lastFired<=2)) return true;
+    }
+    for(int i=side.firstBuilding; i>=0; i=side.nextObject(i)) {
+        const auto& b=side.buildings[i];
+        if (b.alive && b.lastAttacked<=2) return true;
+    }
+    return false;
+}
+}

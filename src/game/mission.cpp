@@ -26,6 +26,30 @@ GameEnd World::gameEndState() const {
     return GameEnd::None;
 }
 
+// BAL-56. Original A4V1 has no time limit. Events 17 and 19 warn the Fremen
+// of a new attack (message 607). Count down to the next such warning, never
+// to an invented mission deadline. The live conditions already survive saves.
+std::int32_t World::hudTimer() const {
+    if (timerValue_ >= 0 || skirmish || multiplayer() || playAs() || ext_.active || win_ || lose_ ||
+        events_.size() != 25 || conditions_.size() != 24) return timerValue_;
+    const auto warning = [&](int index, int condition) {
+        const auto& e = events_[index];
+        return e.type == 17 && e.numConditions == 1 && e.conditionIndex[0] == condition &&
+               !e.conditionNot[0] && rd32(&e.data[21]) == 607;
+    };
+    const auto& sietch = conditions_[14];
+    const auto& periodic = conditions_[8];
+    const auto& early = conditions_[9];
+    if (sietch.type != 0 || sietch.side != 4 || sietch.arg1 != 16 ||
+        !warning(17, 8) || !warning(19, 9) || periodic.type != 3 || periodic.arg2 != 3 ||
+        periodic.val2 != 15000 || early.type != 2 || early.val2 != 7000) return timerValue_;
+    // Timer increments before comparison. Interval fires the tick AFTER
+    // reaching zero, then resets until its repeat count is exhausted.
+    auto remaining = periodic.val2 - periodic.val1 % periodic.val2;
+    if (early.value && early.val1 < remaining) remaining = early.val1 + 1;
+    return static_cast<std::int32_t>(remaining);
+}
+
 // Mission__LoadObjectives (binary .MIS path): the event (64 x 72 bytes) and condition
 // (48 x 28 bytes) tables, their counts and _gTimerValue (the .MIS "time limit" dword).
 void World::loadMissionEvents(const formats::MisFile& mission) {
@@ -189,7 +213,7 @@ void World::checkEvents() {
     const int evalSide = (gameTicks_ & 0xF) >> 1;
     // The low bit of gGameTicks picks buildings (even ticks) or units (odd ticks).
     evaluateExists(evalSide, (gameTicks_ & 1) != 0);
-    if (freeHarvester_) freeHarvesterCheck();  // "Free harvester when none left" (subsumes the co-op replacement)
+    if (freeHarvester_ || atreidesSeven_) freeHarvesterCheck();  // "Free harvester when none left" (subsumes the co-op replacement)
     else if (mp_.active) coopHarvesterReplacement();
     if (idleHarvesters_) updateIdleHarvesters();  // not original: "Idle harvesters: Back to work"
     if (!skirmish && ext_.active) {
@@ -257,7 +281,7 @@ void World::checkEvents() {
             case 8: {  // Spice Harvested: the local player's credits >= value
                 // (play as another side: the side the mission was written for)
                 const Side& me = sides_[scriptSide() & 7];
-                if (c.value <= static_cast<std::uint32_t>(me.spice + me.cash)) r = 1;
+                if (rulesExt().meetsHarvestQuota(me, c.value)) r = 1;
                 break;
             }
             case 9: r = c.value != 0; break;  // Flag
@@ -337,6 +361,7 @@ int World::startReinforcement(int side, int x, int y, const std::uint8_t* units,
     while (i < 10 && s.deliveries[i].active) ++i;
     if (i >= 10) return -1;  // DebugFatal "Too many deliveries"
     Delivery& d = s.deliveries[i];
+    palaceTargets_[side & 7][i] = 0;
     d.veteranDrop = false;
     d.active = true;
     d.started = false;
@@ -361,6 +386,7 @@ void World::executeEvent(const MisEvent& e) {
         if (s.primaryBuilding[7] == kNoIndex) return;
         [[fallthrough]];
     case 0:  // Reinforcement (carryall)
+        if (!e.type && supplyReplacementPending(side, e.data.data(), e.amount)) return;
         if (coopWaveLevel() != mp_rules::kEnemyNormal) {  // co-op "Enemy strength" (not original): a bigger wave
             const auto wave = coopScaledWave(side, e.data.data(), std::min<int>(e.amount, 25));
             for (std::size_t at = 0; at < wave.size(); at += 39)  // (a delivery holds 39; the rest in a second one)
@@ -371,7 +397,7 @@ void World::executeEvent(const MisEvent& e) {
         startReinforcement(side, e.x, e.y, e.data.data(), std::min<int>(e.amount, 25), e.arg4, e.type == 0 ? 1 : 2);
         return;
     case 2:  // Allegiance: diplomacy[side][arg2] = arg3; ally/neutral drop current targets
-        diplomacy_[side][e.arg2 & 7] = static_cast<std::uint8_t>(e.arg3);
+        setDiplomacy(side, e.arg2, static_cast<std::uint8_t>(e.arg3));
         if (e.arg3 == 0 || e.arg3 == 2) resetEnemyForSide(side, e.arg2);
         return;
     case 4: ai_[side].b(0x1E) = 1; return;                 // Berserk (CAI __GoBeserk)

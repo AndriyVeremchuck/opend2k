@@ -313,6 +313,8 @@ fragment float4 terrain2_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], 
     if (u.fog2.w < 1.5) s = max(s, 1.0 - smoothstep(0.0, 8.0, min(e.x, e.y)));
     const float d = distance(in.wpos, u.fog.xyz);
     const float f = smoothstep(u.fog.w, u.fog2.x, d) * aerialK(pl);
+    if (((u.fog2.w > 0.5 && u.fog2.w < 1.5) || u.fog2.w > 2.5) && all(p >= 0.0) && all(p < mapSize))
+        rgb = baseFill(rgb, shroud.sample(shroudSamp, p / mapSize).g);
     rgb = mix(rgb, u.fogColor.rgb, f) * (1.0 - s);
     return float4(rgb, 1.0);
 }
@@ -419,6 +421,8 @@ fragment float4 rock_fs(VOut in [[stage_in]], constant FU& u [[buffer(0)]], cons
     if (s > 0.996) discard_fragment();
     rgb *= dustHaze(pl, in.wpos);  // Reimagined: drifting dust veils
     const float f = smoothstep(u.fog.w, u.fog2.x, distance(in.wpos, u.fog.xyz)) * aerialK(pl);
+    if (((u.fog2.w > 0.5 && u.fog2.w < 1.5) || u.fog2.w > 2.5) && all(p >= 0.0) && all(p < mapSize))
+        rgb = baseFill(rgb, shroud.sample(shroudSamp, p / mapSize).g);
     rgb = mix(rgb, u.fogColor.rgb, f) * (1.0 - s);
     return float4(rgb, 1.0);
 }

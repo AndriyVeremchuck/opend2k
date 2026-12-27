@@ -23,6 +23,13 @@ bool World::canHaveRallyPoint(int side, int buildingIndex) const {
     const Building& b = s.buildings[buildingIndex];
     if (!b.alive) return false;
     const int beh = buildingTemplate(b).specialBehavior;
+    const auto& t = buildingTemplate(b);
+    const auto& T = rules_.templates->bin;
+    if (!multiplayer() && b.state != 17 && b.health > 0 &&
+        (t.buildingGroup == T.groupIds[group_ids::kAtreidesPalace] ||
+         t.buildingGroup == T.groupIds[group_ids::kOrdosPalace] ||
+         (sardaukarDropType_ >= 0 && t.buildingGroup == T.units[sardaukarDropType_].prereq1BuildingGroup)))
+        return true;
     return (beh >= building_behaviour::kLightFactory && beh <= building_behaviour::kStarport) ||
            beh == building_behaviour::kRepairPad;
 }

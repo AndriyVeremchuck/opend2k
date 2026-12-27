@@ -30,6 +30,8 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include "platform/orbit_film.hpp"
+
 namespace d2k::platform {
 
 namespace fs = std::filesystem;
@@ -189,3 +191,16 @@ void OptionClips::setDirectory(const std::string& dir) {
 }
 
 }  // namespace d2k::platform
+
+namespace d2k::platform {
+bool decodeSiegeFrame(const std::vector<unsigned char>& jpeg, std::vector<unsigned char>& rgba, int width, int height) {
+    int w = 0, h = 0, c = 0;
+    if (!stbi_info_from_memory(jpeg.data(), int(jpeg.size()), &w, &h, &c) || w != width || h != height) return false;
+    auto* pixels = stbi_load_from_memory(jpeg.data(), int(jpeg.size()), &w, &h, &c, 4);
+    if (!pixels) return false;
+    const bool valid = w == width && h == height;
+    if (valid) rgba.assign(pixels, pixels + width*height*4);
+    stbi_image_free(pixels);
+    return valid;
+}
+} // namespace d2k::platform

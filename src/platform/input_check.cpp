@@ -141,6 +141,52 @@ void Session::inputCheck() {
             ev.button.down = false;
             handleEvent(ev);
         };
+        if (std::getenv("D2K_SHIELD_CHECK")) {
+            select(tank);
+            if (is3d && !settings_.keys.customised()) {
+                const auto kc = keyContext();
+                using K = KeyAction;
+                bool ok = actionKey(K::TurnLeft, SDL_SCANCODE_Q, kc) == modern &&
+                          actionKey(K::TurnRight, SDL_SCANCODE_E, kc) == modern &&
+                          actionKey(K::AttackMove, modern ? SDL_SCANCODE_C : SDL_SCANCODE_A, kc) &&
+                          resolveKey(modern ? SDL_SCANCODE_Z : SDL_SCANCODE_S, SDL_KMOD_NONE, kc) == K::Stop &&
+                          resolveKey(modern ? SDL_SCANCODE_F : SDL_SCANCODE_D, SDL_KMOD_NONE, kc) == K::Deploy;
+                const SDL_Scancode letters[] = {SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D};
+                const SDL_Scancode arrows[] = {SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT};
+                const K moves[] = {K::ScrollUp, K::ScrollDown, K::ScrollLeft, K::ScrollRight};
+                for (int j=0; j<4; ++j) {
+                    bool keys[SDL_SCANCODE_COUNT]{};
+                    keys[letters[j]]=true;
+                    ok &= actionHeld(moves[j], keys, SDL_SCANCODE_COUNT, kc)==modern;
+                    ok &= actionKey(moves[j], arrows[j], kc);
+                    if (modern) {
+                        ok &= resolveKey(letters[j], SDL_KMOD_NONE, kc)==K::None;
+                        ok &= !actionKey(K::AttackMove, letters[j], kc);
+                    }
+                }
+                log("WASD_CHECK %s ok=%d",c.name,int(ok));
+                if (!ok) ++fails;
+            }
+            const auto& u=me.units[harv];
+            const float x=float(u.posX)/65536, y=float(u.posY)/65536;
+            float sx=(x-cam_.x)*cam_.zoom, sy=(y-cam_.y)*cam_.zoom;
+            const bool onscreen=(!view3d() || view3d()->worldToScreen(x,y,0,sx,sy))
+                && sx>=0 && sy>=0 && sx<viewW_ && sy<viewH_ && !overUi(sx,sy);
+            if (onscreen) {
+                const bool badge=cursorAt(sx,sy).shield;
+                const auto n=world.pendingOrders();
+                click(sx,sy);
+                const bool issued=world.pendingOrders()>n && me.units[tank].selected;
+                log("SHIELD_CHECK %s badge=%d issued=%d",c.name,int(badge),int(issued));
+                ++total;
+                fails+=!badge || !issued;
+                world.discardPendingOrders();
+            }
+            deselectAll();
+            if (++cfgI<nCfg) phase=1;
+            else { fails+=total<(is3d?5:2); phase=7; }
+            return;
+        }
         struct Target { const char* name; int building; int unit; };
         const Target targets[2] = {{"repair pad", pad, tank}, {"refinery", ref, harv}};
         for (const Target& t : targets) {
@@ -419,7 +465,8 @@ void Session::inputCheck() {
         expect("G guard", pending(SDL_SCANCODE_G));
         expect("R retreat", pending(SDL_SCANCODE_R));
         expect("X scatter", pending(SDL_SCANCODE_X));
-        expect("S stop", pending(SDL_SCANCODE_S));
+        const bool wasd = actionKey(KeyAction::ScrollDown, SDL_SCANCODE_S, keyContext());
+        expect(wasd ? "Z stop" : "S stop", pending(wasd ? SDL_SCANCODE_Z : SDL_SCANCODE_S));
         cursorMode_ = 0;
         key(SDL_SCANCODE_T);
         expect("T repair mode", cursorMode_ == 2);

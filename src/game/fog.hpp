@@ -28,6 +28,8 @@ public:
     // `viewer`'s sight of the current tick (call once per drawn frame; cheap: one circle per own object). Remembers the
     // enemy buildings it sees and forgets those seen gone.
     void update(const World& w, int viewer);
+    // Single-player targeting only needs current visibility, without the presentation mask or ghosts.
+    void updateSight(const World& w, int viewer);
 
     bool ready() const { return w_ > 0 && h_ > 0; }
     int viewer() const { return viewer_; }

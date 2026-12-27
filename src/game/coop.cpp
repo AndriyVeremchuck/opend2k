@@ -908,10 +908,61 @@ bool World::harvesterOnItsWay(const Side& S) const {
 // refinery's dock, as ModelAddBuilding does for a new refinery (that delivery is then "on its way", so there is no
 // second one). A side whose mission script replaces its harvester itself (scriptedHarvesterPeriod) is left to the
 // script. Fixed order, no RNG.
+bool World::supplyReplacementPending(int side, const std::uint8_t* types, int count) const {
+    // The stock replacement event tests live harvesters only. Its carryall
+    // must not race a dock delivery already en route after the last loss.
+    if (!atreidesSeven_ || side != mySide() || count != 1 ||
+        types[0] >= rules_.templates->bin.unitCount ||
+        rules_.templates->bin.units[types[0]].specialBehavior != behaviour::kHarvester ||
+        !scriptedHarvesterPeriod(side)) return false;
+    for (const auto& d : sides_[side].deliveries)
+        if (d.active && d.deployAction == 4 && d.units[0] == types[0]) return true;
+    return false;
+}
+
 void World::freeHarvesterCheck() {
-    if (!freeHarvester_) return;
     const int s = static_cast<int>(gameTicks_ & 7);
     Side& S = sides_[s];
+    if (atreidesSeven_ && s == 0 && s == mySide() && S.participates && gameEndState() == GameEnd::None) {
+        // Late campaign aid is unconditional. Reserve each dock once, even
+        // when loading mid-flight, and count extra player orders as supply.
+        const auto& bin = rules_.templates->bin;
+        auto harvester = [&](int t) {
+            return t >= 0 && t < bin.unitCount && bin.units[t].specialBehavior == behaviour::kHarvester;
+        };
+        struct Plant { int index, x, y; bool covered = false; };
+        std::vector<Plant> plants;
+        for (int i = S.firstBuilding; i >= 0; i = S.nextObject(i)) {
+            const auto& b = S.buildings[i];
+            if (!b.alive || b.health <= 0 || b.state == 17 ||
+                (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup)) ||
+                buildingTemplate(b).specialBehavior != building_behaviour::kRefinery) continue;
+            auto& p = plants.emplace_back(Plant{i, 0, 0});
+            refineryDock(b, p.x, p.y);
+        }
+        int need = int(plants.size());
+        if (!need) return;
+        for (int i = S.firstUnit; i >= 0; i = S.nextObject(i)) {
+            const auto& u = S.units[i];
+            if (!u.alive || u.health <= 0 || u.state == UnitState::Dead || !harvester(u.type)) continue;
+            if (--need == 0) return;
+            for (auto& p : plants) if (p.index == u.refineryIndex) p.covered = true;
+        }
+        for (const auto& d : S.deliveries) if (d.active) {
+            for (const auto type : d.units) {
+                if (type == 0xff) break;
+                if (!harvester(type)) continue; // including the 0xfe unloaded sentinel
+                if (--need == 0) return;
+                for (auto& p : plants) if (p.x == d.x && p.y == d.y) p.covered = true;
+            }
+        }
+        for (const auto& p : plants) if (!p.covered) {
+            queueDelivery(S, p.x, p.y, std::uint8_t(bin.groupIds[group_ids::kHarvester]), 1, 4);
+            if (--need == 0) break; // full slots are retried on the next scan
+        }
+        return;
+    }
+    if (!freeHarvester_) return;
     std::uint32_t& since = freeHarvesterSince_[static_cast<std::size_t>(s)];
     int refinery = -1;
     if (S.participates)
@@ -919,7 +970,46 @@ void World::freeHarvesterCheck() {
             const Building& b = S.buildings[static_cast<std::size_t>(i)];
             if (b.state != 17 && buildingTemplate(b).specialBehavior == building_behaviour::kRefinery) refinery = i;
         }
-    if (refinery < 0 || harvesterOnItsWay(S) || (!skirmish && scriptedHarvesterPeriod(s) != 0)) {
+    const bool local = !mp_.active && s == mySide();
+    if (local && refinery >= 0) {
+        // Count the vehicles themselves (including carried/docked ones).
+        // Deliveries contain template IDs until the passenger is spawned.
+        // While any harvester is inbound, never dispatch a second one.
+        const auto& bin = rules_.templates->bin;
+        auto harvester = [&](int type) {
+            return type >= 0 && type < bin.unitCount && bin.units[type].specialBehavior == behaviour::kHarvester;
+        };
+        for (const auto& d : S.deliveries) if (d.active)
+            for (auto type : d.units) {
+                if (type == 0xff) break;
+                if (type != 0xfe && harvester(type)) { since = 0; return; }
+            }
+        int vehicles = 0, plants = 0;
+        for (int j=S.firstUnit; j>=0; j=S.nextObject(j)) {
+            const auto& u=S.units[j];
+            if (u.alive && u.health>0 && u.state!=UnitState::Dead && harvester(u.type)) ++vehicles;
+        }
+        refinery = -1;
+        for (int i=S.firstBuilding; i>=0; i=S.nextObject(i)) {
+            const auto& b=S.buildings[i];
+            if (!b.alive || b.health<=0 || b.state==17 ||
+                (b.flags & (building_flags::kSelling | building_flags::kSold | building_flags::kBuildup)) ||
+                buildingTemplate(b).specialBehavior!=building_behaviour::kRefinery) continue;
+            ++plants;
+            if (refinery >= 0) continue;
+            bool assigned = false;
+            for (int j=S.firstUnit; j>=0; j=S.nextObject(j)) {
+                const auto& u=S.units[j];
+                if (u.refineryIndex==i && u.alive && u.health>0 && u.state!=UnitState::Dead && harvester(u.type)) {
+                    assigned=true;
+                    break;
+                }
+            }
+            if (!assigned) refinery=i;
+        }
+        if (vehicles>=plants || (!vehicles && !skirmish && scriptedHarvesterPeriod(s))) refinery=-1;
+    }
+    if (refinery < 0 || (!local && (harvesterOnItsWay(S) || (!skirmish && scriptedHarvesterPeriod(s) != 0)))) {
         since = 0;
         return;
     }
@@ -929,8 +1019,31 @@ void World::freeHarvesterCheck() {
     }
     if (gameTicks_ - since < kFreeHarvesterDelay) return;
     since = 0;
+    // An occupied refinery is a story prop in e.g. FEYS02V2. The script
+    // spawns a harvester after the player's arrival to signal demolition.
+    // Don't let an optional replacement trip that event before the player
+    // reaches it. Check only when a delivery is actually due.
+    if (!mp_.active && !skirmish && ext_.active) {
+        for (const auto& event : ext_.events) {
+            constexpr int destroyBuilding = 60, blocked = 2, byIndex = 8;
+            if (event[13] != destroyBuilding || event[15] != s ||
+                (event[46] & (blocked | byIndex)) || (event[32] & 1)) continue;
+            for (int k = 0; k < event[12] && k < 12; ++k) {
+                const auto index = event[19 + k];
+                if (event[33 + k] || index >= ext_.conditions.size()) continue;
+                const auto& condition = ext_.conditions[index];
+                constexpr int unitExists = 1;
+                if (condition[25] != unitExists || condition[24] != s) continue;
+                const int type = condition[27];
+                if (type < formats::kMaxUnitTypes &&
+                    rules_.templates->bin.units[type].specialBehavior == behaviour::kHarvester) return;
+            }
+        }
+    }
     const Building& b = S.buildings[static_cast<std::size_t>(refinery)];
-    queueDelivery(S, b.tileX + 2, b.tileY + 1, static_cast<std::uint8_t>(rules_.templates->bin.groupIds[group_ids::kHarvester]), 1, 0);
+    int x=b.tileX+2, y=b.tileY+1;
+    if (local) refineryDock(b,x,y);
+    queueDelivery(S, x, y, static_cast<std::uint8_t>(rules_.templates->bin.groupIds[group_ids::kHarvester]), 1, local ? 4 : 0);
 }
 
 }  // namespace d2k::game

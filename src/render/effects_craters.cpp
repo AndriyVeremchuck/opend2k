@@ -193,7 +193,7 @@ void CraterDecals::decals(const game::World& w, const TileAtlas* atlas, bool sho
             const int level = c.damage >> 4;  // 1..15
             const float t = std::sqrt(float(level - 1) / 14.0f);
             Decal d;
-            d.size = (rock ? 24.0f : 26.0f) + (rock ? 26.0f : 30.0f) * t;
+            d.size = (rock ? 24.0f : 26.0f) + (rock ? 26.0f : 30.0f) * t + 9.f * t * t;
             d.x = float(x * 32 + 16) + (float(hsh & 7) - 3.5f);
             d.y = float(y * 32 + 16) + (float((hsh >> 3) & 7) - 3.5f);
             const int variant = (rock ? 4 : 0) + int((hsh >> 6) & 3);

@@ -259,7 +259,7 @@ private:
     void drawMarker(const game::MapObject& o, const Camera& cam);
     // Subtract / Brighten / RedTint / GreenTint draw SpriteCache::getIntensity sprites.
     // Char: darkened by char_.shade, an ember glow added (char_.ember), faded by char_.alpha (vehicle hulks).
-    enum class Blend { Normal, Additive, Half, Flash, Silhouette, Subtract, Brighten, RedTint, GreenTint, Char };
+    enum class Blend { Normal, Additive, Half, Flash, Hostile, Silhouette, Subtract, Brighten, RedTint, GreenTint, Char };
     // degrees != 0: rotated clockwise about the world point (pivotX, pivotY) (Modern effects).
     void blit(const Sprite& sp, float worldX, float worldY, const Camera& cam, Blend mode = Blend::Normal,
               float degrees = 0, float pivotX = 0, float pivotY = 0);
@@ -383,7 +383,7 @@ private:
     // The hull pose of the unit being drawn (drawUnit, vehicleMotion): blitScreen moves every point
     // P of the sprite (not its shadow) by (tx, ty + a (P.x - ax) + b (P.y - ay) + c), screen px.
     // drawUnit: the infantry scale of the unit being drawn (blitUnit grows its frames about the feet; 1 = as is).
-    float unitScale_ = 1.0f;
+    float unitScale_ = 1.0f, unitFoot_ = 0.f;
     struct BodyWarp { bool on = false; float a = 0, b = 0, c = 0, tx = 0, ty = 0, ax = 0, ay = 0; } warp_;
     // Barrel tips measured on the original sprites, for the Modern effects (render/muzzle_tips.hpp).
     std::unique_ptr<MuzzleTips> muzzleTips_;

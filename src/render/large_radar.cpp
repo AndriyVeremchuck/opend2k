@@ -160,7 +160,10 @@ void Large::prepare(const game::World& w, int viewer, const formats::HouseColour
 void Large::objects(const game::World& w, const formats::HouseColours& colours, const game::FogOfWar* fog) {
     units_.clear();
     buildings_.clear();
+    // Terrain retains the fog shading. Overlay current contacts only where the map is explored.
+    if (!w.multiplayer()) fog = nullptr;
     auto sideInk = [&](int side) {
+        if (enemyContact(w, side_, side)) return kEnemyRed;
         const int row = sideColour(w, side);
         return colours[row >= 0 && row < formats::kColourRows ? row : 0][8];
     };
@@ -171,6 +174,7 @@ void Large::objects(const game::World& w, const formats::HouseColours& colours, 
             if (!(mask & (1u << i))) continue;
             const int x = b.tileX + i % 4, y = b.tileY + i / 4;
             if (!image_.visible(x, y, false)) continue;
+            if (enemyContact(w, side_, b.side) && !SightScope::sees(x, y)) continue;
             const bool grey = fog && fog->fogged(x, y);
             buildings_.push_back({x, y, grey ? darken(ink) : ink});
         }
@@ -182,13 +186,17 @@ void Large::objects(const game::World& w, const formats::HouseColours& colours, 
             if (b.alive && !(fog && fog->hidesBuilding(w, b))) structure(b);
         }
         const auto ink = sideInk(s);
+        const bool enemy = enemyContact(w, side_, s);
         for (int i = sd.firstUnit; i != -1; i = sd.nextObject(i)) {
             const auto& u = sd.units[i];
-            if (!u.alive || !image_.visible(u.tileX(), u.tileY(), true) || (fog && fog->hidesUnit(w, u))) continue;
+            if (!u.alive || (fog && fog->hidesUnit(w, u))) continue;
             const auto& t = w.unitTemplate(u);
-            const auto kind = mark(0, u.flags, t.specialBehavior, t.isInfantry, s == side_);
+            const bool track = enemy && t.specialBehavior != game::behaviour::kSandworm;
+            if (track && (!SightScope::sees(u.tileX(), u.tileY()) || radar::absent(u))) continue;
+            if (!image_.visible(u.tileX(), u.tileY(), !track)) continue;
+            const auto kind = mark(0, u.flags, t.specialBehavior, t.isInfantry, s == side_, track);
             if (kind == Mark::None) continue;
-            units_.push_back({u.posX / (65536. * 32), u.posY / (65536. * 32), ink, kind, flash(u.lastAttacked, w.gameTicks())});
+            units_.push_back({u.posX / (65536. * 32), u.posY / (65536. * 32), ink, kind, flash(u.lastAttacked, w.gameTicks()), track});
         }
     }
     if (fog)
@@ -217,7 +225,7 @@ void Large::classic(int centreX, int centreY, std::vector<std::uint32_t>& dst) {
         if (win.explored[i] >= (unit ? 255 : 1)) dst[i] = colour;
     };
     for (const auto& b : buildings_) dot(b.x, b.y, b.colour, false);
-    for (const auto& u : units_) dot(int(u.x), int(u.y), u.kind == Mark::Worm ? 0xFFA5B5C6u : u.colour, true);
+    for (const auto& u : units_) dot(int(u.x), int(u.y), u.kind == Mark::Worm ? 0xFFA5B5C6u : u.colour, !u.enemy);
 }
 
 void Large::drawTerrain(SDL_Renderer* r, float alpha) {

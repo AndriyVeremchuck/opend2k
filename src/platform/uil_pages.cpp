@@ -2,6 +2,10 @@
 
 #include "platform/movies.hpp"
 #include "platform/ui.hpp"
+#include "render/ui_text.hpp"
+
+#include <algorithm>
+#include <filesystem>
 
 namespace d2k::platform {
 
@@ -34,6 +38,7 @@ const formats::UilPage* UilPageStack::page(const std::string& menu) const {
 }
 
 void UilPageStack::setStack(const std::vector<std::string>& menus) {
+    saveDelete_ = {};
     movieMenu_.clear();
     stack_.clear();
     states_.clear();
@@ -148,6 +153,15 @@ std::string UilPageStack::enterButton(const std::string& menu) const {
 
 void UilPageStack::drawPages(const UiStage& st) {
     navigated_ = false;
+    if (saveDelete_.pending) {
+        if (saveDelete_.draw(ui_)) {
+            const auto menu = current();
+            view_.reset();
+            enter(menu, states_[menu] = UilState{});
+            if (menu == "LOAD" && slots_.empty()) back();
+        }
+        return;
+    }
     if (!movieMenu_.empty() && !(movies_ && movies_->active())) {  // the movie is over
         const std::string menu = std::move(movieMenu_);
         const std::vector<std::string> cmds = std::move(movieCommands_);
@@ -184,7 +198,41 @@ void UilPageStack::drawPages(const UiStage& st) {
             drawExtra(menu, st, false);
             continue;
         }
+        // Keep the original rubber button art on legacy and territory-map pages.
+        const bool saveList = menu == "SAVE" || menu == "LOAD";
+        formats::UilPage layout;
+        auto selected = [&]() -> const SaveSlot* {
+            int row = s.lists[menu == "SAVE" ? "saveListBox" : "loadListBox"].sel;
+            return row >= 0 && row < int(slots_.size()) ? &slots_[row] : nullptr;
+        };
+        if (saveList) {
+            if (const auto* cancel = p->find("cancel")) {
+                layout = *p;
+                auto erase = *cancel;
+                erase.name = "deleteSlot";
+                erase.fields.resize(formats::UilWidget::fixedFields("BUTTON"));
+                // The original backdrop has two button wells painted on it.
+                // Cover only that strip and frame three matching controls.
+                formats::UilWidget bar;
+                bar.kind = "GROUPBOX";
+                bar.name = "saveActions";
+                bar.x = 175; bar.y = 329; bar.w = 290; bar.h = 40;
+                bar.fields = {"VDarkGrey", "DarkRed", "NONE"};
+                layout.widgets.insert(std::find_if(layout.widgets.begin(), layout.widgets.end(),
+                    [](const auto& w) { return w.kind == "BUTTON"; }), bar);
+                erase.x = 285;
+                for (auto& w : layout.widgets) {
+                    if (w.name == "saveGame" || w.name == "loadGame") w.x = 190;
+                    if (w.name == "cancel") w.x = 380;
+                }
+                layout.widgets.push_back(erase);
+                ov.text[erase.name] = render::tr("Delete");
+                if (!selected() || !selected()->used) ov.disabled.insert(erase.name);
+                p = &layout;
+            }
+        }
         const std::string released = view_.draw(res_, ui_, *p, st, ov, &s);
+        if (saveList && saveDelete_.request(ui_, selected(), released == "deleteSlot")) return;
         const UilEvents ev = view_.events();
         drawExtra(menu, st, true);
         if (navigated_) break;  // drawExtra navigated (e.g. a click on the credits)

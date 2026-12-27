@@ -1,3 +1,6 @@
+#include <string>
+#include <vector>
+#include "launcher/launcher_wrap.inl"
 #include "render/ui_skin.hpp"
 
 #include <algorithm>
@@ -924,27 +927,50 @@ void UiSkin::clock(const Sprite* bright, const Sprite* grey, const SDL_FRect& ds
 }
 
 void UiSkin::tooltip(const std::vector<TipLine>& lines, float mouseX, float mouseY, float maxX, float maxY) {
-    if (lines.empty()) return;
-    const float pad = px(5), lh = lineH() + px(2);
-    float w = 0;
-    for (std::size_t i = 0; i < lines.size(); ++i) w = std::max(w, textW(lines[i].text, 0, i == 0));
-    w += 2 * pad;
-    const float h = lines.size() * lh + 2 * pad - px(2);
-    // Left of the mouse (the panels are at the right / bottom), slightly below it; on screen.
-    float x = std::max(2.0f, std::min(mouseX - w - px(10), maxX - w - 2));
-    float y = mouseY + px(12);
-    if (y + h > maxY - 2) y = mouseY - h - px(6);
-    y = std::max(2.0f, y);
-    const SDL_FRect box{std::round(x), std::round(y), std::round(w), std::round(h)};
-    fill({box.x + px(1), box.y + px(2), box.w, box.h}, Colour{0, 0, 0, 120});  // drop shadow
-    fill(box, Colour{30, 20, 13, 242});
-    const float one = std::max(1.0f, std::round(k_ * 0.6f));
-    outline(box, Colour{232, 168, 80, 200}, one);
-    fill({box.x + one, box.y + one, box.w - 2 * one, one}, Colour{255, 240, 210, 40});
-    float ty = box.y + pad;
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        label(lines[i].text, box.x + pad, ty, lines[i].colour, 0, i == 0);
-        ty += lh;
+    if (lines.empty() || maxX<32 || maxY<32) return;
+    struct Row { std::string text; Colour colour; bool bold; };
+    std::vector<Row> rows;
+    float factor=2.f, scale=0, pad=0, lh=0, w=0, h=0;
+    // The multiplier is local. Never modify the UI scale or panel hit boxes.
+    for (;;) {
+        scale=ts_*factor;
+        pad=px(5*factor);
+        lh=textH(scale)+px(2*factor);
+        const float room=std::max(1.f,maxX-2*pad-8-px(2*factor));
+        const float limit=std::min(room,std::max(360.f,maxX*.69f));
+        rows.clear();
+        w=0;
+        for(std::size_t i=0;i<lines.size();++i) {
+            auto width=[&](const std::string& t){return textW(t,scale,i==0);};
+            const auto& line=lines[i];
+            auto append=[&](const std::string& t) {
+                w=std::max(w,width(t));
+                rows.push_back({t,line.colour,i==0});
+            };
+            if(width(line.text)<=limit) append(line.text);
+            else for(const auto& part:launcher::wrapText(line.text,limit,width)) append(part);
+        }
+        w=std::ceil(w+2*pad);
+        h=std::ceil(rows.size()*lh+2*pad-px(2*factor));
+        if ((h+px(2*factor)+6<=maxY && w+px(factor)+6<=maxX) || factor<=.5f) break;
+        factor-=.125f;
+    }
+    float x=mouseX-w-px(10);
+    if(x<2 && mouseX+px(10)+w<=maxX-2) x=mouseX+px(10);
+    float y=mouseY+px(12);
+    if(y+h>maxY-2) y=mouseY-h-px(6);
+    x=std::clamp(x,2.f,std::max(2.f,maxX-w-px(factor)-2));
+    y=std::clamp(y,2.f,std::max(2.f,maxY-h-px(2*factor)-2));
+    const SDL_FRect box{std::round(x),std::round(y),w,h};
+    fill({box.x+px(factor),box.y+px(2*factor),w,h},Colour{0,0,0,120});
+    fill(box,Colour{30,20,13,242});
+    const float one=std::max(1.f,px(.6f*factor));
+    outline(box,Colour{232,168,80,200},one);
+    fill({box.x+one,box.y+one,w-2*one,one},Colour{255,240,210,40});
+    float ty=box.y+pad;
+    for(const auto& row:rows) {
+        label(row.text,box.x+pad,ty,row.colour,scale,row.bold);
+        ty+=lh;
     }
 }
 

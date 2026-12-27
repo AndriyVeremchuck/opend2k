@@ -194,7 +194,7 @@ void Effects::spawnDamageSmoke(const game::World& w, float x, float y, float z) 
             if (!u.alive || u.smokeTimer == 0 || u.type < 0 || u.type >= formats::kMaxUnitTypes) continue;
             const float ux = float(u.posX) / 65536.0f, uy = float(u.posY) / 65536.0f;
             if (std::fabs(ux - x) > 8 || std::fabs(uy - y) > 6) continue;
-            const auto& tp = t_.bin.units[u.type];
+            const auto& tp = w.unitTemplate(u);
             hp = tp.hitPoints ? float(u.health) / float(tp.hitPoints) : 0.4f;
             break;
         }

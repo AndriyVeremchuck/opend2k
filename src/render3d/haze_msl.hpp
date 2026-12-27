@@ -73,24 +73,6 @@ static float hazeNoise(float2 p) {
     const float a = hazeHash(i), b = hazeHash(i + float2(1.0, 0.0)), c = hazeHash(i + float2(0.0, 1.0)), d = hazeHash(i + float2(1.0, 1.0));
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
-// The same value noise with its slope: x = the noise 0..1, yz = d noise / d p.
-static float3 hazeNoiseD(float2 p) {
-    const float2 i = floor(p), f = p - i;
-    const float2 s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    const float2 ds = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-    const float a = hazeHash(i), b = hazeHash(i + float2(1.0, 0.0)), c = hazeHash(i + float2(0.0, 1.0)), d = hazeHash(i + float2(1.0, 1.0));
-    const float k1 = b - a, k2 = c - a, k4 = a - b - c + d;
-    return float3(a + k1 * s.x + k2 * s.y + k4 * s.x * s.y, ds * (float2(k1, k2) + k4 * s.yx));
-}
-// One layer of a noise texture (render/haze_noise.hpp) laid over the ground: `pos` the ground point as the layer
-// sees it (world px: drifted, warped), `ax` its first axis (unit; the second is its normal), `inv` 1 / its periods
-// along them (px), `lod` the mip level. x = height 0..1, yz = the height's slope in the world (per px), w = alpha.
-static float4 hzLayer(texture2d<float> T, sampler S, float2 pos, float2 ax, float2 inv, float lod) {
-    const float2 cx = float2(-ax.y, ax.x);
-    const float4 s = T.sample(S, float2(dot(pos, ax), dot(pos, cx)) * inv, level(lod));
-    const float2 g = (s.yz - 0.50196) * 64.25 * inv;  // (the slope code: HazeNoise::kSlopeRange 32 x 255 / 127)
-    return float4(s.x, ax * g.x + cx * g.y, s.w);
-}
 static float hzSeg(float2 p, float2 a, float2 b) {
     const float2 pa = p - a, ba = b - a;
     return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0));
@@ -141,97 +123,41 @@ static float3 hzLightning(float2 p, float fp, float H, float2 G, constant HazeU&
     return c;
 }
 )MSL" R"MSL(
-// The storm's motion at ground point p (twin of render/storm_motion.hpp - change together): x = the local time (s) every
-// drift and evolution of the storm runs on, yz = the extra drift of this area's own wind (px per unit of speed, to
-// add to the main wind's w * x). v3 ran on the clock itself; the local time runs at 1/3 .. 1/2 of that: a speed field
-// that is a slow wave in time with a phase from large smooth noise (~30 cells), so some areas creep at a third while
-// others roll at a half, and the field moves on over minutes. The wind itself turns from area to area: a circular
-// deviation of the drift (radius 0.26 and 0.14 of the speed, periods ~100 / ~170 s, phases from noise at ~25 / ~60
-// cells), whose displacement stays bounded (no ever-growing shear, nothing smears out over the minutes).
+// One translation for the entire field: no local phase or rotating displacement.
 static float3 hzMotion(float2 p, constant HazeU& u) {
-    const float t = u.wind.z;
-    const float x1 = t * 0.029920 + hazeNoise(p * (1.0 / 980.0) + float2(11.3, 5.7)) * 6.2832;
-    const float x2 = t * 0.018644 + hazeNoise(p * (1.0 / 1450.0) + float2(29.1, 3.3)) * 6.2832;
-    const float te = 0.416667 * t + 0.0416667 * (33.42 * sin(x1) + 53.64 * sin(x2));
-    const float y1 = t * 0.062832 + hazeNoise(p * (1.0 / 800.0) + float2(7.9, 41.3)) * 6.2832;
-    const float y2 = t * 0.036960 + hazeNoise(p * (1.0 / 1920.0) + float2(53.1, 17.7)) * 6.2832;
-    const float2 dv = 4.138 * float2(sin(y1), -cos(y1)) + 3.788 * float2(sin(y2), -cos(y2));
-    return float3(te, dv);
+    return float3(u.wind.z * 0.416667, 0.0, 0.0);
 }
-// The storm at ground point p (world px); fp = world px per screen px there.
-// A haboob seen from above, not sky clouds: a dense, low mass of suspended sand and earth that drifts slowly and
-// heavily. Its colour follows its density - dark brown curtains where the dust is thick, a lighter ochre where it
-// thins - with only a slight light from the sun's side (no lit tops, nothing pale), and a fine grain of sand inside
-// it: granular mottling and dark specks.
-static float3 hazePattern(float2 p, float fp, float3 mo, constant HazeU& u, texture2d<float> cloudT, texture2d<float> wispT, sampler ns) {
-    const float t = mo.x;  // the local time (hzMotion): the storm's own, slower clock here
-    const float2 w = u.wind.xy, n = float2(-w.y, w.x);
-    const float2 wd = w * t + mo.yz;  // the drift in "px per unit of speed": the main wind plus this area's own turning
-    const float lf = log2(max(fp, 0.03125));
-    const float det = u.mid.a;
-    const float al = dot(p, w), ac = dot(p, n);
-    // A slow, large warp of the layers' look-ups (nothing tiles: no period shows).
-    const float2 wpq = (p - wd * 3.0) * (1.0 / 1100.0);
-    const float2 wp = (float2(hazeNoise(wpq + float2(5.3, 9.1)), hazeNoise(wpq + float2(41.7, 23.9))) - 0.5) * 320.0;
-    // The big shapes (procedural, so they never repeat): slow masses of dust ~1250 px across that drift with the
-    // wind (2.5 px/s) and slowly change, mH their density and mD its slope ...
-    const float2 q = (p - wd * 2.5) * (1.0 / 1250.0);
-    const float3 n0 = hazeNoiseD(q + float2(t * 0.0025, -t * 0.0017));
-    const float3 n1 = hazeNoiseD(float2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y) * 2.07 + float2(17.1 - t * 0.0045, 5.3));
-    const float mH = n0.x * 0.64 + n1.x * 0.36;
-    const float2 mD = n0.yz * 0.64 + float2(0.8 * n1.y + 0.6 * n1.z, -0.6 * n1.y + 0.8 * n1.z) * 0.745;
-    // ... dust walls: now and then a denser, darker bank of dust lying across the wind, and between them thinner,
-    // lighter stretches ...
-    const float3 nd = hazeNoiseD(float2((al - dot(wd, w) * 4.0) * (1.0 / 2100.0), (ac - dot(wd, n) * 4.0) * (1.0 / 5200.0) + t * 0.0006) + 31.7);
-    const float wx = clamp((nd.x - 0.52) / 0.28, 0.0, 1.0);
-    const float wall = wx * wx * (3.0 - 2.0 * wx);
-    const float2 wallG = (w * (nd.y / 2100.0) + n * (nd.z / 5200.0)) * (6.0 * wx * (1.0 - wx) / 0.28);
-    const float thin = 1.0 - smoothstep(0.16, 0.44, nd.x);
-    // ... and the gusts: rare, slow surges of heavier air rolling downwind (70 px/s) that thicken the dust a little.
-    const float gust = smoothstep(0.62, 0.9, hazeNoise(float2((al - dot(wd, w) * 70.0) * (1.0 / 1800.0), (ac - dot(wd, n) * 70.0) * (1.0 / 2600.0) - t * 0.004) + 71.3));
-    // Everything smaller flows along the big shapes' contours (the dust streams round the masses, not through them).
-    const float2 flow = float2(-mD.y, mD.x);
-    // Billows of dust in three sizes (~1900, ~760 and ~290 px tiles of the cloud noise; 4 / 8 / 13 px/s), each carried
-    // by the flow and nudged by the next bigger one, so they roll and change instead of sliding. (Read one mip level
-    // up: soft-edged.)
-    const float4 c1 = hzLayer(cloudT, ns, p - wd * 4.0 + n * (t * 0.5) + flow * 60.0 + wp, w, float2(1.0 / 1900.0), max(lf - 2.89, 0.0) + 1.0);
-    const float2 a2 = float2(0.9397 * w.x - 0.3420 * w.y, 0.3420 * w.x + 0.9397 * w.y);
-    const float4 c2 = hzLayer(cloudT, ns, p - wd * 8.0 + flow * 80.0 + wp * 0.5 + c1.yz * 8000.0 + float2(311.0, 173.0), a2, float2(1.0 / 760.0), max(lf - 1.57, 0.0) + 1.0);
-    const float2 a3 = float2(0.8192 * w.x + 0.5736 * w.y, -0.5736 * w.x + 0.8192 * w.y);
-    const float4 c3 = hzLayer(cloudT, ns, p - wd * 13.0 + flow * 50.0 + float2(97.0, 541.0), a3, float2(1.0 / 290.0), max(lf - 0.18, 0.0) + 1.0);
-    // A fine turbulence of the dust (the wisp noise, not stretched; 18 px/s).
-    const float2 a4 = float2(0.7660 * w.x - 0.6428 * w.y, 0.6428 * w.x + 0.7660 * w.y);
-    const float4 f4 = hzLayer(wispT, ns, p - wd * 18.0 + flow * 40.0 + c2.yz * 5000.0 + float2(419.0, 67.0), a4, float2(1.0 / 430.0), lf + 0.25);
-    // The dust's density (0..1) and the slope of its surface - the big shapes carry most of the slope.
-    const float H = mH * 0.34 + wall * 0.14 + c1.x * 0.26 + c2.x * 0.17 + c3.x * 0.09;
-    const float2 G = mD * (250.0 / 1250.0) + wallG * 220.0 + c1.yz * 190.0 + c2.yz * 48.0 + c3.yz * 8.0;
-    // The colour from the density: thick dust towards the dark tone, thin dust towards the lighter one (an ochre,
-    // never pale); a slight light from the sun's / moon's side on top.
-    float lit = -dot(G, u.sun.xy) * (u.lo.a * det * 0.9);
-    lit *= rsqrt(1.0 + lit * lit);
-    const float dens = smoothstep(0.38, 0.66, H + wall * 0.06 + gust * 0.04);
-    float3 c = u.mid.rgb + (u.hi.rgb - u.mid.rgb) * (saturate((1.0 - dens) * 0.9 + max(lit, 0.0) * 0.35) * det) +
-               (u.lo.rgb - u.mid.rgb) * (min(dens * 0.8 + max(-lit, 0.0) * 0.35, 1.0) * det);
-    // Warmer (rust) and cooler (earthier) patches; the walls a denser, darker curtain, the thin stretches lighter.
-    const float3 cool = 1.0 + (1.0 - u.warm.rgb) * 0.2;
-    c *= mix(cool, u.warm.rgb, smoothstep(0.32, 0.68, c1.w) * u.warm.a);
-    c *= 1.0 - wall * 0.14;
-    c = mix(c, u.hi.rgb, thin * 0.10);
-    c *= 1.0 + (f4.x - 0.5) * (0.10 * det);
-    // The sand inside it: a granular mottling at two scales (the wisp noise at ~150 / ~60 px tiles: grains of a few
-    // px) and dark specks of coarser sand at two depths (the wisp noise's specks), all drifting with the dust.
-    // (Darker only, or signed around the dust's own tone - nothing lighter than the dust is ever added.) Faded where
-    // a screen pixel covers many world px (the mip levels average them out).
-    const float2 pg = p - wd * 13.0 + flow * 50.0;
-    const float g1 = wispT.sample(ns, float2(dot(pg, a4), dot(pg, float2(-a4.y, a4.x))) * (1.0 / 150.0) + float2(0.41, 0.13), level(lf + 1.77)).x;
-    const float g2 = wispT.sample(ns, float2(dot(pg, a2), dot(pg, float2(-a2.y, a2.x))) * (1.0 / 62.0) + float2(0.07, 0.59), level(lf + 3.05)).x;
-    c *= 1.0 + ((g1 - 0.5) * 0.20 + (g2 - 0.5) * 0.24) * det * (1.0 + 0.3 * gust);
-    // (the specks ~1 .. 2 px: more of them where the dust is dense)
-    const float k1 = wispT.sample(ns, (pg + n * ((mH - 0.5) * 60.0)) * (1.0 / 150.0) + float2(0.13, 0.71), level(lf + 1.77)).w;
-    const float k2 = wispT.sample(ns, (p - wd * 21.0) * (1.0 / 210.0) + float2(0.57, 0.29), level(lf + 1.29)).w;
-    c *= 1.0 - saturate(smoothstep(0.3, 0.8, k1) * 0.22 + smoothstep(0.35, 0.85, k2) * 0.14) * (0.4 + 0.6 * dens) * det;
-    c += hzLightning(p, fp, H, G, u);
-    return max(c, float3(0.0));
+// Project the same camera ray onto three heights of wind-blown dust.
+// Only colour moves. The true visibility mask stays on the ground.
+static float3 hazePattern(float2 p, float fp, float3 mo, float2 raySlope, constant HazeU& u, texture2d<float> cloudT, texture2d<float> wispT, sampler ns) {
+    const float2 w = u.wind.xy;
+    const float2 n = float2(-w.y, w.x);
+    const float2 q = float2(dot(p, w), dot(p, n));
+    const float2 slope = float2(dot(raySlope, w), dot(raySlope, n));
+    // Three sample planes. The slow, broad field bends the two higher
+    // layers so that camera motion reveals folds without parallel stripes.
+    const float2 deepUV = (q - float2(mo.x * 6.0, 0.0)) / float2(1470.0, 1130.0);
+    const float lf = log2(max(fp, 0.5));
+    const float4 broad = cloudT.sample(ns, deepUV, level(max(0.0, lf - 1.0)));
+    const float2 curl = broad.wx - 0.5;
+    const float2 midUV = (q - slope * 34.0 - float2(mo.x * 19.0, mo.x * 2.0) + curl * 165.0) / float2(973.0, 732.0);
+    const float4 mid = cloudT.sample(ns, midUV + float2(0.31, 0.77), level(max(0.0, lf - 0.5)));
+    const float2 highUV = (q - slope * 78.0 - float2(mo.x * 32.0, -mo.x * 3.0)
+                           + curl.yx * 95.0 + (mid.xw - 0.5) * 64.0) / float2(714.0, 509.0);
+    const float fine = wispT.sample(ns, highUV + float2(0.17, 0.49), level(max(1.0, lf + 1.2))).x;
+    const float density = 0.37 * broad.a + 0.24 * broad.x + 0.29 * mid.x + 0.10 * fine;
+    const float fold = smoothstep(0.44, 0.72, density);
+    const float rim = smoothstep(0.42, 0.69, mid.a) * (0.52 + 0.48 * fine);
+    const float3 silver = mix(u.mid.rgb, u.hi.rgb, fold * (0.42 + 0.58 * rim));
+    const float3 c = mix(u.lo.rgb, silver, saturate(fold * u.mid.a));
+    // A second wind-swept ridge beside each silver crest. The mask and
+    // alpha remain on the ground, the highlights ride the upper smoke.
+    const float2 streamUV = (q - slope*63.0 - float2(mo.x*42.0,mo.x*1.7)
+                            + curl.yx*96.0 + (mid.xw-0.5)*43.0) / float2(930.0,184.0);
+    const float stream = wispT.sample(ns, streamUV, level(max(1.0, lf+1.8))).x;
+    const float pair = smoothstep(0.59,0.79,stream) + smoothstep(0.59,0.79,1.0-stream);
+    const float trim = (0.22+0.78*rim)*pair*u.hi.a*(1.0-smoothstep(3.5,9.0,fp));
+    return c + float3(0.125,0.142,0.165)*trim + hzLightning(p, fp, density, float2(0.0, 0.0), u);
 }
 
 )MSL" R"MSL(
@@ -255,11 +181,11 @@ static float hazeDist(float d) {  // px from the nearest fully shrouded cell: 16
 }
 // How far the edge's look-ups are bent at ground point p (px; +-26, ~500 px wide lobes drifting slowly).
 static float2 hazeEdgeWarp(float2 p, float3 mo, constant HazeU& u, texture2d<float> cloudT, sampler ns) {
-    const float4 c = cloudT.sample(ns, (p - (u.wind.xy * mo.x + mo.yz) * 4.0) * (1.0 / 540.0) + float2(0.21, 0.67), level(0.0));
-    // (none at the map's own edges - the mask's clamped look-ups would run along them -, full again a few cells
-    // beyond them, where the world beyond the map thickens into the storm)
+    const float2 w = u.wind.xy;
+    const float2 q = float2(dot(p, w) - mo.x * 15.0, dot(p, float2(-w.y, w.x)));
+    const float4 c = cloudT.sample(ns, q / float2(1270.0, 285.0) + float2(0.21, 0.67), level(0.0));
     const float2 e = min(p, u.map.xy - p);
-    return (c.xw - 0.5) * (2.7 * 40.0 * smoothstep(8.0, 72.0, abs(min(e.x, e.y))));
+    return (c.xw - 0.5) * (1.55 * 40.0 * smoothstep(8.0, 72.0, abs(min(e.x, e.y))));
 }
 // The world beyond the map (3D with its surroundings, Enhanced 2D with its extended ground): a permanent, distant
 // storm that thickens with the distance o (px) from the map's edge - clear at the edge, full ~7 cells out. The lit 3D
@@ -290,7 +216,6 @@ static HzFront hazeFront(float2 p, float fp, float3 mo, float dw, float m1, floa
                          texture2d<float> wispT, sampler ns, float widen = 1.0) {
     const float t = mo.x;
     const float2 w = u.wind.xy, n = float2(-w.y, w.x);
-    const float2 wd = w * t + mo.yz;
     const float lf = log2(max(fp, 0.03125));
     const float al = dot(p, w), ac = dot(p, n);
     // X: px from the full storm. Within the band from the mask here - rising steeply towards the band's end, so on the
@@ -303,26 +228,16 @@ static HzFront hazeFront(float2 p, float fp, float3 mo, float dw, float m1, floa
     const float up = here ? saturate(1.0 - (xu - xb) / 128.0) : 1.0;
     // The air: the gusts' waves (the pattern's own), soft veils drifting with the wind, broad streamers, low drifting
     // sand, the billows' lobes, the clumps - all slow and heavy, none of it drawn into thin streaks.
-    const float gust = smoothstep(0.62, 0.9, hazeNoise(float2((al - dot(wd, w) * 70.0) * (1.0 / 1800.0), (ac - dot(wd, n) * 70.0) * (1.0 / 2600.0) - t * 0.004) + 71.3));
-    const float4 vq = wispT.sample(ns, float2(al - dot(wd, w) * 25.0, ac - dot(wd, n) * 25.0) * float2(1.0 / 1100.0, 1.0 / 340.0) + float2(0.31, 0.77), level(lf + 0.98));
-    const float vn = vq.x;
-    const float sr = wispT.sample(ns, float2(al - dot(wd, w) * 34.0, ac - dot(wd, n) * 34.0 + (vn - 0.5) * 50.0) * float2(1.0 / 1800.0, 1.0 / 520.0) + float2(0.55, 0.08), level(lf + 0.5)).x;
-    const float sn = wispT.sample(ns, float2(al - dot(wd, w) * 30.0, ac - dot(wd, n) * 30.0 + (vn - 0.5) * 36.0) * float2(1.0 / 520.0, 1.0 / 200.0) + float2(0.83, 0.19), level(lf + 1.4)).x;
-    const float curl = cloudT.sample(ns, (p - wd * 8.0 + n * (t * 1.0)) * (1.0 / 330.0) + float2(0.47, 0.61), level(max(lf - 0.37, 0.0))).x;
-    const float lump = cloudT.sample(ns, (p - wd * 12.0 - n * (t * 0.7) + n * ((vn - 0.5) * 30.0)) * (1.0 / 190.0) + float2(0.09, 0.35), level(max(lf + 0.43, 0.0))).x;
+    const float2 q = float2(al - t * 15.0, ac);
+    const float4 sheet = cloudT.sample(ns, q / float2(1600.0, 355.0), level(max(lf, 0.0)));
+    const float gust = sheet.a;
+    const float vn = wispT.sample(ns, q / float2(1100.0, 220.0) + float2(0.31, 0.77), level(lf + 1.3)).x;
+    const float sr = sheet.x;
+    const float sn = wispT.sample(ns, q / float2(780.0, 128.0) + float2(0.83, 0.19), level(lf + 2.0)).x;
     HzFront f;
-    // 2 + 3: the storm's end. Its dust thins with the distance - a soft ramp over about three cells - and three
-    // noises move that ramp to and fro: rolling billows (lobes ~110 px, 8 px/s), clumps (~60 px, 12 px/s) and
-    // soft veils. Near the storm that leaves a body with thin spots, further out separate soft clumps and
-    // strands with the ground between them, then nothing - no line anywhere. A gust pushes it out a little.
-    // (puffs that grow and thin out in place, each at its own phase and rate: the edge changes shape with the dust
-    // itself instead of a pattern sliding under a fixed outline; owner 2026-11-27: "the edges feel just cut")
-    const float ph1 = cloudT.sample(ns, (p - wd * 3.0) * (1.0 / 420.0) + float2(0.71, 0.27), level(0.0)).w;
-    const float ph2 = cloudT.sample(ns, (p - wd * 5.0 + n * (t * 1.5)) * (1.0 / 230.0) + float2(0.13, 0.89), level(0.0)).w;
-    const float grow = (sin(t * 0.31 + ph1 * 25.0) * 0.5) * 0.9 + (sin(t * 0.47 + ph2 * 31.0) * 0.5) * 0.6;
-    // (the dense dust is over within about a cell and a half of the full storm - the dissolve sits on the storm's
-    // side, so small explored pockets stay readable; owner 2026-11-27)
-    const float cov = 1.3 - 1.35 * (X / (44.0 * widen)) + (curl - 0.5) * 1.4 + (lump - 0.5) * 1.1 + (vn - 0.5) * 0.4 + grow * 1.2 + up * gust * 0.2 +
+    // Feather the edge with elongated sheets carried by the wind.
+    const float grow = (vn - 0.5) * 0.35 + (sr - 0.5) * 0.22;
+    const float cov = 1.16 - 1.30 * (X / (58.0 * widen)) + (sr - 0.5) * 0.28 + (vn - 0.5) * 0.32 + grow * 0.45 + up * gust * 0.10 +
                       0.8 * (1.0 - smoothstep(0.0, 16.0, X));  // (the innermost half cell stays dense: the rim next to full shroud)
     // (a wide soft range: the dust thins out in volume - translucent, lighter puffs - instead of ending along a line)
     f.dense = smoothstep(-0.15, 1.05, cov);
@@ -331,22 +246,11 @@ static HzFront hazeFront(float2 p, float fp, float3 mo, float dw, float m1, floa
     const float f4 = 1.0 - smoothstep(16.0, 140.0 * (0.9 + 0.1 * gust), X);
     const float halo = here ? 1.0 - smoothstep(6.0, 46.0, xb) : 0.0;
     float veil = max(f4 * (0.02 + 0.12 * smoothstep(0.4, 0.78, vn) + 0.08 * smoothstep(0.62, 0.86, sr)) * (0.6 + 0.8 * saturate(grow + 0.5)),
-                     halo * (0.02 + 0.16 * smoothstep(0.4, 0.74, (lump + vn) * 0.5)));
-    // The small gusts: ragged tongues of dust (their head downwind, a tail behind), let out as far as stage 5.
+                     halo * (0.02 + 0.16 * smoothstep(0.4, 0.74, (sr + vn) * 0.5)));
     const float f5 = 1.0 - smoothstep(24.0, 150.0, X);
-    float puff = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        const float4 q = u.puff[i];
-        const float2 dl = p - q.xy;
-        const float pa = dot(dl, w) / q.z, pc = dot(dl, n) / (q.z * 0.42);
-        const float r2 = pa * pa * (pa > 0.0 ? 1.7 : 0.75) + pc * pc;
-        puff = max(puff, q.w * saturate(1.0 - r2));
-    }
-    veil = 1.0 - (1.0 - veil) * (1.0 - puff * (0.35 + 0.65 * smoothstep(0.25, 0.7, (vn + lump) * 0.5)) * smoothstep(0.0, 0.35, f5) * 1.4);
     f.veil = min(veil, 0.5);
     // 5: loose sand - darker grains drifting along (50 px/s) and faint soft drifts low over the ground (30 px/s).
-    const float grain = wispT.sample(ns, float2(al - dot(wd, w) * 50.0, ac - dot(wd, n) * 50.0) * float2(1.0 / 420.0, 1.0 / 260.0) + float2(0.13, 0.71), level(lf + 0.8)).w;
-    f.sand = f5 * min(smoothstep(0.55, 0.84, sn) * (0.10 + 0.04 * gust) + smoothstep(0.1, 0.55, grain) * (0.08 + 0.05 * gust), 0.3);
+    f.sand = f5 * smoothstep(0.4, 0.84, sn) * (0.07 + 0.04 * gust);
     return f;
 }
 // The storm over its dust over the ground, at least `lowest` of it (the scene's own darkness: hazeFloor). The dense
@@ -381,34 +285,14 @@ static HzOver hazeClearOver(HzOver o, float k, float lowest) {
     }
     return o;
 }
-// Previously explored ground gets two low sheets moving at different
-// speeds. They sample world coordinates, so the camera never drags them.
-// Neither layer contributes to the opaque storm or the raised dust.
-static float4 hzExplored(float2 p, float fp, constant HazeU& u, texture2d<float> mask, sampler ms,
-                         texture2d<float> cloudT, texture2d<float> wispT, sampler ns) {
+// The red channel is remembered terrain outside current sight.
+// Preserve its features with a uniform shade, independent of wind and camera.
+static float4 hzExplored(float2 p, constant HazeU& u, texture2d<float> mask, sampler ms) {
     if (u.map.w < 0.5 || any(p < 0.0) || any(p > u.map.xy)) return float4(0.0, 0.0, 0.0, 0.0);
     const float fog = mask.sample(ms, p / u.map.xy, level(0.0)).r;
     if (fog < 0.002) return float4(0.0, 0.0, 0.0, 0.0);
-    const float2 wind = u.wind.xy;
-    const float2 q = float2(dot(p, wind), dot(p, float2(-wind.y, wind.x)));
-    const float t = u.wind.z / 3600.0;
-    const float lf = log2(max(fp, 0.5));
-    const float2 uv = q / float2(640.0, 352.0) - float2(82.0, 4.0) * t;
-    const float4 cloud = cloudT.sample(ns, uv, level(max(0.0, lf - 0.5)));
-    const float2 eddy = q / float2(492.0, 285.0) - float2(149.0, 9.0) * t + cloud.ar * 0.18;
-    const float veil = cloudT.sample(ns, eddy, level(max(0.0, lf + 1.0))).a;
-    const float2 streak = q / float2(612.0, 258.0) - float2(207.0, 11.0) * t + float2(cloud.r, veil) * 0.29;
-    const float wisp = wispT.sample(ns, streak, level(max(0.0, lf + 3.0))).r;
-    // Two rolling layers break up the faster, wind-combed dust.
-    // Red reaches zero at the clear side even as the boundary stirs.
-    const float body = saturate(0.5 + (cloud.a + veil - 1.0) * 1.1 + (cloud.r - 0.5) * 0.61);
-    const float wisps = smoothstep(0.19, 0.82, wisp);
-    const float rim = fog + fog * (1.0 - fog) * (cloud.r - 0.5) * 1.6;
-    const float light = saturate(0.06 + body * 0.55 + wisps * 0.43);
-    const float3 glow = u.hi.rgb * mix(float3(1.04, 1.06, 1.08), float3(1.41, 1.69, 1.82), u.sun.z);
-    const float3 dust = mix(u.lo.rgb * 0.42, glow, light * light);
-    const float a = smoothstep(0.0, 1.0, rim) * (0.36 + 0.16 * body + 0.09 * wisps);
-    return float4(dust * a, a);
+    const float a = 0.42 * smoothstep(0.0, 1.0, fog);
+    return float4(u.lo.rgb * (0.36 * a), a);
 }
 static HzOver hzOverExplored(HzOver storm, float4 dust) {
     const float openGround = 1.0 - storm.a;
@@ -448,7 +332,7 @@ fragment float4 haze2d_fs(Hz2In in [[stage_in]], constant HazeU& u [[buffer(0)]]
     const float2 p = in.uv * u.map.xy;
     const float d = hz2Dark(p, in.color.a, u, mask, maskSamp);
     const bool deep = d >= 0.999;  // deep in the storm: the pattern alone
-    const float4 dust = deep ? float4(0.0) : hzExplored(p, u.wind.w, u, mask, maskSamp, cloudT, wispT, ns);
+    const float4 dust = deep ? float4(0.0) : hzExplored(p, u, mask, maskSamp);
     const float3 mo = hzMotion(p, u);
     HzFront f;
     f.dense = 1.0;
@@ -466,7 +350,7 @@ fragment float4 haze2d_fs(Hz2In in [[stage_in]], constant HazeU& u [[buffer(0)]]
     }
     const float lowest = hazeFloor(d);
     float3 pat = u.mid.rgb;
-    if (max(f.dense, lowest) > 0.003) pat = hazePattern(p, u.wind.w, mo, u, cloudT, wispT, ns);
+    if (max(f.dense, lowest) > 0.003) pat = hazePattern(p, u.wind.w, mo, float2(0.0, 0.0), u, cloudT, wispT, ns);
     if (deep) return float4(pat, 1.0);
     const HzOver o = hzOverExplored(hazeClearOver(hazeOver(f, lowest, pat, u), hzClear(p, u), lowest), dust);
     return float4(o.rgb / max(o.a, 1e-4), o.a);
@@ -605,7 +489,7 @@ fragment float4 haze3d_fs(Hz3In in [[stage_in]], constant HazeU& u [[buffer(0)]]
     if (smoke && d < 0.999 && all(dm.zw >= float2(0.0)) && all(dm.zw <= u.map.xy))
         d = max(d, eased.sample(es, dm.zw / u.map.xy, level(0.0)).a);
     const bool deep = d >= 0.999;  // deep in the storm: the pattern alone
-    const float4 dust = deep ? float4(0.0) : hzExplored(dm.zw, fp, u, mask, ms, cloudT, wispT, ns);
+    const float4 dust = deep ? float4(0.0) : hzExplored(dm.zw, u, mask, ms);
     const float3 mo = hzMotion(g, u);
     HzFront e;
     e.dense = 1.0;
@@ -649,7 +533,7 @@ fragment float4 haze3d_fs(Hz3In in [[stage_in]], constant HazeU& u [[buffer(0)]]
         if (v.edge.x > 0.5) e.veil = max(e.veil, hazeBeyondVeil(length(max(max(-dm.zw, dm.zw - u.map.xy), float2(0.0)))));
     }
     float3 pat = u.mid.rgb;
-    if (max(max(e.dense, lit), seam) > 0.003) pat = hazePattern(g, fp, mo, u, cloudT, wispT, ns);
+    if (max(max(e.dense, lit), seam) > 0.003) pat = hazePattern(g, fp, mo, r.xz / max(-r.y, 0.2), u, cloudT, wispT, ns);
     if (deep) return float4(pat, 1.0);
     float kc = hzClear(dm.zw, u);
     // (smoke4: the own units' clear zones get a ragged, storm-like rim instead of a circle - fixed world noise)
@@ -912,7 +796,7 @@ fragment float4 haze3dcomp_fs(Hz3In in [[stage_in]], constant HazeU& u [[buffer(
     }
     vm /= ws;
     const float A = saturate(vm.r);
-    const float4 dust = hzExplored(dm.zw, fpP, u, mask, ms, cloudT, wispT, ns);
+    const float4 dust = hzExplored(dm.zw, u, mask, ms);
     if (A < 0.002 && lit < 0.002 && d < 0.002) return dust;
     // The pattern where the dust is seen (it billows with the dust's top: the view's tilt shows its depth).
     const float tc = max(vm.a * v.view.z, 1.0);
@@ -923,7 +807,7 @@ fragment float4 haze3dcomp_fs(Hz3In in [[stage_in]], constant HazeU& u [[buffer(
     const float2 pc = mix(g, pv, 0.5);  // (half way to v5's plane point: the march's steps leave no contour bands)
     // (tilted, the pattern's fine grain is read a little softer: soft sand smoke, not a grainy sheet; top down as v5)
     const float fp = fpP * clamp(tc / max(tP, 1.0), 0.25, 4.0) * mix(2.2, 1.0, abs(v.fwd.y));
-    const float3 pat = hazePattern(pc, fp, hzMotion(pc, u), u, cloudT, wispT, ns);
+    const float3 pat = hazePattern(pc, fp, hzMotion(pc, u), float2(0.0, 0.0), u, cloudT, wispT, ns);
     const float3 veil = mix(u.mid.rgb, u.hi.rgb, 0.45);
     HzOver o;
     o.rgb = (pat * vm.g + veil * (1.0 - vm.g)) * (vm.b * A);

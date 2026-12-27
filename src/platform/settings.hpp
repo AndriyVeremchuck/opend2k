@@ -27,6 +27,9 @@ struct Settings {
     enum class Graphics { Original, Enhanced, ThreeD };
     // iPad (platform_info.hpp kTouchPlatform): Enhanced by default, the UI scaled up for touch.
     Graphics graphics = kDevicePlatform ? Graphics::Enhanced : Graphics::Original;
+    // Local release policy, never read from settings.ini. Preview/default settings remain independent.
+    bool lookLocked = false;
+    void lockLocalLook();
     bool enhanced() const { return graphics != Graphics::Original; }
     // Menu style is a personal preference. Presets only change its effective
     // value when the player chose to follow the battlefield.
@@ -178,6 +181,11 @@ struct Settings {
     // look, the default since 2026-11-21 (owner: with photo terrain and the new models vivid reads right for
     // Dune; Realistic is the optional Defcon-like look). settings.ini "naturalGrade" on|off.
     bool naturalGrade = false;
+    // Independent of presets. Old profiles keep their exact image.
+    bool metalContrast = false;
+    bool unitClarity = false;
+    bool smaaLite = false;
+    bool casSharp = false;
     // With Reimagined + Modern effects + 3D models (docs/3d-mode.md "Vehicle wrecks"): a destroyed ground vehicle's
     // model stays for a few seconds as a charred, burning hulk - turret blown off - then crumbles away; units
     // drive through it (render only: the unit is gone from the world as in the original; not part of a preset).
@@ -936,11 +944,8 @@ struct Settings {
     bool doubleClickOriginal = false;
     bool repairButtons = false;  // two group actions next to the wrench on the Enhanced sidebar
     static int doubleClickRadiusFrom(const std::string& v) { return v == "5" ? 5 : v == "10" ? 10 : v == "15" ? 15 : 0; }
-    // "Box select harvesters" (not original; l0cal, Discord; Deimos_Fresh, YouTube): Yes = a selection box takes every
-    // own unit in it (as before); No = a box that also holds other units leaves the harvesters and MCVs out (a box with
-    // only harvesters / MCVs still takes them; render/selection.hpp skipEconomyUnits). Every selection box, Original controls
-    // included since 0.0.7 (GitHub #92); the default Yes keeps the 1998 box. settings.ini "boxSelectHarvesters".
-    bool boxSelectHarvesters = true;
+    // Off keeps harvesters out of group selection. Direct clicks still select one.
+    bool boxSelectHarvesters = false;
     // "Drag scrolling" (not original; a ModDB guest 2026-12-07; older wishes "Reverse mouse scrolling" / "right-mouse
     // scrolling like C&C"): how a right-button drag moves the view. Grab = the map follows the pointer (as before);
     // Push = the view scrolls in the drag's direction, faster the farther the pointer is from where the button went
@@ -1124,9 +1129,8 @@ struct Settings {
 
     // ScrollRate was 4..40. Both menu styles now offer up to 150 (Slon and CTLN7 on Discord).
     static constexpr int kMinGameSpeed = 0, kMaxGameSpeed = 100, kMinScrollRate = 4, kMaxScrollRate = 150;
-    // Model ticks per second for GameSpeed (RecalcModelRate 0x45b610).
-    // Representative legacy slider positions, one per distinct tick rate.
-    static constexpr std::array<int, 7> speedValues{0, 15, 30, 40, 75, 80, 100};
+    // Keep the existing 0..100 settings/lobby format. Index 0 is 25%, index 11 is 300%.
+    static constexpr std::array<int, 12> speedValues{0, 15, 40, 75, 80, 82, 84, 86, 88, 90, 92, 100};
     static int speedStep(int gameSpeed);
     static const std::vector<std::string>& speedLabels();
     static int gameTicksPerSecond(int gameSpeed);

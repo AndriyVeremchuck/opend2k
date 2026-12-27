@@ -1,0 +1,32 @@
+void testFog49() {
+    EcoFixture f;
+    auto w=f.world(32,32);
+    w->setDiplomacy(0,1,1); w->setDiplomacy(1,0,1);
+    w->addUnit(0,kInfantry,1,1,1,1);
+    const int id=w->addUnit(1,kInfantry,28,28,28,28);
+    w->shroudMap(0);
+    auto& u=*w->unit(1,id);
+    FogOfWar fog;
+    fog.update(*w,0);
+    CHECK(fog.hidesUnit(*w,u));
+    const auto real=saveWorldState(*w);
+    fog.apply(*w);
+    CHECK(u.flags & unit_flags::kNotDrawn);
+    SaveMeta meta;
+    auto saved=writeBattleSave(meta,*w,fog);
+    CHECK(fog.applied() && (u.flags & unit_flags::kNotDrawn));
+    std::span<const std::uint8_t> section;
+    readSaveFile(saved,section);
+    CHECK(section.size()==real.size() && std::equal(section.begin(),section.end(),real.begin()));
+    auto legacy=f.world(32,32);
+    loadWorldState(*legacy,saveWorldState(*w));
+    CHECK(repairSavedFog(*legacy)==1);
+    CHECK(repairSavedFog(*legacy)==0);
+    CHECK(!(legacy->unit(1,id)->flags & unit_flags::kNotDrawn));
+    fog.restore(*w);
+    CHECK(saveWorldState(*w)==real);
+    CHECK(fog.hidesUnit(*legacy,*legacy->unit(1,id)));
+    legacy->unit(1,id)->flags |= unit_flags::kNotDrawn|unit_flags::kDeathHand;
+    CHECK(!repairSavedFog(*legacy));
+    std::printf("D2K-49 pause save preserves world, legacy mask repaired once, fog still hides distant unit\\n");
+}
