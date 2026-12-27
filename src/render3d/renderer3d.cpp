@@ -1492,7 +1492,7 @@ void Renderer3D::collect(const game::World& w, const Options& o) {
             for(int i=s.firstUnit;i>=0 && remaining>=2;i=s.nextObject(i)){
                 const auto& u=s.units[i];
                 const int r=game::specialists::role(t_.bin,u.type);
-                if(r<0 || !game::specialists::grounded(u) || (u.flags&0x200000) || !models_->hasUnitModel(u.type))continue;
+                if(r<0 || models_->embeddedRoleLights(u.type) || !game::specialists::grounded(u) || (u.flags&0x200000) || !models_->hasUnitModel(u.type))continue;
                 const float x=u.posX/65536.f,y=u.posY/65536.f;
                 if(pointHidden(x,y))continue;
                 const float roof=terrain_.height(x,y)+std::max(6.f,models_->unitModelHeight(u.type))+1.f;

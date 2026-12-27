@@ -196,6 +196,13 @@ void Effects::spawnDamageSmoke(const game::World& w, float x, float y, float z) 
             if (std::fabs(ux - x) > 8 || std::fabs(uy - y) > 6) continue;
             const auto& tp = w.unitTemplate(u);
             hp = tp.hitPoints ? float(u.health) / float(tp.hitPoints) : 0.4f;
+            if (anchors_) {
+                muzzleTmp_.clear();
+                if (anchors_->unitAnchors(w, side.id, i, "fx_041_damage", muzzleTmp_) && !muzzleTmp_.empty()) {
+                    const auto& port = muzzleTmp_.front();
+                    x = port.x; y = port.y; z = port.z - 5;
+                }
+            }
             break;
         }
     Particle p{};

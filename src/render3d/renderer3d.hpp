@@ -164,6 +164,7 @@ public:
     // ORIGINAL sprites (the player's own data), not the redesigned art pack's frames.
     virtual bool fixedYaw() const { return false; }
     virtual bool originalFallback() const { return false; }
+    virtual bool embeddedRoleLights(int) const { return false; }
     virtual bool hasUnitModel(int unitType) const = 0;
     virtual bool hasBuildingModel(int buildingType) const = 0;
     // 0 = the type's own model; 1 = a house override drawn for this building instead (an Emperor-owned barracks:

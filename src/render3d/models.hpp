@@ -114,6 +114,9 @@ public:
         wantUnit_ = std::move(w.units);
         wantBld_ = std::move(w.buildings);
     }
+    bool embeddedRoleLights(int type) const override {
+        return type >= 30 && type < 34 && roleLights_[type-30];
+    }
     bool hasUnitModel(int unitType) const override;
     bool hasBuildingModel(int buildingType) const override;
     int buildingModelVariant(const game::Building& b) const override { return usesEmperorBarracks(b) ? 1 : 0; }
@@ -661,9 +664,17 @@ private:
     const game::World* frameWorld_ = nullptr;
     bool empTried_ = false;
     static constexpr int kEmperorHouse = 3;
+    bool fleet041_ = false;
+    std::array<bool,4> roleLights_{};
+    std::array<int,4> reapers_{{-1,-1,-1,-1}};
+    int reaperType_ = -1;
     HouseUnitModel empTank_{kEmperorHouse};  // EMPEROR_COMBAT_TANK uses the Harkonnen rig and attachments
     int unitModelFor(int type, int side) const {
         if (type < 0 || type >= int(unitModel_.size())) return -1;
+        if (type == reaperType_ && side >= 0 && side < int(houseOf_.size())) {
+            const int h = houseOf_[side];
+            if (h >= 0 && h < 4 && reapers_[h] >= 0) return reapers_[h];
+        }
         return empTank_.select(type, side, houseOf_, unitModel_[type]);
     }
     std::array<int, 8> houseOf_{-1, -1, -1, -1, -1, -1, -1, -1};

@@ -685,6 +685,10 @@ bool ModelRenderer::load(Source s, const std::string& ps1Image, const std::strin
     empBarracks_ = {-1, -1};
     empTried_ = false;
     empTank_ = {kEmperorHouse};
+    reapers_.fill(-1);
+    reaperType_ = -1;
+    roleLights_.fill(false);
+    fleet041_ = false;
     unitPending_.assign(formats::kMaxUnitTypes, 0);
     bldPending_.assign(formats::kMaxBuildingTypes, 0);
     source_ = s;
@@ -818,6 +822,11 @@ bool ModelRenderer::load(Source s, const std::string& ps1Image, const std::strin
             }
         addDamaged(want);
         readAhead(want);
+        const char* choice = std::getenv("D2K_MODELS");
+        fleet041_ = (!choice || std::strcmp(choice, "classic") != 0) &&
+                    !std::getenv("D2K_STOCK_MODELS") && !std::getenv("D2K_MODEL_PREVIOUS") &&
+                    prevRoot_.empty() && prevOverlayRoot_.empty() &&
+                    fs::path(root_).parent_path().filename() == "opend2k-redesign";
         for (int i = 0; i < formats::kMaxUnitTypes; ++i) {
             if (wantedUnit(i)) resolveUnit(i);
             else if (!sheet_ || machineryOnly_) {
@@ -885,6 +894,8 @@ std::string ModelRenderer::fileFor(const char* kind, const std::string& key) con
     std::error_code ec;
     // Keep Previous, third-party packs and the user's stock files intact.
     // Keep the original winged transport, including its authored cargo hang.
+    if (fleet041_ && key.starts_with("F041_"))
+        return (fs::path(root_) / "fleet041" / (key + ".glb")).string();
     if (key != "CARRYALL" && prevRoot_.empty() && prevOverlayRoot_.empty() && !wantsPrevious(key) &&
         fs::path(root_).parent_path().filename()=="opend2k-redesign" && !std::getenv("D2K_STOCK_MODELS")) {
         const auto file=fs::path(root_) / "field88" / kind / (key+".glb");
@@ -1078,6 +1089,24 @@ void ModelRenderer::resolveUnit(int i) {
     unitPending_[std::size_t(i)] = 0;
     int m = getModel("unit", underscored(rUnitName_[std::size_t(i)]));
     if (m < 0) m = getModel("unit", rUnitKey_[std::size_t(i)]);
+    // Resolve only validated campaign slots. Keep the pack mesh as a missing-file fallback.
+    if (fleet041_ && i < t_.bin.unitCount) {
+        auto read = [&](const std::string& suffix) {
+            const int id = getModel("unit", "F041_" + suffix);
+            if (id >= 0) SDL_Log("Fleet041 %s model %d", suffix.c_str(), id);
+            return id;
+        };
+        if (const int role = game::specialists::role(t_.bin, i); role >= 0) {
+            const int custom = read(game::specialists::designs[role].key);
+            if (custom >= 0) {
+                m = custom;
+                roleLights_[role] = true;
+            }
+        } else if (t_.bin.units[i].specialBehavior == 1 && t_.unitName(i) == "HARVESTER") {
+            reaperType_ = i;
+            for (int h = 0; h < 4; ++h) reapers_[h] = read("HARVESTER_" + std::to_string(h));
+        }
+    }
     unitModel_[std::size_t(i)] = m;
 }
 
@@ -1225,9 +1254,9 @@ void ModelRenderer::finishModels(std::size_t first) {
     // Docking harvesters: where the unloading pipe ends (anchor fx_nozzle, else the rear-most point
     // of the last pose: the pipe fully out).
     dockTip_.resize(models_.size(), DockTip{});
-    for (int i = 0; i < formats::kMaxUnitTypes; ++i) {
-        const int mi = unitModel_[std::size_t(i)];
-        if (mi < int(first) || t_.bin.units[i].specialBehavior != 1) continue;
+    for (int i = -4; i < formats::kMaxUnitTypes; ++i) {
+        const int mi = i < 0 ? reapers_[i+4] : unitModel_[std::size_t(i)];
+        if (mi < int(first) || (i >= 0 && t_.bin.units[i].specialBehavior != 1)) continue;
         const formats::Model3D& m = models_[std::size_t(mi)];
         DockTip& d = dockTip_[std::size_t(mi)];
         if (d.valid) continue;
@@ -1394,7 +1423,8 @@ bool ModelRenderer::loadVariants(int mi, const std::string& packDir, const std::
     formats::Model3D& m = models_[std::size_t(mi)];
     AnimInfo& ai = anim_[std::size_t(mi)];
     std::error_code ec;
-    if (key=="HARVESTER" && fs::path(glbPath).parent_path().parent_path().filename()=="field88") {
+    if (key.starts_with("F041_HARVESTER_") ||
+        (key=="HARVESTER" && fs::path(glbPath).parent_path().parent_path().filename()=="field88")) {
         // The replacement hull has no legacy pipe nodes. Extend two concentric sleeves
         // from its rear socket. The final mouth is the dockOffset alignment point.
         float rear=0, top=0;
@@ -1865,7 +1895,8 @@ void ModelRenderer::buildWheels(int mi) {
         for (std::size_t n = 0; n < m.skeleton.nodes.size() && n < 255; ++n) {
             std::string nm = m.skeleton.nodes[n].name;
             for (char& c : nm) c = char(std::tolower(static_cast<unsigned char>(c)));
-            if (nm.rfind("wheel", 0) != 0 && nm.rfind("sprocket", 0) != 0 && nm.rfind("idler", 0) != 0) continue;
+            const bool leg = m.name.starts_with("F041_") && nm.starts_with("strut_");
+            if (!leg && nm.rfind("wheel", 0) != 0 && nm.rfind("sprocket", 0) != 0 && nm.rfind("idler", 0) != 0) continue;
             float r[16], ri[16];
             mat4Mul(m.skeleton.place, &world[n * 16], r);
             if (!mat4Inverse(r, ri)) continue;
@@ -1883,7 +1914,7 @@ void ModelRenderer::buildWheels(int mi) {
             }
             if (rad < 0.5f) continue;
             // Track marks: a ground wheel's tyre (lateral extent of its vertices, round its axle centre).
-            if (std::abs(axx) > 0.9f && nm.find("drum") == std::string::npos) {  // (a harvester's drum: no tyre)
+            if (!leg && std::abs(axx) > 0.9f && nm.find("drum") == std::string::npos) {  // (a harvester's drum: no tyre)
                 float x0 = 1e30f, x1 = -1e30f, ground = 1e30f;
                 for (const auto& v : m.body.tris) {
                     ground = std::min(ground, v.pos[1]);
@@ -1917,7 +1948,18 @@ int ModelRenderer::wheelPalette(int mi, int anim, float /*time*/, float odometer
         // Forward = the hull's -z (north in the model), the wheel's top moves forward: about +x by -angle.
         // (Turning: a wheel left of the centre line runs forward in a right turn, render3d/model_drive.hpp.)
         const float a = -(odometer - spin * wh.rest[w * 16 + 12]) / wh.radius[w], c = std::cos(a), s = std::sin(a);
-        const float rx[16] = {1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1};
+        float rx[16] = {1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1};
+        const auto& name = m.skeleton.nodes[wh.node[w]].name;
+        if (name.starts_with("strut_") && m.name.starts_with("F041_")) {
+            // Opposite diagonal pairs pivot around their hip sockets. The foot retracts on the return stroke.
+            const float phase = (odometer - spin * wh.rest[w * 16 + 12]) * .32f;
+            const float sign = name.back() == 'a' ? 1.f : -1.f;
+            const float angle = .20f * sign * std::sin(phase);
+            rx[5] = rx[10] = std::cos(angle);
+            rx[6] = std::sin(angle);
+            rx[9] = -rx[6];
+            rx[13] = (.96f / 32.f) * std::max(0.f, sign * std::cos(phase)) * std::min(1.f, std::abs(phase));
+        }
         float t0[16], t1[16];
         mat4Mul(&wh.rest[w * 16], rx, t0);
         mat4Mul(t0, &wh.restInv[w * 16], t1);
@@ -2262,6 +2304,7 @@ bool ModelRenderer::upload(SDL_GPUDevice* dev) {
     }
     // Running gear (render3d/model_drive.hpp): the wheels and track links of the unit models.
     std::vector<char> isUnit(models_.size(), 0);
+    for (const int mi : reapers_) if (mi >= int(firstModel)) isUnit[mi] = 1;
     if (empTank_.model >= int(firstModel)) isUnit[empTank_.model] = 1;
     for (const int mi : unitModel_)
         if (mi >= int(firstModel) && std::size_t(mi) < models_.size()) isUnit[std::size_t(mi)] = 1;
@@ -2270,7 +2313,7 @@ bool ModelRenderer::upload(SDL_GPUDevice* dev) {
         const AssemblyPlan* plan = assembly_[mi].empty() ? nullptr : &assembly_[mi];
         DriveGear gear, lodGear;
         static const bool gearOff = std::getenv("D2K_GEAR_OFF") != nullptr;  // A/B checks: no running gear
-        if (isUnit[mi] && !plan && !gearOff) {
+        if (isUnit[mi] && !plan && !gearOff && !m.name.starts_with("F041_")) {
             std::vector<std::uint8_t> skip(m.skeleton.nodes.size(), 0);  // skeleton wheel nodes turn themselves
             for (std::size_t k = 0; k < skip.size(); ++k) {
                 std::string nm = m.skeleton.nodes[k].name;
@@ -3045,6 +3088,12 @@ void ModelRenderer::addUnit(const ModelFrame& f, const game::World& w, int sideI
         d.alpha *= flyerFade_;  // (collect: the fade at the edge of the shroud; 1 elsewhere)
     }
     d.flash = (u.flicker & 2) ? 0.43f : 0.0f;
+    if (models_[mi].name.starts_with("F041_") && u.health > 0) {
+        const float hp = float(u.health) / std::max(1, int(t_.bin.units[type].hitPoints));
+        const float scorch = std::clamp(1.f - 1.6f * hp, 0.f, 1.f);
+        d.wreck[0] = .46f * scorch;
+        d.wreck[1] = .32f * scorch * (.7f + .3f * std::sin(float(w.gameTicks() % 120) * .314159f));
+    }
     d.infantryRole = infantryRole(t_.bin, type);
     d.sharpenUnit = f.unitClarity && !sheet_ && u.health > 0 && d.alpha >= 0.99f;
     if (!sheet_ && d.alpha == 1.0f && u.health > 0 && !(u.flags & game::unit_flags::kDrawnBehind))

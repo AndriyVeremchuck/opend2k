@@ -194,3 +194,11 @@ A tests/sight36.inc
 A tests/squad33.inc
 A tests/storm40.inc
 D .github/FUNDING.yml
+A fork-models/F041_D2K_EMBER.glb
+A fork-models/F041_D2K_MIRAGE.glb
+A fork-models/F041_D2K_TIDE.glb
+A fork-models/F041_D2K_WARD.glb
+A fork-models/F041_HARVESTER_0.glb
+A fork-models/F041_HARVESTER_1.glb
+A fork-models/F041_HARVESTER_2.glb
+A fork-models/F041_HARVESTER_3.glb

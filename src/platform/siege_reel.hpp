@@ -101,7 +101,7 @@ class SiegeReel final {
             SDL_memcmp(magic,"OD2KBG0",7) || magic[7] < '1' || magic[7] > '3') return false;
         const bool soundtrack = magic[7] == '3';
         if (bytes > (soundtrack ? 512 : 384)*1024*1024 ||
-            !SDL_ReadU32LE(file_, &count) || !count || count > (soundtrack ? 2160u : 1200u)) return false;
+            !SDL_ReadU32LE(file_, &count) || !count || count > (soundtrack ? 2760u : 1200u)) return false;
         if (magic[7]!='1') { width_=1920; height_=1080; }
 #if defined(__linux__) && __has_include(<turbojpeg.h>)
         auto init = symbol<decltype(&tjInitDecompress)>("tjInitDecompress");
