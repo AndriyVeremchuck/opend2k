@@ -131,6 +131,8 @@
 
 ### Мінометник
 
+<p align="center"><img src="docs/media/dusha/poster-mortar-1.jpg" alt="Постер Мінометник" width="48%"> <img src="docs/media/dusha/poster-mortar-2.jpg" alt="Постер Мінометник, дуга польоту" width="48%"></p>
+
 ![Кадр гри: мінометник](docs/media/dusha/game-mortar.jpg)
 *Кадр гри.*
 
