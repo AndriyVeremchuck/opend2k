@@ -1,6 +1,7 @@
 #include "editor/kit.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>

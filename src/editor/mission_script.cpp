@@ -1,6 +1,7 @@
 #include "editor/mission_script.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 

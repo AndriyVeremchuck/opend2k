@@ -3,6 +3,12 @@
 All notable changes to OpenD2K. Versions follow `MAJOR.MINOR.PATCH`; while the major version is 0,
 any release may change settings or save games (old saves keep loading where possible).
 
+## Unreleased (0.0.9)
+
+### Fixed
+- **Building with GCC 16 on Linux** (13werwolf13, GitHub #152). A test file relied on a header that newer compilers no longer
+  bring in by themselves. The same is fixed in 21 more files before it can break. Only for people who build the game themselves.
+
 ## 0.0.8 - 2026-12-27
 
 ### Added

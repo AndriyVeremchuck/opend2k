@@ -5,6 +5,7 @@
 #include "editor/editor_core.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 
 namespace d2k::editor {

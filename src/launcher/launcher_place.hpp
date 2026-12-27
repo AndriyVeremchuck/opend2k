@@ -6,6 +6,7 @@
 // notes). Nothing in there is ever deleted: a program file that changes is moved to kUpdateDir/previous and stays
 // there until the next update.
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>

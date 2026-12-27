@@ -150,6 +150,8 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
+#include <iterator>
 #include <sstream>
 #include <optional>
 #include <cmath>
