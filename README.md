@@ -31,6 +31,8 @@
 
 # Що нового у форку
 
+<p align="center"><img src="docs/media/dusha/poster-hero-a.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-b.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-c.jpg" alt="Постер Dusha fork OpenD2K" width="32%"></p>
+
 Постери нижче це ілюстрації. Знімки з позначкою «кадр гри» зроблено у грі.
 
 - [Супер зброя](#супер-зброя) · [Стихія](#стихія) · [Туман війни](#туман-війни)
@@ -41,7 +43,7 @@
 
 ### Іоносферний щит Атрідів
 
-<img src="docs/media/dusha/poster-ion.jpg" alt="Постер Іоносфера" align="right" width="270">
+<p align="center"><img src="docs/media/dusha/poster-ion.jpg" alt="Постер Іоносфера" width="44%"> <img src="docs/media/dusha/poster-ion-2.jpg" alt="Постер Іоносфера" width="44%"></p>
 
 Ворожа ракета вже над базою. Атріди віддають готовий наліт і накривають ділянку захисним полем.
 
@@ -57,7 +59,7 @@
 
 ### Рука Смерті
 
-<img src="docs/media/dusha/poster-death-hand.jpg" alt="Постер Рука Смерті" align="right" width="270">
+<p align="center"><img src="docs/media/dusha/poster-death-hand.jpg" alt="Постер Рука Смерті" width="44%"> <img src="docs/media/dusha/poster-death-hand-2.jpg" alt="Постер Рука Смерті" width="44%"></p>
 
 Ракета Харконненів отримала вибух, гідний своєї назви: спалах, дві ударні хвилі, стовп диму.
 
@@ -69,7 +71,7 @@
 
 ### Наліт Атрідів
 
-<img src="docs/media/dusha/poster-raid.jpg" alt="Постер Крила Атрідів" align="right" width="270">
+<p align="center"><img src="docs/media/dusha/poster-raid.jpg" alt="Постер Крила Атрідів" width="44%"> <img src="docs/media/dusha/poster-raid-2.jpg" alt="Постер Крила Атрідів" width="44%"></p>
 
 - **4 орнітоптери**, було 3
 - **72 бомби** однією смугою, було 54
@@ -117,6 +119,8 @@
 
 Нерозвідане тепер по-справжньому темне: чорна імла з рухомим димом і відблисками грози. Розвідані місця поза оглядом затінені. Правила видимості ті самі, змінився вигляд.
 
+<p align="center"><img src="docs/media/dusha/poster-fog-a.jpg" alt="Постер Туман війни" width="44%"> <img src="docs/media/dusha/poster-fog-b.jpg" alt="Постер Туман війни" width="44%"></p>
+
 ![Туман війни до і після](docs/media/dusha/game-fog-before-after.jpg)
 *Кадр гри. Ліворуч було, праворуч стало.*
 
@@ -144,7 +148,9 @@
 
 ### Чотири спеціалісти
 
-По одному на Дім, у місіях 7–9, після другого рівня досліджень. Зараз вони використовують корпуси наявних машин, власні моделі в роботі.
+По одному на Дім, у місіях 7–9, після другого рівня досліджень. Зараз вони використовують корпуси наявних машин. На постерах **задум** їхніх власних моделей, їх уже роблять.
+
+<p align="center"><img src="docs/media/dusha/poster-dew.jpg" alt="Постер Роса" width="24%"> <img src="docs/media/dusha/poster-ember.jpg" alt="Постер Жар" width="24%"> <img src="docs/media/dusha/poster-mirage.jpg" alt="Постер Марево" width="24%"> <img src="docs/media/dusha/poster-bastion.jpg" alt="Постер Бастіон" width="24%"></p>
 
 | Юніт | Дім | Уміння | Здоровʼя | Ціна |
 |---|---|---|---|---|
@@ -157,17 +163,21 @@
 
 <img src="docs/media/dusha/poster-harvester.jpg" alt="Постер Харвестер" align="right" width="270">
 
-Нова 3D-модель із маяком і фарами. Окремі моделі для кожного Дому в роботі.
+Нова 3D-модель із маяком і фарами. Окремі моделі для кожного Дому в роботі, їхній **задум** на постерах нижче.
 
 - наказ охорони тримає навколо нього захист
 - простій понад 20 секунд гра показує сама
 
 <br clear="right">
 
+<p align="center"><img src="docs/media/dusha/poster-harvester-atreides.jpg" alt="Постер Жнива Атрідів" width="24%"> <img src="docs/media/dusha/poster-harvester-harkonnen.jpg" alt="Постер Жнива Харконненів" width="24%"> <img src="docs/media/dusha/poster-harvester-ordos.jpg" alt="Постер Жнива Ордосів" width="24%"> <img src="docs/media/dusha/poster-harvester-imperial.jpg" alt="Постер Імперські жнива" width="24%"></p>
+
 ![Кадр гри: харвестер на спайсі](docs/media/dusha/game-harvester.jpg)
 *Кадр гри.*
 
 ## Будівлі
+
+<p align="center"><img src="docs/media/dusha/poster-three-centres.jpg" alt="Постер Три центри" width="44%"></p>
 
 Дослідницькі центри й Імперський палац отримали нові 3D-моделі, а центри ще й **панель досліджень**: два рівні за 500 і 650.
 
