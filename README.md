@@ -33,6 +33,8 @@
 
 <p align="center"><img src="docs/media/dusha/poster-hero-a.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-b.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-c.jpg" alt="Постер Dusha fork OpenD2K" width="32%"></p>
 
+**[Галерея: промокадри, бійці, техніка, будівлі й карти](docs/GALLERY.md)**
+
 Постери нижче це ілюстрації. Знімки з позначкою «кадр гри» зроблено у грі.
 
 - [Супер зброя](#супер-зброя) · [Стихія](#стихія) · [Туман війни](#туман-війни)
