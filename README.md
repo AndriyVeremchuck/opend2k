@@ -121,6 +121,10 @@
 
 Нерозвідане тепер по-справжньому темне: чорна імла з рухомим димом і відблисками грози. Розвідані місця поза оглядом затінені. Правила видимості ті самі, змінився вигляд.
 
+<img src="docs/media/dusha/promo-fog-3.jpg" alt="Туман війни: межа світла" width="100%">
+
+<p align="center"><img src="docs/media/dusha/promo-fog-1.jpg" alt="Туман війни: силуети" width="49%"> <img src="docs/media/dusha/promo-fog-2.jpg" alt="Туман війни: засідка" width="49%"></p>
+
 ![Туман війни до і після](docs/media/dusha/game-fog-before-after.jpg)
 *Кадр гри. Ліворуч було, праворуч стало.*
 
