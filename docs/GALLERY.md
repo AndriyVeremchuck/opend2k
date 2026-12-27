@@ -46,19 +46,21 @@
 
 ## Картини
 
-### Олія
+<p align="center"><a href="media/dusha/art-01.jpg"><img src="media/dusha/art-01.jpg" alt="Караван на гребені" title="Караван на гребені" width="48%"></a> <a href="media/dusha/art-04.jpg"><img src="media/dusha/art-04.jpg" alt="Місто в скелі" title="Місто в скелі" width="48%"></a></p>
 
-<p align="center"><a href="media/dusha/art-01.jpg"><img src="media/dusha/art-01.jpg" alt="Караван на гребені" title="Караван на гребені" width="32%"></a> <a href="media/dusha/art-02.jpg"><img src="media/dusha/art-02.jpg" alt="Черв'як під двома місяцями" title="Черв'як під двома місяцями" width="32%"></a> <a href="media/dusha/art-03.jpg"><img src="media/dusha/art-03.jpg" alt="Збирачка води" title="Збирачка води" width="32%"></a> <a href="media/dusha/art-04.jpg"><img src="media/dusha/art-04.jpg" alt="Місто в скелі" title="Місто в скелі" width="32%"></a> <a href="media/dusha/art-05.jpg"><img src="media/dusha/art-05.jpg" alt="Буря стіною" title="Буря стіною" width="32%"></a></p>
+<p align="center"><a href="media/dusha/art-05.jpg"><img src="media/dusha/art-05.jpg" alt="Буря стіною" title="Буря стіною" width="48%"></a> <a href="media/dusha/art-06.jpg"><img src="media/dusha/art-06.jpg" alt="Вершниця на черв'яку" title="Вершниця на черв'яку" width="48%"></a></p>
 
-### Гуаш
+<p align="center"><a href="media/dusha/art-07.jpg"><img src="media/dusha/art-07.jpg" alt="Занесений харвестер" title="Занесений харвестер" width="48%"></a> <a href="media/dusha/art-08.jpg"><img src="media/dusha/art-08.jpg" alt="Дозор на світанку" title="Дозор на світанку" width="48%"></a></p>
 
-<p align="center"><a href="media/dusha/art-06.jpg"><img src="media/dusha/art-06.jpg" alt="Вершниця на черв'яку" title="Вершниця на черв'яку" width="32%"></a> <a href="media/dusha/art-07.jpg"><img src="media/dusha/art-07.jpg" alt="Занесений харвестер" title="Занесений харвестер" width="32%"></a> <a href="media/dusha/art-08.jpg"><img src="media/dusha/art-08.jpg" alt="Дозор на світанку" title="Дозор на світанку" width="32%"></a> <a href="media/dusha/art-09.jpg"><img src="media/dusha/art-09.jpg" alt="Торг спайсом" title="Торг спайсом" width="32%"></a> <a href="media/dusha/art-10.jpg"><img src="media/dusha/art-10.jpg" alt="Над каньйоном" title="Над каньйоном" width="32%"></a></p>
+<p align="center"><a href="media/dusha/art-09.jpg"><img src="media/dusha/art-09.jpg" alt="Торг спайсом" title="Торг спайсом" width="48%"></a> <a href="media/dusha/art-10.jpg"><img src="media/dusha/art-10.jpg" alt="Над каньйоном" title="Над каньйоном" width="48%"></a></p>
 
-### Туш і акварель
+<p align="center"><a href="media/dusha/art-11.jpg"><img src="media/dusha/art-11.jpg" alt="Дуель у колі смолоскипів" title="Дуель у колі смолоскипів" width="48%"></a> <a href="media/dusha/art-12.jpg"><img src="media/dusha/art-12.jpg" alt="Підземне озеро" title="Підземне озеро" width="48%"></a></p>
 
-<p align="center"><a href="media/dusha/art-11.jpg"><img src="media/dusha/art-11.jpg" alt="Дуель у колі смолоскипів" title="Дуель у колі смолоскипів" width="32%"></a> <a href="media/dusha/art-12.jpg"><img src="media/dusha/art-12.jpg" alt="Підземне озеро" title="Підземне озеро" width="32%"></a> <a href="media/dusha/art-13.jpg"><img src="media/dusha/art-13.jpg" alt="Прощання з воїном" title="Прощання з воїном" width="32%"></a> <a href="media/dusha/art-14.jpg"><img src="media/dusha/art-14.jpg" alt="Коваль" title="Коваль" width="32%"></a> <a href="media/dusha/art-15.jpg"><img src="media/dusha/art-15.jpg" alt="Імперський двір" title="Імперський двір" width="32%"></a></p>
+<p align="center"><a href="media/dusha/art-13.jpg"><img src="media/dusha/art-13.jpg" alt="Прощання з воїном" title="Прощання з воїном" width="48%"></a> <a href="media/dusha/art-14.jpg"><img src="media/dusha/art-14.jpg" alt="Коваль" title="Коваль" width="48%"></a></p>
 
-### Темний живопис
+<p align="center"><a href="media/dusha/art-15.jpg"><img src="media/dusha/art-15.jpg" alt="Імперський двір" title="Імперський двір" width="48%"></a> <a href="media/dusha/art-16.jpg"><img src="media/dusha/art-16.jpg" alt="Сліди обриваються" title="Сліди обриваються" width="48%"></a></p>
 
-<p align="center"><a href="media/dusha/art-16.jpg"><img src="media/dusha/art-16.jpg" alt="Сліди обриваються" title="Сліди обриваються" width="32%"></a> <a href="media/dusha/art-17b.jpg"><img src="media/dusha/art-17b.jpg" alt="Паросток у скелях" title="Паросток у скелях" width="32%"></a> <a href="media/dusha/art-18.jpg"><img src="media/dusha/art-18.jpg" alt="Орнітоптер у грозі" title="Орнітоптер у грозі" width="32%"></a> <a href="media/dusha/art-19.jpg"><img src="media/dusha/art-19.jpg" alt="Рада чотирьох Домів" title="Рада чотирьох Домів" width="32%"></a> <a href="media/dusha/art-20.jpg"><img src="media/dusha/art-20.jpg" alt="Остання вежа" title="Остання вежа" width="32%"></a></p>
+<p align="center"><a href="media/dusha/art-17.jpg"><img src="media/dusha/art-17.jpg" alt="Перша рослина" title="Перша рослина" width="48%"></a> <a href="media/dusha/art-18.jpg"><img src="media/dusha/art-18.jpg" alt="Орнітоптер у грозі" title="Орнітоптер у грозі" width="48%"></a></p>
+
+<p align="center"><a href="media/dusha/art-20.jpg"><img src="media/dusha/art-20.jpg" alt="Остання вежа" title="Остання вежа" width="48%"></a></p>
 
