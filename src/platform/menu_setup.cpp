@@ -49,21 +49,12 @@ constexpr Topic topics[]{
 static_assert(std::size(topics) == std::size_t(Step::Count));
 
 constexpr const char* presetNames[]{"Original", "Enhanced", "3D", "3D Classic"};
-const char* presetNote(int i, bool installed, bool can3d) {
-    switch (i) {
-    case 0:
-        return "The 1998 game, exactly: the original pixels, sidebar, shroud and effects.";
-    case 1:
-        return installed ? "Modern 2D: redesigned units and buildings, designed terrain, lighting, modern effects and the modern panel."
-                         : "Modern 2D: designed terrain, lighting, modern effects and the modern panel, with the original 1998 unit and "
-                           "building sprites.";
-    case 2:
-        return can3d ? "A 2.5D battlefield: 3D models, 3D terrain with sun shadows, modern effects."
-                     : "A 2.5D battlefield with 3D models. Needs the art pack.";
-    default:
-        return can3d ? "The original 1998 tiles on the 3D battlefield, with 3D models."
-                     : "The original 1998 tiles in 3D. Needs the art pack.";
-    }
+const char* styleNote(int i) {
+    static constexpr const char* uk[]{"Піксельна графіка 1998 року", "Чіткіші спрайти й освітлення",
+        "Об’ємні моделі й рельєф", "3D на класичних плитках"};
+    static constexpr const char* en[]{"Original 1998 pixels", "Sharper sprites and lighting",
+        "Models and terrain in 3D", "3D on classic tiles"};
+    return render::uiLanguage() == 5 ? uk[i] : en[i];
 }
 
 void checkMark(Ui& ui, float x, float y, float side, Colour colour) {
@@ -170,7 +161,7 @@ void Menu::setupPreset(int index) {
         welcomeWanted3d_ = index;
     } else {
         welcomeWants3d_ = false;
-        settings_.applyPreset(chosen);
+        settings_.chooseStyle(index);
     }
     guide_.setOriginal(chosen == Preset::Original);
     if (guide_.entry == SetupEntry::Install && !settings_.controlsChosen)
@@ -219,28 +210,28 @@ float Menu::setupRows(MenuResult& res, const SDL_FRect& body, float rowH, float 
         return 3 * (h + gap);
     }
     case Step::Preset: {
-        if (s.lookLocked) {
-            setup_ui::centred(ui, row(0), "3D   /   Reimagined", ts_, theme::kTitle);
-            setup_ui::centred(ui, row(1), std::string(tr("Faithful")) + "   /   " + tr("Clean"), ts_, theme::kText);
-            return 2 * pitch;
-        }
         const float w = (body.w - gap) * .5f;
         const float h = std::clamp((body.h - gap - 2 * unit) * .5f, phoneUi() ? 74 * unit : 82 * unit, 132 * unit);
-        const int chosen = welcomeWants3d_ ? welcomeWanted3d_ : int(s.activePreset());
+        const int chosen = welcomeWants3d_ ? welcomeWanted3d_ : s.selectedStyle();
         const bool available = Settings::modelPackInstalled();
         for (int i = 0; i < 4; ++i) {
             const SDL_FRect r{body.x + (i % 2) * (w + gap), body.y + (i / 2) * (h + gap), w, h};
             const bool locked = i >= 2 && !available;
             const bool selected = i == chosen;
             if (ui.button(r, "", selected ? ButtonStyle::Primary : ButtonStyle::Normal)) setupPreset(i);
-            const float pad = 4 * unit, labelH = ui.textHeight(ui.textScale) + pad;
+            const float pad = 4 * unit, labelH = ui.textHeight(ui.textScale) + ui.textHeight(.8f * ui.textScale) + pad;
             GraphicsPreviews::Picture pic;
-            if (previews_ && !locked) pic = previews_->preset(i, s);
+            if (previews_) pic = previews_->example(i, s);
             else pic.unavailable = true;
             const SDL_FRect picture{r.x + pad, r.y + pad, r.w - 2 * pad, h - labelH - pad};
             drawPreviewCard(ui, picture, pic, i == 0 ? "1998" : i == 1 ? "2D" : "3D", locked ? tr("Needs the art pack") : nullptr, ts_);
-            setup_ui::centred(ui, {r.x, r.y + h - labelH, r.w, labelH}, tr(presetNames[i]), ui.textScale,
+            std::string title = tr(presetNames[i]);
+            if (i == (available ? 2 : 1)) title += render::uiLanguage() == 5 ? " · Рекомендовано" : " · Recommended";
+            const float titleH = ui.textHeight(ui.textScale);
+            setup_ui::centred(ui, {r.x, r.y + h - labelH, r.w, titleH}, title, ui.textScale,
                               selected ? theme::kTitle : theme::kText);
+            setup_ui::centred(ui, {r.x, r.y + h - labelH + titleH, r.w, labelH - titleH},
+                              locked ? tr("Needs the art pack") : styleNote(i), .8f * ui.textScale, theme::kDim);
             if (selected) checkMark(ui, r.x + 10 * unit, r.y + h - labelH / 2, 10 * unit, theme::kTitle);
         }
         return 2 * h + gap;
@@ -431,10 +422,10 @@ MenuResult Menu::pageSetup() {
     std::string clip = topic.clip;
     if (started == Step::Preset) {
         clip.clear();  // the four actual pictures are in the cards
-        const int chosen = welcomeWants3d_ ? welcomeWanted3d_ : int(settings_.activePreset());
+        const int chosen = welcomeWants3d_ ? welcomeWanted3d_ : settings_.selectedStyle();
         if (chosen >= 0 && chosen < 4) {
             label += "   /   " + std::string(tr(presetNames[chosen]));
-            body = tr(presetNote(chosen, artPackInstalled(), Settings::modelPackInstalled()));
+            body = styleNote(chosen);
         } else body = settings_.lookLocked ? "3D   /   Reimagined" : tr("Your custom settings stay in place until you choose a preset.");
     } else if (started == Step::Controls) {
         body = tr(settings_.controls == Settings::Controls::Modern

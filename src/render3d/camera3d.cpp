@@ -17,20 +17,27 @@ void Camera3D::update(const CameraPose& want, float groundY, float dt, bool snap
         groundY_ = groundY;
         init_ = true;
     } else {
+        // Ease the player target, not the projection shift. Otherwise the
+        // different rotation and pan time constants move the selected tile.
+        cur_.shiftLens(-1);
+        CameraPose target = want;
+        target.shiftLens(-1);
+        cur_.panel = want.panel;
         // Exponential easing: frame-rate independent.
         const float kPos = 1.0f - std::exp(-dt / 0.06f), kRot = 1.0f - std::exp(-dt / 0.09f);
-        cur_.cx += (want.cx - cur_.cx) * kPos;
-        cur_.cy += (want.cy - cur_.cy) * kPos;
+        cur_.cx += (target.cx - cur_.cx) * kPos;
+        cur_.cy += (target.cy - cur_.cy) * kPos;
         cur_.zoom *= std::pow(want.zoom / cur_.zoom, kRot);
         float dy = std::remainder(want.yaw - cur_.yaw, 2 * kPi);
         cur_.yaw += dy * kRot;
         cur_.tilt += (want.tilt - cur_.tilt) * kRot;
         groundY_ += (groundY - groundY_) * (1.0f - std::exp(-dt / 0.25f));
         // Close enough: settle exactly (keeps screenshots / picking stable).
-        if (std::abs(want.cx - cur_.cx) < 0.01f && std::abs(want.cy - cur_.cy) < 0.01f) { cur_.cx = want.cx; cur_.cy = want.cy; }
+        if (std::abs(target.cx - cur_.cx) < 0.01f && std::abs(target.cy - cur_.cy) < 0.01f) { cur_.cx = target.cx; cur_.cy = target.cy; }
         if (std::abs(want.zoom / cur_.zoom - 1) < 1e-4f) cur_.zoom = want.zoom;
         if (std::abs(dy) < 1e-4f) cur_.yaw = want.yaw;
         if (std::abs(want.tilt - cur_.tilt) < 1e-4f) cur_.tilt = want.tilt;
+        cur_.shiftLens(1);
     }
     rebuild();
 }

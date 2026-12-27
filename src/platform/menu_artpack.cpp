@@ -185,6 +185,7 @@ void Menu::applyInstalledArtPack() {
     // when these settings change (or at the next battle).
     if (settings_.lookLocked || (name == kArtPackName && ArtPackDownloader::installed(name).hasModels)) {
         settings_.lockLocalLook();
+        settings_.chooseStyle(welcomeWants3d_ ? welcomeWanted3d_ : settings_.localStyle);
         welcomeWants3d_ = false;
         wantSave = true;
         return;
@@ -198,7 +199,7 @@ void Menu::applyInstalledArtPack() {
     SDL_Log("Art pack %s selected (art%s)", name.c_str(), inst.hasModels ? " + 3D models" : "");
     // 3D picked on the welcome page: now it can be used.
     if (welcomeWants3d_ && inst.hasModels && Settings::modelPackInstalled()) {
-        settings_.applyPreset(static_cast<Settings::GraphicsPreset>(welcomeWanted3d_));
+        settings_.chooseStyle(welcomeWanted3d_);
         welcomeWants3d_ = false;
     }
     wantSave = true;
@@ -794,21 +795,21 @@ MenuResult Menu::pageWelcome() {
         const float cx = x0 + i * (cw + gap);
         const SDL_FRect card = st_.r(cx, y, cw, cardH);
         const bool disabled = Settings::isThreeDPreset(static_cast<GP>(i)) && !can3d;
-        const bool selected = settings_.lookLocked ? i == static_cast<int>(GP::ThreeD) : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
+        const bool selected = settings_.localStyle >= 0 || settings_.lookLocked ? i == settings_.selectedStyle() : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
         bool hot = false;
         ui_.fill(card, selected ? Colour{70, 48, 24, 230} : Colour{26, 18, 11, 200});
-        if (!settings_.lookLocked && ui_.hotspot(card, &hot)) {
+        if (ui_.hotspot(card, &hot)) {
             if (disabled) {
                 welcomeWants3d_ = !(welcomeWants3d_ && welcomeWanted3d_ == i);  // switched on once the pack is installed
                 welcomeWanted3d_ = i;
             } else {
                 welcomeWants3d_ = false;
-                settings_.applyPreset(static_cast<GP>(i));
+                settings_.chooseStyle(i);
             }
             wantSave = true;
         }
         GraphicsPreviews::Picture pic;
-        if (previews_ && !disabled) pic = previews_->preset(i, settings_);
+        if (previews_) pic = previews_->example(i, settings_);
         else pic.unavailable = true;
         drawPreviewCard(ui_, st_.r(cx + 4, y + 4, cw - 8, ph - 8), pic, kBadge[i], disabled ? tr("Needs the art pack") : nullptr, small);
         float ty = y + ph;
@@ -1169,21 +1170,21 @@ MenuResult Menu::pageWelcomePhone(bool installed, bool can3d) {
             const float cx = L + i * (cw + gap);
             const SDL_FRect card{cx, cy, cw, cardH};
             const bool disabled = Settings::isThreeDPreset(static_cast<GP>(i)) && !can3d;
-            const bool selected = settings_.lookLocked ? i == static_cast<int>(GP::ThreeD) : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
+            const bool selected = settings_.localStyle >= 0 || settings_.lookLocked ? i == settings_.selectedStyle() : disabled ? welcomeWants3d_ && welcomeWanted3d_ == i : static_cast<int>(active) == i && !welcomeWants3d_;
             bool hot = false;
             ui_.fill(card, selected ? Colour{70, 48, 24, 235} : Colour{26, 18, 11, 215});
-            if (!settings_.lookLocked && ui_.hotspot(card, &hot)) {
+            if (ui_.hotspot(card, &hot)) {
                 if (disabled) {
                     welcomeWants3d_ = !(welcomeWants3d_ && welcomeWanted3d_ == i);  // switched on once the pack is installed
                     welcomeWanted3d_ = i;
                 } else {
                     welcomeWants3d_ = false;
-                    settings_.applyPreset(static_cast<GP>(i));
+                    settings_.chooseStyle(i);
                 }
                 wantSave = true;
             }
             GraphicsPreviews::Picture pic;
-            if (previews_ && !disabled) pic = previews_->preset(i, settings_);
+            if (previews_) pic = previews_->example(i, settings_);
             else pic.unavailable = true;
             drawPreviewCard(ui_, {cx + pad, cy + pad, cw - 2 * pad, picH}, pic, kBadge[i], disabled ? tr("Needs the art pack") : nullptr,
                             small / 1.0f);

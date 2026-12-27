@@ -1,4 +1,5 @@
 #include "platform/music.hpp"
+#include "platform/mission_load.hpp"
 
 #include "formats/aud.hpp"
 #include "formats/io.hpp"
@@ -65,7 +66,12 @@ static bool readCue(const std::filesystem::path& file, formats::AudClip& clip) {
     SDL_AudioSpec spec{};
     Uint8* bytes = nullptr;
     Uint32 n = 0;
-    if (!SDL_LoadWAV(file.string().c_str(), &spec, &bytes, &n)) {
+    bool decoded = false;
+    MissionLoad::background([&] {
+        MissionLoad::Reading fileInProgress(file.string());
+        decoded = SDL_LoadWAV(file.string().c_str(), &spec, &bytes, &n);
+    });
+    if (!decoded) {
         SDL_Log("Score: unreadable WAV %s", file.filename().string().c_str());
         return false;
     }
@@ -226,7 +232,12 @@ void MusicPlayer::update(Audio& audio, float volume) {
         return;
     }
     try {
-        audio.playMusic(formats::loadAud(it->second), volume);
+        formats::AudClip clip;
+        MissionLoad::background([&] {
+            MissionLoad::Reading fileInProgress(it->second);
+            clip = formats::loadAud(it->second);
+        });
+        audio.playMusic(std::move(clip), volume);
         SDL_Log("Music: %s.aud%s", current_.c_str(), house_ >= 0 ? " (then random house tracks)" : " (looped)");
     } catch (const std::exception& ex) {
         SDL_Log("Music: %s", ex.what());

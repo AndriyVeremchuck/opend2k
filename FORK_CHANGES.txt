@@ -210,3 +210,16 @@ M src/net/net_session.hpp
 M src/platform/net_game.cpp
 A tools/mp/localhost_test.py
 A tools/mp/online_test.py
+M CMakeLists.txt
+M src/platform/app.hpp
+M src/platform/options.cpp
+M src/platform/options.hpp
+M src/platform/preset_previews.cpp
+M src/platform/preset_previews.hpp
+M src/platform/sound_bank.cpp
+M src/platform/sound_bank.hpp
+M src/render3d/camera3d.cpp
+M src/render3d/camera3d.hpp
+M src/render3d/photo_terrain.cpp
+A src/platform/mission_load.hpp
+A tests/camera_edges.cpp

@@ -106,6 +106,7 @@ struct NetGame;  // platform/net_game.hpp: a networked game (socket + lockstep)
 struct SessionConfig {
     std::optional<std::pair<int, int>> at;  // tile to centre the view on
     float zoom = 1.0f;
+    bool explicitZoom = false;
     int ticks = 0;          // pre-simulated ticks
     bool battle = false;    // every armed unit attacks (demo)
     bool vfxDemo = false;   // --vfx-demo: weapons fire and explode in a gallery around --at (effects demo)
@@ -230,6 +231,8 @@ public:
     // billboards meanwhile); modelsLoading() is true until they are in. Local play waits on the loading screen.
     void setAsyncModels(bool on) { asyncModels_ = on; }
     bool modelsLoading() const { return modelsJob_.valid(); }
+    void resetLoadClock() { last_ = SDL_GetTicksNS(); }
+    net::NetSession* loadingNet() const;
     SDL_Rect battlefieldRect() const;  // output pixels of the drawn battlefield
 
     // Mouse cursor for the mouse at (x, y) output pixels this frame (render/cursor.hpp), with
@@ -448,9 +451,6 @@ private:
     // Battlefield view pixel -> world pixel: the 2D camera, or a 3D pick (units: snap to a unit
     // drawn under the point; else the terrain point).
     void screenToWorld(float sx, float sy, float& wx, float& wy, bool units = true) const;
-    // World beyond the map (3D Reimagined; docs/3d-mode.md): shown? (the camera margin); the red cross.
-    static constexpr float kSurroundScroll = 5 * 32.0f;  // world px the 3D view may go past a map edge
-    bool surroundWanted() const;
     bool cameraBeyond() const;
     bool moveToMapEdge(float sx, float sy);
     bool beyondMap(float sx, float sy) const;
@@ -459,7 +459,6 @@ private:
     void markOutside(float sx, float sy, bool click);
     // Scrolls the view by (dx, dy) world pixels along the screen axes (3D: turned by the yaw).
     void panView(float dx, float dy, bool keepSpeed = false);  // keepSpeed: keys / edges / trackpad scroll slide along a 3D map edge at full speed
-    bool mapScreenBox3d(float& minx, float& maxx, float& miny, float& maxy) const;
     void camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) const;
     // Trackpad scrolling (issue #9; render/scroll_input.hpp). trackpadWheel: is this wheel event a trackpad's
     // (per Settings::scrollDevice; Auto classifies and logs changes at debug level). Two-finger scroll then pans

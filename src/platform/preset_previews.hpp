@@ -87,6 +87,7 @@ public:
     // The settings a preset tab stands for (the art pack choice follows `current`; 3D: the model
     // pack's models). False when the preset cannot be previewed (3D without a model pack).
     static bool presetSettings(int preset, const Settings& current, Settings& out);
+    Picture example(int index, const Settings& current);
     Picture preset(int preset, const Settings& current, bool prefetch = false);
     // The standard scene's settings for the graphics mode of `current` (owner 2026-11-14: the Custom
     // tab shows what an option does, not the player's exact combination): the default setup with the

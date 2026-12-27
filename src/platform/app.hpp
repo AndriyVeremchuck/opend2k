@@ -58,7 +58,9 @@ private:
     bool loadData(const std::string& dir);
     bool startGame(const GameStart& start);
     bool loadSavedGame(int slot, std::string& error);  // platform/saves.hpp slot -> new session
-    void drawLoading(const std::string& what);
+    void drawLoading(struct MissionLoad& load);
+    void finishLoading();
+    std::unique_ptr<struct MissionLoad> loading_;
     bool saveScreenshot(const std::string& path);
     // The Graphics page's previews, rendered offscreen from the data (platform/preset_previews.hpp).
     std::unique_ptr<GraphicsPreviews> previews_;

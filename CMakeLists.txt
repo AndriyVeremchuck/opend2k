@@ -657,6 +657,9 @@ add_executable(formats_test tests/formats_test.cpp src/render/ui_text.cpp)
 target_link_libraries(formats_test PRIVATE d2k_core)
 target_compile_definitions(formats_test PRIVATE D2K_GAME_DATA_DIR="${D2K_TEST_DATA_DIR_FWD}")
 add_test(NAME formats_test COMMAND formats_test)
+add_executable(camera_edges tests/camera_edges.cpp src/render3d/camera3d.cpp)
+target_link_libraries(camera_edges PRIVATE d2k_core)
+add_test(NAME camera_edges COMMAND camera_edges)
 
 # The internet transport against an in-process opend2k-server over 127.0.0.1 (no game data needed).
 if(TARGET opend2k_server_core)

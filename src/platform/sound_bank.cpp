@@ -116,9 +116,18 @@ void SoundBank::startPrefetch() {
     worker_ = std::thread([this, files = std::move(files)] {
         const Uint64 t0 = SDL_GetTicksNS();
         for (const std::string& f : files) {
-            if (stop_) return;
+            if (stop_) break;
+            {
+                std::lock_guard lock(progressMutex_);
+                prefetchFile_ = f.substr(f.find_last_of("/\\")+1);
+            }
             resolve(f);
         }
+        {
+            std::lock_guard lock(progressMutex_);
+            prefetchFile_.clear();
+        }
+        if (stop_) return;
         SDL_Log("Sounds: %zu samples decoded in the background in %.0f ms", files.size(), double(SDL_GetTicksNS() - t0) / 1e6);
     });
 }

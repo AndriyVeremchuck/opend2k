@@ -188,6 +188,11 @@ public:
 
     State state() const { return state_; }
     const std::string& endReason() const { return endReason_; }
+    // Presentation only. A validated tick packet means this peer reached its first poll/flush.
+    bool peerStarted(int player) const {
+        for (const auto& link : links_) if (link.link.player == player) return link.heard;
+        return player == cfg_.localPlayer;
+    }
     int localPlayer() const { return cfg_.localPlayer; }
     int localSide() const { return cfg_.start.sideOf(cfg_.localPlayer); }
     const game::MpStart& start() const { return cfg_.start; }

@@ -293,6 +293,7 @@ void GraphicsPreviews::setData(const std::string& dataDir, const std::string& la
 
 bool GraphicsPreviews::presetSettings(int preset, const Settings& current, Settings& out) {
     out = current;
+    out.lookLocked = false;
     const auto p = static_cast<Settings::GraphicsPreset>(std::clamp(preset, 0, 3));  // (3 = 3D Classic)
     out.applyPreset(p);
     if (!Settings::isThreeDPreset(p)) return true;
@@ -388,6 +389,25 @@ GraphicsPreviews::Picture GraphicsPreviews::result(Entry& e) {
     p.h = e.h;
     p.unavailable = e.failed || (dataFailed_ && !e.tex);
     p.pending = !e.tex && !p.unavailable;
+    return p;
+}
+
+GraphicsPreviews::Picture GraphicsPreviews::example(int index, const Settings& current) {
+    // The shipped overview set is available even before a model pack is installed.
+    static constexpr const char* files[]{"preview-dc9a011720425821.png", "preview-a58fd64a3fc3be39.png",
+                                         "preview-5d32ac33c2cbe14a.png", "preview-783388f69f4f26d3.png"};
+    const auto path = shippedDir() + "/" + files[std::clamp(index, 0, 3)];
+    auto& e = standIns_[path];
+    if (!e.tex && !e.load && !e.failed) startLoad(e, path, true);
+    Picture p;
+    if (!takeLoad(e)) { p.pending = true; return p; }
+    if (!e.tex) {
+        e.failed = true;
+        return preset(index, current);
+    }
+    p.tex = e.tex;
+    p.w = e.w;
+    p.h = e.h;
     return p;
 }
 

@@ -56,6 +56,7 @@ struct Options {
     bool fixedStep = false;  // --record-fps given: also --screenshot runs step 1/F s per frame (deterministic)
     std::optional<std::pair<int, int>> at;  // --at TX TY: tile to centre the view on
     float zoom = 1.0f;
+    bool explicitZoom = false;
     bool smoke = false;    // render one frame and exit
     std::vector<std::string> rawArgs;  // the command line as given (opend2k.log's header)
     int frames = 1;        // --frames N: one-frame modes run N real-time frames (screenshot of the last)

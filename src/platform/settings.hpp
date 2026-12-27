@@ -29,6 +29,9 @@ struct Settings {
     Graphics graphics = kDevicePlatform ? Graphics::Enhanced : Graphics::Original;
     // Local release policy, never read from settings.ini. Preview/default settings remain independent.
     bool lookLocked = false;
+    int localStyle = -1;  // explicit gallery choice, independent of gameplay presets
+    void chooseStyle(int style);
+    int selectedStyle() const;
     void lockLocalLook();
     bool enhanced() const { return graphics != Graphics::Original; }
     // Menu style is a personal preference. Presets only change its effective
@@ -1016,12 +1019,11 @@ struct Settings {
     // "ru-pc", "ru-ai" switches text, fonts, speech and cutscenes together; the Advanced overrides
     // languageText / languageVoices / languageMovies ("" = follow `language`) mix them.
     // translationDir: a Russian PC translation folder ("" = <Dune 2000>/../ru-pc when present).
-    std::string language = "en";
+    std::string language = "uk";
     std::string languageText, languageVoices, languageMovies;
-    // The player picked the language (Options / Language page / --language, or a saved language other than English):
-    // "languageChosen". Without a pick a Russian repack's stock text (formats/language.hpp isStockTextRussian) also
-    // switches OpenD2K's own UI text to Russian (lang::uiLanguageFor).
-    bool languageChosen = false;
+    // Treat the default and every saved language (including English) as explicit.
+    // Stock CD/repack detection still determines the data codepage.
+    bool languageChosen = true;
     // Data folders whose "your Russian translation is not the original" prompt got "Don't show again" (Menu
     // ruRepackPrompt; '|'-separated). "ruRepackDismissed".
     std::string ruRepackDismissed;

@@ -1,3 +1,4 @@
+#include "platform/mission_load.hpp"
 #include "render/storm_front.hpp"
 #include "game/specialists.hpp"
 #include "render/unit_size.hpp"
@@ -49,6 +50,7 @@
 #include <cstring>
 
 namespace d2k::render3d {
+using platform::MissionLoad;
 
 namespace {
 // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
@@ -174,7 +176,9 @@ std::unique_ptr<Renderer3D> Renderer3D::create(SDL_Renderer* r, render::SpriteCa
     }
     std::unique_ptr<Renderer3D> p(new Renderer3D(r, dev, sprites, templates));
     p->quality_ = quality;
-    if (!p->init()) return nullptr;
+    bool initialized = false;
+    MissionLoad::background([&] { initialized = p->init(); });
+    if (!initialized) return nullptr;
     return p;
 }
 
@@ -521,7 +525,7 @@ void Renderer3D::setDecor(const render::decor::Layer* layer) {
     if (decor_ == layer) return;
     decor_ = layer;
     terrainBuilt_ = false;  // the guide's boulders and the clutter skip the prop cells
-    if (models_) models_->setDecor(layer);
+    if (models_) MissionLoad::background([&] { models_->setDecor(layer); });
 }
 
 void Renderer3D::releaseRadar() {
@@ -2828,7 +2832,9 @@ void Renderer3D::addFlyers(const game::World& w) {
 
 bool Renderer3D::ensureDesigned() {
     if (!designed_ && !designedFailed_) {
-        designed_ = DesignedTerrain::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso);
+        MissionLoad::background([&] {
+            designed_ = DesignedTerrain::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso);
+        });
         designedFailed_ = designed_ == nullptr;
     }
     return designed_ != nullptr;
@@ -2933,7 +2939,9 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     SDL_SetTextureScaleMode(sceneSdl_, nearestUpscale(viewW, viewH, rw, rh, o.sharpUpscale) ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
     bool snap = o.snapCamera;
     bool spiceCheck = false;  // (the ~2.5 Hz spice check ran this frame)
+    MissionLoad::phase(MissionLoad::Texture);
     const bool designed = o.designedTerrain && ensureDesigned();
+    MissionLoad::phase(MissionLoad::World);
     const TerrainStyle style = designed && o.faithfulTerrain ? TerrainStyle::Faithful : TerrainStyle::Designed;
     // Realistic grade (docs/3d-mode.md "Realistic grade"): on a Reimagined terrain with the setting. Its ground
     // occlusion lives in the designed terrain's splat (built with the terrain; rebuilt when it is switched, then
@@ -2945,47 +2953,49 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         terrain_.designed() != designed || (designed && designed_->style() != style) ||
         terrain_.reimagined() != (designed && o.reimagined && style == TerrainStyle::Faithful)) {
         world_ = &w;
-        const std::vector<float> rgb = DesignedTerrain::tileMeans(atlas_);
-        const Uint64 tb = SDL_GetTicksNS();
-        // Faithful: the layout guide from the map's tiles first (the heightfield's relief).
-        const TerrainGuide* guide = nullptr;
-        if (designed) {
-            designed_->setStyle(style);
-            designed_->setPropMask(decor_ && !decor_->empty() ? &decor_->propMask() : nullptr);
-            guide = designed_->prepareGuide(w, atlas_, o.reimagined);
-        }
-        // The faithful terrain is lit from the south-west (like the original tiles and its 2D bake).
-        baseSun_ = guide ? DesignedTerrain::faithfulSun3D() : Terrain::sunDirection();
-        // Reimagined (docs/3d-mode.md "Reimagined"): taller relief and a lower sun from the same side - long,
-        // readable cliff shadows over the sand.
-        terrain_.setReimagined(guide && o.reimagined);
-        if (guide && o.reimagined) baseSun_ = DesignedTerrain::reimaginedSun3D();
-        sun_ = baseSun_;
-        terrain_.setSun(baseSun_);  // the baked visibility (shadow map off) keeps the style's own sun
-        terrain_.build(w, rgb, designed, guide);
-        // (D2K_LEAK_HIDDEN_BUMP=1, checks only: the ground at least two cells inside the shroud raised by 60 px - hidden
-        // relief the leak check compares against the same map without it; nothing of it may show)
-        if (const char* e = std::getenv("D2K_LEAK_HIDDEN_BUMP"); e && e[0] == '1') {
-            const float st = terrain_.step();
-            terrain_.debugRaise(
-                [&w, st](int gx, int gy) {
-                    const int cx = int(float(gx) * st / 32.0f), cy = int(float(gy) * st / 32.0f);
-                    for (int j = -2; j <= 2; ++j)
-                        for (int i = -2; i <= 2; ++i) {
-                            const int x = std::clamp(cx + i, 0, w.width() - 1), y = std::clamp(cy + j, 0, w.height() - 1);
-                            if (!w.shrouded(x, y)) return false;
-                        }
-                    return true;
-                },
-                60.0f);
-            SDL_Log("D2K_LEAK_HIDDEN_BUMP: hidden ground raised");
-        }
-        if (designed) designed_->build(w, terrain_, rgb);
-        terrainTop_ = 0;
-        for (const TerrainVertex& tv : terrain_.vertices()) terrainTop_ = std::max(terrainTop_, tv.y);
-        SDL_Log("3D: terrain (%s) %dx%d vertices, %zu triangles in %.0f ms",
-                !designed ? "original tiles" : guide ? "designed, faithful" : "designed", terrain_.gridW(), terrain_.gridH(),
-                terrain_.indices().size() / 3, double(SDL_GetTicksNS() - tb) / 1e6);
+        MissionLoad::background([&] {
+            const std::vector<float> rgb = DesignedTerrain::tileMeans(atlas_);
+            const Uint64 tb = SDL_GetTicksNS();
+            // Faithful: the layout guide from the map's tiles first (the heightfield's relief).
+            const TerrainGuide* guide = nullptr;
+            if (designed) {
+                designed_->setStyle(style);
+                designed_->setPropMask(decor_ && !decor_->empty() ? &decor_->propMask() : nullptr);
+                guide = designed_->prepareGuide(w, atlas_, o.reimagined);
+            }
+            // The faithful terrain is lit from the south-west (like the original tiles and its 2D bake).
+            baseSun_ = guide ? DesignedTerrain::faithfulSun3D() : Terrain::sunDirection();
+            // Reimagined (docs/3d-mode.md "Reimagined"): taller relief and a lower sun from the same side - long,
+            // readable cliff shadows over the sand.
+            terrain_.setReimagined(guide && o.reimagined);
+            if (guide && o.reimagined) baseSun_ = DesignedTerrain::reimaginedSun3D();
+            sun_ = baseSun_;
+            terrain_.setSun(baseSun_);  // the baked visibility (shadow map off) keeps the style's own sun
+            terrain_.build(w, rgb, designed, guide);
+            // (D2K_LEAK_HIDDEN_BUMP=1, checks only: the ground at least two cells inside the shroud raised by 60 px - hidden
+            // relief the leak check compares against the same map without it; nothing of it may show)
+            if (const char* e = std::getenv("D2K_LEAK_HIDDEN_BUMP"); e && e[0] == '1') {
+                const float st = terrain_.step();
+                terrain_.debugRaise(
+                    [&w, st](int gx, int gy) {
+                        const int cx = int(float(gx) * st / 32.0f), cy = int(float(gy) * st / 32.0f);
+                        for (int j = -2; j <= 2; ++j)
+                            for (int i = -2; i <= 2; ++i) {
+                                const int x = std::clamp(cx + i, 0, w.width() - 1), y = std::clamp(cy + j, 0, w.height() - 1);
+                                if (!w.shrouded(x, y)) return false;
+                            }
+                        return true;
+                    },
+                    60.0f);
+                SDL_Log("D2K_LEAK_HIDDEN_BUMP: hidden ground raised");
+            }
+            if (designed) designed_->build(w, terrain_, rgb);
+            terrainTop_ = 0;
+            for (const TerrainVertex& tv : terrain_.vertices()) terrainTop_ = std::max(terrainTop_, tv.y);
+            SDL_Log("3D: terrain (%s) %dx%d vertices, %zu triangles in %.0f ms",
+                    !designed ? "original tiles" : guide ? "designed, faithful" : "designed", terrain_.gridW(), terrain_.gridH(),
+                    terrain_.indices().size() / 3, double(SDL_GetTicksNS() - tb) / 1e6);
+        });
         terrainBuilt_ = true;
         terrainDirty_ = true;
         ++hazeGroundGen_;
@@ -3029,7 +3039,12 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     gradeOn_ = gradeWant && terrain_.reimagined();
     // Photo terrain (docs/3d-mode.md "Photo terrain"): on a Reimagined terrain with the setting and the pack.
     static const bool photoOff = std::getenv("D2K_PHOTO_OFF") != nullptr;
-    photoOn_ = designed && terrain_.reimagined() && o.photoTerrain && !photoOff && designed_->ensurePhoto();
+    photoOn_ = designed && terrain_.reimagined() && o.photoTerrain && !photoOff;
+    if (photoOn_) {
+        MissionLoad::phase(MissionLoad::Texture);
+        MissionLoad::background([&] { photoOn_ = designed_->ensurePhoto(); });
+        MissionLoad::phase(MissionLoad::World);
+    }
     // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"): wanted on a Reimagined terrain with the setting.
     static const bool ssaoOff = std::getenv("D2K_SSAO_OFF") != nullptr;
     ssaoWanted_ = designed && terrain_.reimagined() && o.ambientOcclusion && !ssaoOff;
@@ -3065,7 +3080,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             surroundGen_ = -1;
         } else if (surroundGen_ != terrainGen_) {
             const Uint64 tb = SDL_GetTicksNS();
-            surround_.build(terrain_);
+            MissionLoad::background([&] { surround_.build(terrain_); });
             surroundGen_ = terrainGen_;
             surroundNew_ = true;
             SDL_Log("3D: world beyond the map: %zu vertices, %zu triangles, far texture %dx%d in %.0f ms",
@@ -3079,7 +3094,9 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     // Reimagined ground clutter (docs/3d-mode.md "Ground clutter"): placed with the terrain, follows its foundations.
     clutterOn_ = designed && terrain_.reimagined() && o.groundDetail > 0;
     if (clutterOn_ && !clutter_ && !clutterFailed_) {
-        clutter_ = GroundClutter::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso);
+        MissionLoad::background([&] {
+            clutter_ = GroundClutter::create(dev_, colorFormat_, depthFormat_, samples_, quality_.aniso);
+        });
         clutterFailed_ = clutter_ == nullptr;
     }
     clutterOn_ = clutterOn_ && clutter_;
@@ -3229,7 +3246,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     // the Modern effects' blast sprites they redraw are skipped there (addEffects).
     const bool cinematic = o.modelEffects && o.effects;
     if (cinematic && !cine_ && !cineFailed_) {
-        cine_ = CinematicFx::create(dev_, colorFormat_, depthFormat_, samples_);
+        MissionLoad::phase(MissionLoad::Effect);
+        MissionLoad::background([&] { cine_ = CinematicFx::create(dev_, colorFormat_, depthFormat_, samples_); });
         cineFailed_ = cine_ == nullptr;
     }
     cineActive_ = cinematic && cine_;
@@ -3258,17 +3276,21 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             cine_->reset();
         }
     }
-    const bool useStorm =
-        o.sandstormShroud && o.showShroud && terrainDepthPipe_ && !std::getenv("D2K_SANDSTORM_OFF") && !(gFeatOff && gFeatAB == 4);
+    MissionLoad::phase(MissionLoad::Effect);
+    const bool mapStorm = o.sandstormShroud && o.showShroud && !std::getenv("D2K_SANDSTORM_OFF") && !(gFeatOff && gFeatAB == 4);
+    // Without the procedural landscape the storm covers the void only.
+    // Its clear mask leaves the player's choice of black shroud intact.
+    const bool useStorm = (mapStorm || !surroundOn_) && terrainDepthPipe_;
     // Keep the black path intact if this backend cannot compile the storm.
     if (useStorm && !haze_) haze_ = std::make_unique<ShroudHaze3D>(dev_);
-    const bool stormReady = useStorm && haze_->ready(colorFormat_);
+    bool stormReady = false;
+    if (useStorm) MissionLoad::background([&] { stormReady = haze_->ready(colorFormat_); });
     SDL_GPUTexture* shroudTex = clearMask_;
     int shroudMaskW = 0, shroudMaskH = 0;  // (its texels: the sand smoke's time-eased copy)
     if (o.showShroud && shroud_) {
         render::FrameProbe::Scope ps("3dShroud");
         shroud_->setFrame(dt, o.shroudFade, o.light && !o.light->identity ? o.light->lamps : 0.f);
-        if (SDL_Texture* m = shroud_->mask(w, stormReady)) {
+        if (SDL_Texture* m = shroud_->mask(w, mapStorm && stormReady)) {
             if (seen_.insert(m).second) newTextures_ = true;
             if (SDL_GPUTexture* g = gpuTextureOf(m)) {
                 shroudTex = g;
@@ -3331,6 +3353,8 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     }
 
     if (atlasDirty_) buildTileArray();  // its own command buffers, submitted before this frame's
+    MissionLoad::done(MissionLoad::Frame, .5);
+    if (MissionLoad::active) MissionLoad::active->paint();
     SDL_GPUCommandBuffer* cmd = gpuAcquire(dev_, "3D frame");
     if (!cmd) return false;
     // The sun's view (the shadow pass below) is known now: the rocks are culled to it and to the camera.
@@ -3570,7 +3594,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
             const char* e = std::getenv("D2K_SURROUND_FULL");
             return e && e[0] == '1';
         }();
-        const bool full = fullEnv || o.mapSurroundingsFull;
+        const bool full = fullEnv || o.mapSurroundingsFull || !o.sandstormShroud;
         lightsU_.edge[0] = full ? 2.0f : 1.0f;
         lightsU_.edge[1] = 0.5f;   // fog darkness: with the boundary tint (12 % darker) ~44 % of the lit land
         lightsU_.edge[2] = full ? 0.22f : 1.0f;
@@ -3753,7 +3777,7 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
     // Sandstorm shroud (docs/3d-mode.md "Sandstorm shroud"; render3d/shroud_haze3d.*): its clock, whether the view needs
     // the pass, and the frame's look - the lightning, the gusts and the clear discs on the ground the (centre) view
     // shows - and the sand smoke's time-eased mask: once per frame (drawView draws it).
-    bool hazeWanted = stormReady && shroudTex != clearMask_ && terrainVB_ && terrainIB_;
+    bool hazeWanted = stormReady && (shroudTex != clearMask_ || !surroundOn_) && terrainVB_ && terrainIB_;
     // The ground the view shows: where the screen's corner rays meet the storm's flat plane (far ones cut short: then
     // false) - for the storm's lightning and gusts, and for leaving the pass out.
     const auto stormQuad = [this](float quad[4][2]) {
@@ -3819,12 +3843,12 @@ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int 
         // on the ground the view shows.
         float quad[4][2];
         stormQuad(quad);
-        if (o.stormLightning) {
+        if (mapStorm && o.stormLightning) {
             lightning_.update(hazeClock_, quad, w.width(), w.height(), [&w](int x, int y) { return w.shrouded(x, y); });
             lightning_.apply(look);
         }
         // (smoke4: the sand smoke's mask eased over time - the base and the puffs dissolve a reveal over 2 .. 3 s, raggedly)
-        if (terrain_.reimagined() && !stormFlatEnv() && !stormRaymarchEnv()) {
+        if (mapStorm && terrain_.reimagined() && !stormFlatEnv() && !stormRaymarchEnv()) {
             ShroudHaze3D::View ev;
             ev.maskW = shroudMaskW;
             ev.maskH = shroudMaskH;
@@ -3941,7 +3965,7 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
     // Render pass (the scene).
     SDL_GPUColorTargetInfo cti{};
     cti.texture = msaaTex_ ? msaaTex_ : sceneTex_;
-    cti.clear_color = SDL_FColor{0, 0, 0, 1};  // beyond the map: black, like the 2D border
+    cti.clear_color = SDL_FColor{.32f, .19f, .085f, 1};  // sand under the distant haze
     cti.load_op = SDL_GPU_LOADOP_CLEAR;
     cti.store_op = msaaTex_ ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
     cti.resolve_texture = msaaTex_ ? sceneTex_ : nullptr;
@@ -4287,7 +4311,8 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
         // 3D Reimagined: the storm as sand smoke - v5's flat storm as the opaque base, world-anchored soft puffs over it
         // (docs/3d-mode.md "Sand smoke"). D2K_STORM_RAYMARCH=1: the raymarched volume instead (docs/3d-mode.md
         // "Volumetric sandstorm"; comparison only); 3D Classic and D2K_STORM_FLAT=1: v5's storm draped over the ground.
-        const bool flat = stormFlatEnv(), raymarch = stormRaymarchEnv();
+        const bool outsideOnly = !o.sandstormShroud || !o.showShroud || std::getenv("D2K_SANDSTORM_OFF");
+        const bool flat = outsideOnly || stormFlatEnv(), raymarch = stormRaymarchEnv();
         bool drawn = false;
         if (!flat && terrain_.reimagined()) {
             hv.mapW = mapW;
@@ -4367,7 +4392,7 @@ void Renderer3D::drawView(const game::World& w, const Options& o, const Camera3D
                 }
             }
         }
-        if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, shroudTex, look, hv);
+        if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, outsideOnly ? clearMask_ : shroudTex, look, hv);
     }
     // D2K_GPU_TIMING=1 (measurement only: stalls the CPU every frame): the 3D pass's GPU time,
     // submit -> fence (SDL_gpu has no timestamp queries), averaged and logged every 120 frames.

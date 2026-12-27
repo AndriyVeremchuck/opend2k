@@ -130,7 +130,13 @@ Settings Settings::load() {
         s.controlsChosen = false;        // the Controls step follows the chosen preset
         return s;
     }
-    return read(in, firstStart);
+    s = read(in, firstStart);
+    if (firstStart) {
+        s.language = "uk";
+        s.languageText.clear();
+        s.languageChosen = true;
+    }
+    return s;
 }
 
 Settings Settings::read(std::istream& in, bool newPlayer) {
@@ -170,6 +176,7 @@ Settings Settings::read(std::istream& in, bool newPlayer) {
         if (k == "boxSelectHarvesters") { s.boxSelectHarvesters = v != "0"; continue; }
         if (k == "dragScroll") { s.dragScroll = v == "push" ? DragScroll::Push : v == "off" ? DragScroll::Off : DragScroll::Grab; continue; }
         if (parseKeySetting(s.keys, k, v)) continue;  // keys.base / key.<action> (platform/keybindings.hpp)
+        if (k == "localStyle") { s.localStyle = toI(v, -1); continue; }
         if (parsePadSetting(s.pad, k, v)) continue;  // pad.preset / pad.<action> (platform/gamepad_bindings.hpp)
         if (k == "tvMode") { s.tvMode = v == "on" ? Settings::TvMode::On : v == "off" ? Settings::TvMode::Off : Settings::TvMode::Auto; continue; }
         if (false) continue;  // keys.base / key.<action> (platform/keybindings.hpp)
@@ -577,8 +584,32 @@ void Settings::lockLocalLook() {
     effectsIntensity = EffectsIntensity::Clean;
 }
 
+int Settings::selectedStyle() const {
+    if (localStyle >= 0 && localStyle < 4) return localStyle;
+    return lookLocked ? 2 : static_cast<int>(activePreset());
+}
+
+// The setup gallery is a visual choice. applyPreset also rewrites rules,
+// autosaves and controls, so copy only the presentation from a scratch preset.
+void Settings::chooseStyle(int style) {
+    if (style < 0 || style > 3) return;
+    Settings visual = *this;
+    visual.lookLocked = false;
+    visual.applyPreset(GraphicsPreset(style));
+    localStyle = style;
+    graphics = visual.graphics;
+    reimagined = visual.reimagined;
+    terrain3d = visual.terrain3d;
+    terrain2d = visual.terrain2d;
+    effects = visual.effects;
+    if (!lookLocked) artPack = visual.artPack;
+    if (threeD()) models3d = Models3D::New;
+    graphicsPreset = GraphicsPreset::Custom;
+}
+
 void Settings::applyPreset(GraphicsPreset p) {
     if (lookLocked) return;
+    localStyle = -1;
     if (p == GraphicsPreset::Original) {
         graphics = Graphics::Original;
         unlimitedOrders = unlimitedUnits = false;  // the 1998 limits (64-unit orders, 1000 objects per side)
@@ -913,6 +944,7 @@ void Settings::write(std::ostream& out) const {
         << "introOnStartup=" << (introOnStartup ? 1 : 0) << "\n"
         << "introSeen=" << (introSeen ? 1 : 0) << "\n"
         << "ps1Image=" << contractPortablePath(ps1Image) << "\n"
+        << "localStyle=" << localStyle << "\n"
         << "language=" << language << "\n"
         << "languageText=" << languageText << "\n"
         << "languageVoices=" << languageVoices << "\n"

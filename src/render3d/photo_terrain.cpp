@@ -1,3 +1,4 @@
+#include "platform/mission_load.hpp"
 #include "render3d/photo_terrain.hpp"
 
 #include "render/art_pack.hpp"
@@ -39,6 +40,7 @@ struct TexFile {
 };
 
 bool readTex(const fs::path& p, TexFile& t) {
+    platform::MissionLoad::Reading reading(p.string());
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     char magic[8];

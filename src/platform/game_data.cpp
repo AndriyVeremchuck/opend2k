@@ -1,3 +1,4 @@
+#include "platform/mission_load.hpp"
 #include "platform/game_data.hpp"
 #include "game/map_rim.hpp"
 #include "game/campaign_tech.hpp"
@@ -374,7 +375,10 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     const std::string mapsDir = formats::dataSubdir(root, "maps"), missionsDir = formats::missionsDir(root);
     const std::string dataMapsDir = formats::dataSubdir(data, "maps");
     auto require = [](const std::string& path, const std::string& what) {
-        if (path.empty()) throw std::runtime_error(what + " not found");
+        if (path.empty()) {
+            MissionLoad::phase(MissionLoad::Map,what.substr(what.find_last_of(" ")+1));
+            throw std::runtime_error(what + " not found");
+        }
         return path;
     };
 
@@ -424,6 +428,7 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     };
     const auto info = formats::inspectMap(require(mapPath, "map " + start.map), false);
     if (info.width && info.height) checkMap(info.width, info.height);
+    MissionLoad::phase(MissionLoad::Map, mapPath);
     auto map = formats::loadMap(mapPath);
     checkMap(map.width, map.height);
 
@@ -441,6 +446,7 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     // Gruntmods _SPAWN.MIS copies apart from a leftover timer and events.
     if (misPath.empty()) misPath = findFileNoCase(dataMapsDir, "_PRAC.MIS");
     formats::MisFile mis;
+    MissionLoad::phase(MissionLoad::Map, misPath);
     if (cd106 && start.skirmish && upper(std::filesystem::path(misPath).filename().string()) == "_PRAC.MIS") {
         // The CD has no _SPAWN.MIS: Gruntmods' skirmish mission from _PRAC.MIS + the table (formats/rules106.hpp).
         const auto spawn = formats::rules106::spawnMisFromPrac(formats::readFile(misPath));
@@ -472,10 +478,12 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         g.tiles = loadXmasTileset(require(dfind("", "BLOXXMAS.R8"), "tileset BLOXXMAS.R8"),
                                   require(dfind("bin", "PALETTE.BIN"), "bin/Palette.bin"));
     } else {
+        MissionLoad::phase(MissionLoad::Texture, g.tilesetName);
         g.tiles = formats::loadR16(require(dfind("", g.tilesetName), "tileset " + g.tilesetName));
     }
     const std::string spritesPath = require(dfind("", "DATA.R16"), "DATA.R16");
     const std::string templatesPath = require(dfind("bin", "Templates.bin"), "Templates.bin");
+    MissionLoad::phase(MissionLoad::Texture, spritesPath);
     g.sprites = formats::loadR16(spritesPath);
     // Normalise the in-memory mission only, before both scenario and World spawn.
     // Keep map editor files, skirmishes, replays and network rules untouched.
@@ -486,7 +494,9 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         if (int n = game::normalizeCampaignHouses(mis))
             SDL_Log("Campaign: restored technology for %d extended house indices", n);
     }
+    MissionLoad::phase(MissionLoad::Map, templatesPath);
     g.templates = formats::loadTemplates(templatesPath);
+    MissionLoad::phase(MissionLoad::Map, "TILEDATA.BIN");
     g.tileData = formats::loadTileData(require(dfind("bin", "TILEDATA.BIN"), "TILEDATA.BIN"));
     if (cd106 && formats::rules106::isCdTemplates(g.templates.bin)) {
         namespace r106 = formats::rules106;
@@ -512,9 +522,11 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         if (g.campaignRgb[side])
             g.colours[formats::kCustomColourRow + side] = formats::makeColourRamp(g.campaignRgb[side]);
     g.speed = formats::loadSpeed(require(dfind("bin", "SPEED.BIN"), "SPEED.BIN"));
+    MissionLoad::phase(MissionLoad::Map, "ARMOUR.BIN");
     g.armour = formats::loadArmour(require(dfind("bin", "ARMOUR.BIN"), "ARMOUR.BIN"));
     const std::string atrName = mis.tileAttributes + ".BIN";
     const std::string tileAtrPath = require(dfind("bin", atrName), atrName);
+    MissionLoad::phase(MissionLoad::Map, tileAtrPath);
     g.tileAtr = formats::loadTileAtr(tileAtrPath);
     const char* modArtEnv = std::getenv("D2K_MOD_ART");  // "0": off (A/B checks), "1": list the types / frames
     if (!modsData.empty() && !(modArtEnv && modArtEnv[0] == '0')) {
@@ -595,19 +607,23 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     if (!mi.textUib.empty() && textPath.empty()) SDL_Log("TextUib %s not found", mi.textUib.c_str());
     if (textPath.empty()) textPath = dfind("UI_DATA", "Text.UIB");
     // The active language's values merged in by key (platform/language.hpp).
+    MissionLoad::phase(MissionLoad::Map, textPath);
     if (!textPath.empty()) g.text = loadGameText(data, textPath);
     // Sidebar art: UI_ENG.R16, or the language's ui_<lng>.r16 (Setup__LoadUI_LanguageFile 0x460ec0).
     {
         std::string ui = modsData.empty() ? std::string() : dfind("", "UI_ENG.R16");
         if (ui.empty() || ui.rfind(data, 0) == 0) ui = uiR16Path(data);
         if (!ui.empty()) {
+            MissionLoad::phase(MissionLoad::Texture, ui);
             g.ui = formats::loadR16(ui, formats::R16Layout::Ui);
             // Spelling errors drawn into the original art (ui_SPA.r16 "COMPLIDA"), corrected in memory.
             if (const int n = formats::fixUiArt(g.ui)) SDL_Log("UI art: %d spelling fix(es) applied", n);
         }
     }
     (void)require(dfind("", "FONT.FNT"), "FONT.FNT");
+    MissionLoad::phase(MissionLoad::Texture, "FONT.FNT");
     g.font = loadGameFont(data, false);
+    MissionLoad::phase(MissionLoad::Map, "UIBB.R16");
     if (auto p = dfind("", "UIBB.R16"); !p.empty()) {
         g.uibb = formats::readFile(p);
         if (g.uibb.size() < 640u * 400u * 2u) g.uibb.clear();
@@ -628,7 +644,10 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         g.scenario = game::buildScenario(map, mis, g.templates, g.tileData);
     }
     g.map = map;
+    MissionLoad::phase(MissionLoad::Map, "BUILEXP.BIN");
     if (const std::string p = dfind("bin", "BUILEXP.BIN"); !p.empty()) g.builExp = formats::readFile(p);
+    MissionLoad::phase(MissionLoad::World);
+    MissionLoad::phase(MissionLoad::Map, "VARS.BIN");
     if (const std::string p = dfind("bin", "VARS.BIN"); !p.empty()) g.vars = formats::loadVars(p);
     if (!start.skirmish && mi.present) {
         // LoadRulesFromMap (1.06p rules.ini.c): VARS.BIN, then the game folder's rules.ini

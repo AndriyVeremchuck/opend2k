@@ -883,7 +883,7 @@ MenuResult Menu::pageMain() {
         if (ui_.takeBack() && !kTVOS) res.kind = MenuResult::Quit;  // (Apple TV: Menu never quits; the TV button goes Home)
         // The version (ROADMAP 0.0.4), small in the bottom-right corner as on the desktop layout.
         const float vs = std::max(1.0f, std::round(10 * d / 8)), m = std::round(8 * d);
-        const std::string ver = "Dusha fork OpenD2K v0.0.1";
+        const std::string ver = render::uiLanguage() == 5 ? "OpenD2K · версія Dusha 0.0.1" : "Dusha fork OpenD2K v0.0.1";
         const SDL_FRect sa = safeArea();
         const float vx = sa.x + sa.w - m, vy = sa.y + sa.h - m - ui_.textHeight(vs);
         ui_.text(ver, vx + 1, vy + 1, Colour{0, 0, 0, 150}, vs, Align::Right);
@@ -969,7 +969,7 @@ MenuResult Menu::pageMain() {
     const SDL_FRect foot = film ? SDL_FRect{sw-10*scale,shh-8*scale,0,0} : st_.r(632, 388, 0, 0);
     // The version (ROADMAP 0.0.4: the owner could not find it; also on Options -> Updates): under the label, a
     // little larger and with a soft shadow so it reads over the bright sand.
-    const std::string ver = "Dusha fork OpenD2K v0.0.1";
+    const std::string ver = render::uiLanguage() == 5 ? "OpenD2K · версія Dusha 0.0.1" : "Dusha fork OpenD2K v0.0.1";
     const float vs = film ? scale * .97f : ts_ * 1.28f, vh = ui_.textHeight(vs), sh = std::max(1.0f, std::round(st_.s * 0.5f));
     ui_.text(ver, foot.x + sh, foot.y - vh + sh, Colour{0, 0, 0, 150}, vs, Align::Right);
     ui_.text(ver, foot.x, foot.y - vh, Colour{235, 215, 180, 230}, vs, Align::Right);
@@ -2323,6 +2323,25 @@ MenuResult Menu::pageGraphics() {
     return res;
 }
 
+// SDL forwards these labels to native backends that support them. The
+// desktop itself owns the places list, file columns and system messages.
+static void openDataDialog(SDL_Window* window, SDL_DialogFileCallback callback, void* owner,
+                           const char* title, SDL_DialogFileFilter* filters = nullptr, int count = 0) {
+    const auto props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
+    if (render::uiLanguage() == 5) {
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title);
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, "Вибрати");
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_CANCEL_STRING, "Скасувати");
+    }
+    if (filters && !kAndroid) {
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, filters);
+        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, count);
+    }
+    SDL_ShowFileDialogWithProperties(filters ? SDL_FILEDIALOG_OPENFILE : SDL_FILEDIALOG_OPENFOLDER, callback, owner, props);
+    SDL_DestroyProperties(props);
+}
+
 void Menu::requestFolder() {
     {
         std::lock_guard lock(folderMutex_);
@@ -2340,7 +2359,7 @@ void Menu::requestFolder() {
             SDL_Log("Folder dialog failed: %s", SDL_GetError());
         }
     };
-    SDL_ShowOpenFolderDialog(cb, this, window_, nullptr, false);
+    openDataDialog(window_, cb, this, "Виберіть теку Dune 2000");
 }
 
 void Menu::requestInstaller() {
@@ -2362,7 +2381,7 @@ void Menu::requestInstaller() {
     };
     folderFilters_[0] = {tr("Gruntmods installer (*.exe)"), "exe"};
     // Android maps filters to MIME types; an .exe's type varies by provider, so no filter there.
-    SDL_ShowOpenFileDialog(cb, this, window_, kAndroid ? nullptr : folderFilters_, kAndroid ? 0 : 1, nullptr, false);
+    openDataDialog(window_, cb, this, "Виберіть інсталятор Dune 2000", folderFilters_, 1);
 }
 
 void Menu::requestCd() {
@@ -2386,7 +2405,7 @@ void Menu::requestCd() {
     // A CD image, or SETUP.EXE / AUTORUN.EXE on a mounted CD (its folder is the CD).
     folderFilters_[0] = {tr("Dune 2000 CD image (*.iso, *.cue, *.bin)"), "iso;cue;bin;img"};
     folderFilters_[1] = {tr("SETUP.EXE on the CD"), "exe"};
-    SDL_ShowOpenFileDialog(cb, this, window_, kAndroid ? nullptr : folderFilters_, kAndroid ? 0 : 2, nullptr, false);
+    openDataDialog(window_, cb, this, "Виберіть образ диска Dune 2000", folderFilters_, 2);
 }
 
 void Menu::requestTranslation() {
@@ -2406,7 +2425,7 @@ void Menu::requestTranslation() {
             SDL_Log("Folder dialog failed: %s", SDL_GetError());
         }
     };
-    SDL_ShowOpenFolderDialog(cb, this, window_, nullptr, false);
+    openDataDialog(window_, cb, this, "Виберіть теку перекладу");
 }
 
 void Menu::acceptPs1Image() {
@@ -2442,7 +2461,7 @@ void Menu::requestPs1Image() {
         }
     };
     folderFilters_[0] = {tr("PS1 disc image (*.cue, *.bin)"), "cue;bin"};
-    SDL_ShowOpenFileDialog(cb, this, window_, folderFilters_, 1, nullptr, false);
+    openDataDialog(window_, cb, this, "Виберіть образ диска PS1", folderFilters_, 1);
 }
 
 // iPad: how to get the data in (Files app / Finder file sharing) and one button per usable item
@@ -2710,13 +2729,14 @@ MenuResult Menu::pageDataDir() {
     if (!hasData() && !languageSources().zhOwnText.empty()) {
         namespace lang = formats::lang;
         const bool chinese = languageSelection(settings_).text == lang::Id::ChineseSimplified;
-        const auto next = chinese ? lang::Id::English : lang::Id::ChineseSimplified;
+        const auto next = chinese ? (settings_.language == "uk" ? lang::Id::Ukrainian : lang::Id::English)
+                                  : lang::Id::ChineseSimplified;
         const float buttonW = std::min(w * 0.4f, 104 * s);
         const float right = w - buttonW - 8 * s;
         const bool fitsBesideTitle = right >= cx + ui_.textWidth("DUNE 2000", titleS) / 2 + 8 * s;
         const SDL_FRect switcher{fitsBesideTitle ? right : cx - buttonW / 2,
                                  fitsBesideTitle ? titleY : y, buttonW, bh};
-        if (ui_.button(switcher, lang::nativeName(next))) settings_.languageText = lang::code(next);
+        if (ui_.button(switcher, render::uiLanguage() == 5 ? "Китайська" : lang::nativeName(next))) settings_.languageText = lang::code(next);
         if (!fitsBesideTitle) y += bh + 6 * s;
     }
 

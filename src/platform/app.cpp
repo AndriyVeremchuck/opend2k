@@ -1,3 +1,5 @@
+#include "platform/mission_load.hpp"
+#include "platform/bundled_asset.hpp"
 #include "platform/app.hpp"
 #include "platform/mcp_main.hpp"
 #include "platform/editor_link.hpp"
@@ -341,6 +343,7 @@ App::App(Options opt) : opt_(std::move(opt)) {
     }
     if (pinLook) {
         settings_.lockLocalLook();
+        settings_.chooseStyle(settings_.localStyle);
         SDL_Log("Local look 2: %s / %s, terrain %s, effects %s, cards %s", settings_.modelPack.c_str(),
                 Settings::modelVersionName(settings_.modelVersion), Settings::terrain3dName(settings_.terrain3d),
                 Settings::effectsIntensityName(settings_.effectsIntensity), settings_.artPack.c_str());
@@ -355,6 +358,7 @@ App::App(Options opt) : opt_(std::move(opt)) {
 }
 
 App::~App() {
+    loading_.reset();
     if (!previewStage_.empty()) {
         std::error_code ec;
         std::filesystem::remove_all(previewStage_, ec);  // the link only (remove_all does not follow it)
@@ -1683,17 +1687,134 @@ bool App::loadData(const std::string& dir) {
     return true;
 }
 
-void App::drawLoading(const std::string& what) {
+void App::drawLoading(MissionLoad& load) {
+    const auto now = SDL_GetTicksNS();
+    SDL_PumpEvents();
+    if (!load.ready && now-load.lastFrame < 12000000 && load.frames) return;
+    auto s = load.snapshot();
+    if (s.kind == MissionLoad::Audio && s.file.empty() && sounds_) s.file = sounds_->prefetchFile();
+    const bool uk = render::uiLanguage() == 5;
+    static constexpr Colour colours[]{{231,162,65,255},{69,193,199,255},{164,198,99,255},
+                                      {169,135,229,255},{242,105,69,255},{255,220,147,255}};
+    static constexpr const char* ua[]{"Карта й місія","Моделі","Текстури","Звуки й музика","Ефекти","Підготовка світу"};
+    static constexpr const char* en[]{"Map and mission","Models","Textures","Audio and music","Effects","World"};
+    const auto& names = uk ? ua : en;
     beginFrame();
     int w = 0, h = 0;
-    d2k::platform::currentRenderOutputSize(renderer_, &w, &h);
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
-    SDL_RenderClear(renderer_);
-    ui_->gradient({0, 0, float(w), float(h)}, Colour{26, 18, 10, 255}, Colour{0, 0, 0, 255});
-    const float s = h >= 1100 ? 2.f : 1.f;
-    ui_->text(render::tr("Loading"), w / 2.0f, h / 2.0f - ui_->textHeight(2 * s), theme::kTitle, 2 * s, Align::Centre);
-    ui_->text(what, w / 2.0f, h / 2.0f + 6 * s, theme::kDim, s, Align::Centre);
+    currentRenderOutputSize(renderer_, &w, &h);
+    Ui::ModernScope modern(*ui_,true);
+    const float k = std::max(.6f,std::min(w/650.f,h/480.f));
+    const float width = std::min(740*k,.92f*w), x = (w-width)*.5f;
+    ui_->gradient({0,0,float(w),float(h)}, {65,39,19,255}, {10,6,4,255});
+    if (load.art) {
+        const float ah = std::min(h*.56f, float(w)*load.art->h/load.art->w);
+        const float aw = ah*load.art->w/load.art->h;
+        ui_->image(load.art,{(w-aw)/2,0,aw,ah});
+    }
+    float y = h*.55f;
+    if (!load.peers.empty()) y = std::min(y, h-(208+19*load.peers.size())*k);
+    ui_->fill({0,y-10*k,float(w),h-y+10*k},{17,11,8,248});
+    ui_->fill({0,y-10*k,float(w),2*k},theme::kAccent);
+    ui_->text(load.peers.empty() ? (uk ? "Завантаження місії" : "Loading mission") :
+              (uk ? "Готовність гравців" : "Player readiness"), x,y,theme::kTitle,1.5f*k);
+    ui_->text(ui_->ellipsize(load.map,width*.36f,k),x+width,y+4*k,theme::kDim,k,Align::Right);
+    y += ui_->textHeight(1.5f*k)+14*k;
+    ui_->fill({x-2,y-2,width+4,18*k+4},theme::kEdge);
+    ui_->fill({x,y,width,18*k},{44,30,20,255});
+    Uint64 total = 0, elapsed = 0;
+    for (auto t:s.times) total += t;
+    // The colour split is the measured wall time per resource so far.
+    // The leading edge counts completed jobs, never advances on a timer.
+    float left = x;
+    for (int i=0; i<MissionLoad::Count; ++i) {
+        elapsed += s.times[i];
+        const float right = x+width*(s.percent/100.f)*float(double(elapsed)/std::max<Uint64>(1,total));
+        if (right>left) ui_->fill({left,y,right-left,18*k},colours[i]);
+        left = right;
+    }
+    y += 27*k;
+    std::string detail = load.ready ? (uk ? "Готово" : "Ready") : s.file.empty() ? names[s.kind] : s.file;
+    ui_->text(ui_->ellipsize(detail,width-90*k,k),x,y,theme::kText,k);
+    ui_->text(std::to_string(s.percent)+" %",x+width,y,theme::kTitle,k,Align::Right);
+    y += ui_->textHeight(k)+16*k;
+    const float row = ui_->textHeight(.9f*k)+8*k;
+    for (int i=0; i<MissionLoad::Count; ++i) {
+        const float xx = x+width*(i%3)/3.f, yy = y+row*(i/3);
+        ui_->fill({xx,yy+3*k,10*k,10*k},colours[i]);
+        ui_->text(names[i],xx+17*k,yy,theme::kText,.9f*k);
+    }
+    y += 2*row+5*k;
+    int player = 0;
+    for (const auto& [name,ready]:load.peers) {
+        ui_->text(ui_->ellipsize(name,width*.35f,.8f*k),x,y,theme::kText,.8f*k);
+        const float progress = ready ? 1.f : player == load.local ? .01f*s.percent : 0.f;
+        ui_->fill({x+width*.38f,y+3*k,width*.62f,8*k},theme::kEdge);
+        if (progress > 0) ui_->fill({x+width*.38f,y+3*k,width*.62f*progress,8*k},colours[1]);
+        ++player;
+        y += 19*k;
+    }
+    if (const char* dir = std::getenv("D2K_LOAD_TRACE")) {
+        SDL_Log("LOAD %llu %d %d %s", (unsigned long long)((now-load.started)/1000000),s.percent,int(s.kind),detail.c_str());
+        static int previous = -1;
+        if (dir[0] && s.percent != previous) {
+            saveScreenshot(std::string(dir)+"/load-"+std::to_string(s.percent)+".bmp");
+            previous = s.percent;
+        }
+    }
     presentFrame();
+    watchdog::beat();
+    load.lastFrame = now;
+    ++load.frames;
+}
+
+void App::finishLoading() {
+    auto load = std::move(loading_);
+    if (!load || !session_) return;
+    MissionLoad::Bind bind(load.get());
+    MissionLoad::phase(MissionLoad::Audio);
+    updateSound();
+    MissionLoad::phase(MissionLoad::Effect);
+    load->paint();
+    if (settings_.threeD()) {
+        // Render the restored world before the first simulation tick. Force
+        // lazy terrain, effects, shader compilation and transfers into the wait.
+        beginFrame();
+        ui_->beginFrame();
+        session_->render(*ui_);
+        ui_->endFrame();
+        SDL_FlushRenderer(renderer_);
+        if (auto* device = render3d::gpuDeviceOf(renderer_))
+            MissionLoad::background([device] { SDL_WaitForGPUIdle(device); });
+    }
+    MissionLoad::done(MissionLoad::Frame);
+    MissionLoad::phase(MissionLoad::World);
+    if (auto* net = session_->loadingNet()) {
+        // Protocol 53 has no peer percentage. Show only confirmed readiness.
+        for (;;) {
+            const auto now = SDL_GetTicks();
+            net->poll(now);
+            net->flush(now);
+            if (net->state() != net::NetSession::State::Running) throw std::runtime_error(net->endReason());
+            load->peers.clear();
+            load->local = -1;  // from now on every row is confirmed readiness
+            bool all = true;
+            for (int i=0; i<net->start().humanCount(); ++i) {
+                if (net->leftGame(i)) continue;
+                const bool ready = net->peerStarted(i);
+                load->peers.emplace_back(net->playerName(i),ready);
+                all &= ready;
+            }
+            if (all) break;
+            load->paint();
+            if (SDL_HasEvent(SDL_EVENT_QUIT)) return;
+            SDL_Delay(5);
+        }
+    }
+    load->ready = true;
+    load->paint();
+    SDL_Log("Mission ready: %u loading frames, %llu ms, tick %u",load->frames,
+            (unsigned long long)((SDL_GetTicksNS()-load->started)/1000000),session_->gameTicks());
+    session_->resetLoadClock();
 }
 
 bool App::startGame(const GameStart& startIn) {
@@ -1724,27 +1845,62 @@ bool App::startGame(const GameStart& startIn) {
     // The 1998 CD's data: its own rules or 1.06's (Options -> Game rules; multiplayer sets it from the fingerprint's flag).
     if (start.cdRules106Rule < 0 && opt_.cdRules >= 0) start.cdRules106Rule = opt_.cdRules == 1 && formats::installedDataIsCd() ? 1 : 0;
     if (start.cdRules106Rule < 0) start.cdRules106Rule = formats::installedDataIsCd() && settings_.cdRules106For(start.skirmish) ? 1 : 0;
-    if (!opt_.smoke && opt_.menuScreenshot.empty()) drawLoading(start.title.empty() ? start.map : start.title);
+    loading_.reset();
+    auto load = std::make_unique<MissionLoad>();
+    MissionLoad::Bind bind(load.get());
+    load->map = start.map;
+    const bool show = (!opt_.smoke && opt_.menuScreenshot.empty()) || std::getenv("D2K_LOAD_TRACE");
+    load->paint = [this, p = load.get(), show] {
+        if (show) drawLoading(*p);
+        else SDL_PumpEvents();
+    };
+    MissionLoad::phase(MissionLoad::Map,start.map);
+    if (show) {
+        auto path = findBundledAsset("menu-art/four-houses.png");
+        if (path.empty()) path = findBundledAsset("assets/menu-art/four-houses.png");
+        if (!path.empty()) {
+            SDL_Surface* small = nullptr;
+            MissionLoad::background([&] {
+                if (auto* image = SDL_LoadPNG(path.c_str())) {
+                    small = SDL_ScaleSurface(image,800,800*image->h/image->w,SDL_SCALEMODE_LINEAR);
+                    SDL_DestroySurface(image);
+                }
+            });
+            if (small) {
+                load->art = SDL_CreateTextureFromSurface(renderer_,small);
+                SDL_DestroySurface(small);
+            }
+        }
+        load->paint();
+    }
     SDL_Log("Mission start: difficulty %s (%d) map %s", start.sk.difficulty == 0 ? "Easy" : start.sk.difficulty == 2 ? "Hard" : "Normal",
             start.sk.difficulty, start.map.c_str());
     std::unique_ptr<GameData> g;
     startError_.clear();
     try {
-        g = std::make_unique<GameData>(loadGameData(dataDir_, start));
+        MissionLoad::background([&] { g = std::make_unique<GameData>(loadGameData(dataDir_, start)); });
+        MissionLoad::done(MissionLoad::Data);
     } catch (const std::exception& e) {
         SDL_Log("Failed to load game data: %s", e.what());
-        startError_ = e.what();
+        const auto file = load->snapshot().file;
+        const std::string reason = e.what();
+        const auto& name = file.empty() ? start.map : file;
+        if (reason.ends_with(" not found") && render::uiLanguage() == 5)
+            startError_ = name + " — файл не знайдено";
+        else if (!name.empty() && reason.find(name) == std::string::npos)
+            startError_ = name + ": " + saveErrorText(reason);
+        else startError_ = reason;
+        SDL_Log("%s",startError_.c_str());
         return false;
     }
     logMapSummary(*g);
     SessionConfig cfg;
     // Load on a worker so we can pump events on the loading screen.
     // Session joins the worker before gameplay, including when loading a save.
-    cfg.asyncModels = !start.mp && !start.replay && !start.editorTest &&
-        ((persist_ && opt_.screenshot.empty() && opt_.recordDir.empty()) ||
-         std::getenv("D2K_ASYNC_MODELS") != nullptr);
+    cfg.asyncModels = true;
     cfg.at = opt_.at;
     cfg.zoom = opt_.zoom;
+    cfg.explicitZoom = opt_.explicitZoom;
     cfg.ticks = opt_.ticks;
     cfg.reveal = opt_.reveal;
     cfg.classicPeek = opt_.classicPeek;
@@ -1753,6 +1909,9 @@ bool App::startGame(const GameStart& startIn) {
     if (netConnect_ && netConnect_->started() && start.mp) {  // the network game takes the socket
         cfg.net = netConnect_->takeGame(SDL_GetTicks());
         cfg.net->reportDir = prefPath() + "desync";
+        for (int i=0; i<cfg.net->session->start().humanCount(); ++i)
+            load->peers.emplace_back(cfg.net->session->playerName(i),false);
+        load->local = cfg.net->session->localPlayer();
         netConnect_.reset();
     }
     if (pendingReplay_ && start.replay) {  // the replay viewer
@@ -1781,12 +1940,18 @@ bool App::startGame(const GameStart& startIn) {
     musicSession_ = nullptr;  // A load or restart may reuse the same Session address.
     session_.reset();
     SDL_FlushRenderer(renderer_);  // (texture destructions are commands too)
-    if (SDL_GPUDevice* dev = render3d::gpuDeviceOf(renderer_)) SDL_WaitForGPUIdle(dev);
-    render::mem::releaseFreeMemory();
+    if (auto* dev = render3d::gpuDeviceOf(renderer_))
+        MissionLoad::background([dev] { SDL_WaitForGPUIdle(dev); });
+    MissionLoad::background([] { render::mem::releaseFreeMemory(); });
+    MissionLoad::phase(MissionLoad::Audio);
     if (sounds_) {
         // Community mission sounds (cleared in the menu); a new overlay is decoded in the background too.
-        if (sounds_->setOverlay(g->modsDataDir)) sounds_->startPrefetch();
+        MissionLoad::background([&] {
+            if (sounds_->setOverlay(g->modsDataDir)) sounds_->startPrefetch();
+            sounds_->finishPrefetch();
+        });
     }
+    MissionLoad::done(MissionLoad::Sound);
     render::mem::checkpoint("game data loaded");
     // A failure while the game is set up (the renderer, the 3D mode, out of memory): a message on the page the game
     // was started from, which stays usable (issue #3: a start that died half-way left a dead briefing page).
@@ -1800,6 +1965,7 @@ bool App::startGame(const GameStart& startIn) {
         if (SDL_GPUDevice* dev = render3d::gpuDeviceOf(renderer_)) SDL_WaitForGPUIdle(dev);
         return false;
     }
+    if (show || start.mp) loading_ = std::move(load);
     render::mem::checkpoint("session created");
     if (!opt_.recordDir.empty() || opt_.fixedStep) {
         std::error_code ec;
@@ -2483,7 +2649,10 @@ int App::run() {
                     start.mp->players[k].team = opt_.mpTeams[k];
         }
         if (opt_.difficulty >= 0 && !start.mp) start.sk.difficulty = opt_.difficulty;
-        if (!startGame(start) && (opt_.smoke || !opt_.menuScreenshot.empty())) return 1;
+        if (!startGame(start)) {
+            if (opt_.smoke || !opt_.menuScreenshot.empty() || !menu_) return 1;
+            menu_->showNotice(saveErrorText(startError_));
+        }
         if (session_ && opt_.saveSlot >= 0) {
             std::string err;
             if (!session_->saveToSlot(opt_.saveSlot, err)) {
@@ -2808,6 +2977,10 @@ int App::run() {
             std::string gameError;
             try {
                 {
+                    if (loading_) {
+                        finishLoading();
+                        beginFrame();
+                    }
                     render::FrameProbe::Scope ps("update");
                     session_->update();
                 }
@@ -3008,7 +3181,7 @@ int App::run() {
         }
         {
             render::FrameProbe::Scope ps("sound");
-            updateSound();
+            if (!loading_) updateSound();
         }
         watchdog::beat();
         if (settings_.perfOverlay) {

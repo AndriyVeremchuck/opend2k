@@ -14,6 +14,12 @@ struct CameraPose {
     float zoom = 1;        // the 2D zoom: screen pixels per world pixel at the look-at point
     float yaw = 0;         // radians, clockwise from north
     float tilt = 0;        // radians from vertical
+    float panel = 0;        // pixels drawn underneath the right panel
+    void shiftLens(float sign) {
+        const float offset = sign * panel / (2 * zoom);
+        cx += offset * std::cos(yaw);
+        cy += offset * std::sin(yaw);
+    }
 };
 
 class Camera3D {

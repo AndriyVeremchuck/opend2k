@@ -1,3 +1,4 @@
+#include "platform/mission_load.hpp"
 #include "render/storm_front.hpp"
 #include "game/specialists.hpp"
 #include "game/captured_barracks.hpp"
@@ -260,6 +261,7 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
 
     appliedGraphics_ = settings_.graphics;
     const bool enhanced = settings_.enhanced();
+    MissionLoad::phase(MissionLoad::Texture);
     atlas_ = std::make_unique<render::TileAtlas>(r_, g.tiles, enhanced);
     sprites_ = std::make_unique<render::SpriteCache>(r_, g.sprites, g.colours);
     if (enhanced) sprites_->setHq(true);
@@ -332,21 +334,28 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
     // The zoom of the last played game (Settings::lastZoom; owner 2026-11-14), unless --zoom asked for another:
     // here at the start of every game (syncGraphics only runs when the graphics mode changes). The display's
     // pixel density is applied by layout() (ppp_ starts at 1). Previews / one-frame runs: lastZoom is 0.
-    cam_.zoom = !cfg_.presetPreview && cfg_.zoom == 1.0f && settings_.lastZoom > 0.1f && !classicUi()
+    cam_.zoom = !cfg_.presetPreview && !cfg_.explicitZoom && cfg_.zoom == 1.0f && settings_.lastZoom > 0.1f && !classicUi()
                     ? std::clamp(settings_.lastZoom, render::kMinZoom, render::kMaxZoom3D) : cfg_.zoom;
     const bool savedZoom = cam_.zoom != cfg_.zoom;
     tiltAbsolute_ = cfg_.cameraTilt.has_value();  // an explicit start tilt is the camera tilt itself (reproducible screenshots)
     camTilt_ = cfg_.cameraTilt ? render3d::radians(std::clamp(*cfg_.cameraTilt, 0.0f, 66.0f)) : render3d::Camera3D::kDefaultTilt +
                (cfg_.presetPreview ? 0.f : kBattleTiltOffset);
     camYaw_ = cfg_.cameraYaw ? render3d::radians(*cfg_.cameraYaw) : 0.0f;
+    MissionLoad::done(MissionLoad::Atlas);
+    MissionLoad::phase(MissionLoad::Effect);
     sync3d();
+    if (r3d_ && !cfg_.presetPreview && !cfg_.explicitZoom && cfg_.zoom == 1.f && settings_.lastZoom <= .1f)
+        cam_.zoom = 1.5f;
     if (savedZoom) {  // the saved zoom within this view's range (3D goes closer than 2D)
         cam_.zoom = render::clampZoom(cam_.zoom, r3d_ != nullptr);
         SDL_Log("Zoom: %.2f (from the last game)", cam_.zoom);
     }
     if (classicPeekAvailable()) ensureClassicPeek();  // the classic view key: instant from the first press
     last_ = SDL_GetTicksNS();
+    MissionLoad::phase(MissionLoad::World);
     createWorld();
+    MissionLoad::done(MissionLoad::Simulation);
+    MissionLoad::phase(MissionLoad::Model);
     if (modelsAfterWorld_) {  // (syncModels in sync3d above waited for the world)
         modelsAfterWorld_ = false;
         syncModels();
@@ -355,8 +364,7 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
             // are ready. Do not advance the clock, mutate the world, or draw a
             // temporary sprite scene while the worker owns the model data.
             const Uint64 start = SDL_GetTicks();
-            while (modelsJob_.wait_for(std::chrono::milliseconds(16)) == std::future_status::timeout)
-                SDL_PumpEvents();
+            MissionLoad::wait(modelsJob_);
             syncModels();  // get() propagates errors to App::startGame
             asyncModels_ = false;
             if (models3d_) models3d_->settle();
@@ -365,6 +373,10 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
         }
         last_ = SDL_GetTicksNS();  // the game starts after the models are read
     }
+    MissionLoad::done(MissionLoad::Decode);
+    MissionLoad::done(MissionLoad::Geometry);
+    MissionLoad::done(MissionLoad::Transfer);
+    MissionLoad::phase(MissionLoad::World);
     cursorMode_ = cfg_.cursorMode;
     // Phone layout screenshots: "drawer", "hide-ui", "radar-large", "radar-off", "idle", "awake", "place"
     // (the first buildable building follows --cursor-at), comma-separated.
@@ -407,6 +419,7 @@ Session::Session(SDL_Renderer* r, std::unique_ptr<GameData> data, Settings& sett
     if (cfg_.at) {
         int vw = 0, vh = 0;
         d2k::platform::currentRenderOutputSize(r_, &vw, &vh);
+        if (view3d()) { layout(); vw = viewW_; vh = viewH_; }
         cam_.x = cfg_.at->first * 32.0f - vw / (2 * cam_.zoom);
         cam_.y = cfg_.at->second * 32.0f - vh / (2 * cam_.zoom);
     }
@@ -1534,6 +1547,7 @@ void Session::applySave(const game::SaveMeta& meta, std::span<const std::uint8_t
     if (cfg_.at) {  // --load N --at X Y (checks): look at that cell instead of the saved camera
         int vw = 0, vh = 0;
         d2k::platform::currentRenderOutputSize(r_, &vw, &vh);
+        if (view3d()) { layout(); vw = viewW_; vh = viewH_; }
         cam_.x = cfg_.at->first * 32.0f - vw / (2 * cam_.zoom);
         cam_.y = cfg_.at->second * 32.0f - vh / (2 * cam_.zoom);
     }
@@ -1810,7 +1824,7 @@ void Session::syncGraphics() {
     leftDown_ = repairDrag_ = dragging_ = minimapDrag_ = false;
     // The zoom of the last played game (Settings::lastZoom), unless --zoom asked for another; previews and
     // one-frame runs never load saved settings, so lastZoom is 0 there.
-    const float startZoom = !cfg_.presetPreview && cfg_.zoom == 1.0f && settings_.lastZoom > 0.1f
+    const float startZoom = !cfg_.presetPreview && !cfg_.explicitZoom && cfg_.zoom == 1.0f && settings_.lastZoom > 0.1f
                                 ? std::clamp(settings_.lastZoom, render::kMinZoom, render::kMaxZoom3D) : cfg_.zoom;
     if (enhanced) cam_.zoom = startZoom * ppp_;
     // Options stays open across graphics changes. Reopen other pause pages in the appropriate style.
@@ -1966,10 +1980,12 @@ void Session::syncModels() {
             modelsJobKey_ = key;
             // A temporary sprite fallback must not reset the saved 3D camera.
             r3d_->setModelHook(nullptr, src == M::New && !pack.empty());
-            modelsJob_ = std::async(std::launch::async, [t = &data_->templates, c = &data_->colours, ma = &data_->modArt, rs,
+            modelsJob_ = std::async(std::launch::async, [progress = MissionLoad::active, device = render3d::gpuDeviceOf(r_),
+                                                         t = &data_->templates, c = &data_->colours, ma = &data_->modArt, rs,
                                                          ps1 = settings_.ps1Image, pack, overlay, previous,
                                                          want = render3d::ModelRenderer::wantedFor(data_->templates, *world_),
                                                          caps = render3d::modelTextureCaps(render3d::gpuDeviceOf(r_))] {
+                MissionLoad::Bind bind(progress);
                 const Uint64 t0 = SDL_GetTicks();
                 auto m = std::make_unique<render3d::ModelRenderer>(*t, *c);
                 m->setModelKeys(ma->unitKeyName, ma->unitKeyGroup, ma->buildingKeyName, ma->buildingKeyGroup);  // (as below)
@@ -1980,13 +1996,16 @@ void Session::syncModels() {
                 m->load(rs, ps1, pack);
                 SDL_Log("3D models: %d unit + %d building models read in %llu ms (background)", m->unitModels(), m->buildingModels(),
                         (unsigned long long)(SDL_GetTicks() - t0));
+                MissionLoad::done(MissionLoad::Decode);
+                if (progress && m->active() && !m->upload(device))
+                    throw std::runtime_error("3D GPU: " + std::string(SDL_GetError()));
                 return std::make_shared<std::unique_ptr<render3d::ModelRenderer>>(std::move(m));
             });
             return;
         }
         if (modelsJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         models3d_ = std::move(*modelsJob_.get());  // valid() is false from here
-        models3d_->upload(render3d::gpuDeviceOf(r_));
+        if (!MissionLoad::active) models3d_->upload(render3d::gpuDeviceOf(r_));
         appliedModels_ = key;
         r3d_->setModelHook(models3d_.get());
         snapCamera_ = true;
@@ -2063,8 +2082,6 @@ void Session::logModelCoverage() const {
     if (campaign) SDL_Log("3D coverage: %d types drawn with the campaign's own sprites (render/mod_art.hpp)", campaign);
 }
 
-// World beyond the map (Graphics: 3D, Reimagined; docs/3d-mode.md): is it shown - the 3D camera may then
-// scroll kSurroundScroll past the map's edges.
 // Enhanced 2D with the Sandstorm shroud: the camera may scroll past the map's edges (clampCamera); Black shroud and
 // Graphics: Original keep the original clamp.
 bool Session::cameraBeyond() const {
@@ -2076,12 +2093,6 @@ bool Session::beyondMap(float sx, float sy) const {
     if (view3d() || !world_) return false;
     const float wx = cam_.x + sx / cam_.zoom, wy = cam_.y + sy / cam_.zoom;
     return wx < 0 || wy < 0 || wx >= world_->width() * 32.0f || wy >= world_->height() * 32.0f;
-}
-
-bool Session::surroundWanted() const {
-    static const bool off = std::getenv("D2K_SURROUND_OFF") != nullptr;
-    return view3d() && settings_.reimagined && settings_.mapSurroundings && !off &&
-           settings_.terrain3d == Settings::Terrain3D::Faithful;
 }
 
 // Realistic grade (Graphics: 3D, Reimagined; docs/3d-mode.md "Realistic grade"): is it shown?
@@ -2161,6 +2172,8 @@ void Session::panView(float dx, float dy, bool keepSpeed) {
         render::PanRange rx, ry;
         camera3dCentreRange(rx, ry);
         const float hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
+        dx = render3d::softPan(dx, cam_.x + hw, rx);
+        dy = render3d::softPan(dy, cam_.y + hh, ry);
         render::slidePan(dx, dy, cam_.x + hw, cam_.y + hh, rx, ry, keepSpeed, dx, dy);
     }
     cam_.x += dx;
@@ -2169,39 +2182,14 @@ void Session::panView(float dx, float dy, bool keepSpeed) {
         minimap_->followCamera(cam_.x + viewW_ / (2 * cam_.zoom), cam_.y + viewH_ / (2 * cam_.zoom));
 }
 
-// The map's four corners projected to the screen: their bounding box (view pixels); false when one is not visible
-// to the projection (or the view is not ready).
-bool Session::mapScreenBox3d(float& minx, float& maxx, float& miny, float& maxy) const {
-    if (!view3d() || !view3d()->ready() || !data_) return false;
-    const float mw = data_->scenario.width * 32.0f, mh = data_->scenario.height * 32.0f;
-    minx = miny = 1e9f;
-    maxx = maxy = -1e9f;
-    for (int i = 0; i < 4; ++i) {
-        float sx = 0, sy = 0;
-        if (!view3d()->worldToScreen((i & 1) ? mw : 0.0f, (i & 2) ? mh : 0.0f, 0, sx, sy)) return false;
-        minx = std::min(minx, sx), maxx = std::max(maxx, sx), miny = std::min(miny, sy), maxy = std::max(maxy, sy);
-    }
-    return true;
-}
-
-// Shared by minimap jumps, edge scrolling and the per-frame clamp.
 void Session::camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) const {
-    const float mapW = data_->scenario.width * 32.0f, mapH = data_->scenario.height * 32.0f;
-    float m = surroundWanted() ? kSurroundScroll : 0.0f;
-    if (const char* e = std::getenv("D2K_CAM_MARGIN")) m = std::atof(e) * 32.0f;  // (check: scroll further past the edge, for clips)
-    // Zoomed out so that the whole map is on screen (judged by the projected corners, perspective included): with the
-    // Sandstorm look the map may be moved anywhere on screen, all of it staying in view (update() holds it there, in
-    // screen space, so the move along a screen edge keeps its speed). The Black look keeps it centred.
-    const bool freeFar = settings_.sandstormShroud() && !std::getenv("D2K_SANDSTORM_OFF");
-    float bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
-    const bool fits = freeFar && mapScreenBox3d(bx0, bx1, by0, by1) && bx1 - bx0 <= viewW_ && by1 - by0 <= viewH_;
-    if (fits) {
-        rx = ry = render::PanRange{-1e7f, 1e7f};
-        return;
-    }
-    const float projectionZoom = cfg_.presetPreview ? cam_.zoom : cam_.zoom / kBattleCameraDistance;
-    render3d::panLimits(mapW, mapH, viewW_, viewH_, drawW_, cam_.zoom, projectionZoom,
-                        camYaw_, shownTiltAt(cam_.zoom), m, rx, ry);
+    static const float margin = [] {
+        const char* value = std::getenv("D2K_CAM_MARGIN");
+        const float cells = value ? std::atof(value) : 5.f;
+        return 32.f * (std::isfinite(cells) ? std::max(2.f, cells) : 5.f);
+    }();
+    rx = render3d::centreRange(data_->scenario.width * 32.f, margin);
+    ry = render3d::centreRange(data_->scenario.height * 32.f, margin);
 }
 
 bool Session::unitInScreenBox(const game::Unit& u, float x0, float y0, float x1, float y1) const {
@@ -3049,6 +3037,7 @@ bool Session::moveToMapEdge(float sx, float sy) {
     if (x >= 0 && y >= 0 && x < w * 32 && y < h * 32) return false;
     const int tx = int(std::clamp(x, 0.f, w * 32.f - 1)) / 32;
     const int ty = int(std::clamp(y, 0.f, h * 32.f - 1)) / 32;
+    if (cameraLog_) SDL_Log("Edge order: %.1f,%.1f -> cell %d,%d", x, y, tx, ty);
     const auto from = queueOrdersFrom();
     for (int i : world_->orderGroup(playerSide_)) world_->orderMove(playerSide_, i, tx, ty);
     queueOrdersEnd(from, shiftQueueHeld());
@@ -3425,17 +3414,6 @@ void Session::setDrawW(int w) {
 void Session::centreViewOn(float wx, float wy) {
     cam_.x = wx - viewW_ / (2 * cam_.zoom);
     cam_.y = wy - viewH_ / (2 * cam_.zoom);
-    const render3d::Renderer3D* v = view3d();
-    if (!v || !v->ready()) return;
-    // 3D: the camera looks at the centre of the drawn area (drawW_: the whole window under a
-    // translucent panel), so the visible centre's ground point sits off the look-at point. That
-    // offset depends only on zoom / yaw / tilt (ground plane), so subtract it.
-    const render3d::Camera3D& c = v->camera();
-    float gx = 0, gy = 0;
-    c.groundPoint(viewW_ * 0.5f, viewH_ * 0.5f, gx, gy);
-    const float lookX = wx - (gx - c.pose().cx), lookY = wy - (gy - c.pose().cy);
-    cam_.x = lookX - drawW_ / (2 * cam_.zoom);
-    cam_.y = lookY - viewH_ / (2 * cam_.zoom);
 }
 
 bool Session::viewFootprint3D(std::vector<SDL_FPoint>& poly) const {
@@ -3483,6 +3461,9 @@ bool Session::viewFootprint3D(std::vector<SDL_FPoint>& poly) const {
 }
 
 void Session::layout() {
+    const bool preserve = view3d() && viewW_ > 0 && viewH_ > 0;
+    const float cx = cam_.x + viewW_ / (2 * cam_.zoom), cy = cam_.y + viewH_ / (2 * cam_.zoom);
+    auto restoreCentre = [&] { if (preserve) centreViewOn(cx, cy); };
     scaledOutputSize(r_, outW_, outH_);  // the window (at the fullscreen render scale), also while classicTarget_ is bound
     if (cfg_.outputW > 0 && cfg_.outputH > 0) outW_ = cfg_.outputW, outH_ = cfg_.outputH;  // offscreen (previews)
     // Output pixels per window point (Render resolution: Full on a Retina display; also changes
@@ -3528,6 +3509,7 @@ void Session::layout() {
     phone_ = world_ && phoneWanted(ptW, ptH);
     if (phone_) {
         layoutPhone(ptW, ptH);
+        restoreCentre();
         return;
     }
     // Settings::uiScale (Enhanced / 3D): auto = UiSkin::scaleFor, else a fixed percentage; read
@@ -3549,6 +3531,7 @@ void Session::layout() {
     else if (padSidebar_ == 2) opacity = 1.0f;
     skin_->setPanelOpacity(opacity, opacity >= 1.0f ? 1.0f : opacity + 0.05f);
     setDrawW(compactSidebar_ || opacity < 1.0f || (padSidebar_ == 2 && view3d()) ? outW_ : viewW_);  // (3D: as above)
+    restoreCentre();
     command_->layout(float(viewW_), outW_, outH_, compactSidebar_, settings_.repairButtons, minimap_ && minimap_->large());
     command_->setRepairBoxHint(!originalControls() || touchInput_ || gamepadInput_);
     minimapArea_ = command_->radarRect();
@@ -5934,7 +5917,7 @@ void Session::applyCameraMove(double dt) {
     static const struct Move {
         bool on = false;
         double secs = 10, wait = 0;
-        bool yaw = false, tilt = false, zoom = false, at = false;
+        bool yaw = false, tilt = false, zoom = false, at = false, perimeter = false;
         float yaw0 = 0, yaw1 = 0, tilt0 = 0, tilt1 = 0, zoom0 = 1, zoom1 = 1, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     } mv = [] {
         Move m;
@@ -5952,7 +5935,8 @@ void Session::applyCameraMove(double dt) {
             if (eq == std::string::npos) continue;
             const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
             float a = 0, b = 0, c = 0, d = 0;
-            if (k == "secs") m.secs = std::max(0.01, std::atof(v.c_str()));
+            if (k == "perimeter") m.perimeter = v == "1";
+            else if (k == "secs") m.secs = std::max(0.01, std::atof(v.c_str()));
             else if (k == "wait") m.wait = std::max(0.0, std::atof(v.c_str()));
             else if (k == "yaw" && std::sscanf(v.c_str(), "%f:%f", &a, &b) == 2) { m.yaw = true; m.yaw0 = a; m.yaw1 = b; }
             else if (k == "tilt" && std::sscanf(v.c_str(), "%f:%f", &a, &b) == 2) { m.tilt = true; m.tilt0 = a; m.tilt1 = b; }
@@ -5973,6 +5957,16 @@ void Session::applyCameraMove(double dt) {
     if (mv.tilt) { camTilt_ = render3d::radians(std::clamp(lerp(mv.tilt0, mv.tilt1), 0.0f, 66.0f)); tiltAbsolute_ = true; }
     const float cx = cam_.x + viewW_ / (2 * cam_.zoom), cy = cam_.y + viewH_ / (2 * cam_.zoom);
     if (mv.zoom && !classicUi()) cam_.zoom = lerp(mv.zoom0, mv.zoom1) * ppp_;
+    // Recording probe, opt-in like at=. Traverse actual extreme tile centres.
+    if (mv.perimeter && view3d()) {
+        const float p = t * 4;
+        const int edge = std::min(3, int(p));
+        const float f = p - edge, a = f * f * (3 - 2 * f);
+        const float right = world_->width() * 32.f - 16, bottom = world_->height() * 32.f - 16;
+        const float x[] = {16,right,right,16,16}, y[] = {16,16,bottom,bottom,16};
+        centreViewOn(std::lerp(x[edge],x[edge+1],a),std::lerp(y[edge],y[edge+1],a));
+        return;
+    }
     const float nx = mv.at ? lerp(mv.x0, mv.x1) * 32.0f : cx, ny = mv.at ? lerp(mv.y0, mv.y1) * 32.0f : cy;
     cam_.x = nx - viewW_ / (2 * cam_.zoom);
     cam_.y = ny - viewH_ / (2 * cam_.zoom);
@@ -6208,7 +6202,7 @@ void Session::update() {
     }
     enforceZoomLimit();  // Zoom-out limit (Settings::zoomLimit): before the edge clamp below
     if (view3d()) {
-        // Use the same perspective limits as panView.
+        // Same ground-space limits as panView, independent of projected size.
         const float hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
         const float offX = hw, offY = hh;
         render::PanRange rx, ry;
@@ -6218,20 +6212,6 @@ void Session::update() {
         // not stopped here (it used to be, which killed the slide along the edge too).
         cam_.x = lx - offX;
         cam_.y = ly - offY;
-        // A map that fits on screen stays fully on screen (the projected corners decide; perspective).
-        if (settings_.sandstormShroud() && view3d()->ready()) {
-            float minx, maxx, miny, maxy;
-            if (mapScreenBox3d(minx, maxx, miny, maxy) && maxx - minx <= viewW_ && maxy - miny <= viewH_) {
-                const float dsx = minx < 0 ? -minx : maxx > viewW_ ? viewW_ - maxx : 0.0f;
-                const float dsy = miny < 0 ? -miny : maxy > viewH_ ? viewH_ - maxy : 0.0f;
-                float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-                if ((dsx != 0 || dsy != 0) && view3d()->screenToGround(viewW_ * 0.5f, viewH_ * 0.5f, x0, y0) &&
-                    view3d()->screenToGround(viewW_ * 0.5f - dsx, viewH_ * 0.5f - dsy, x1, y1)) {
-                    cam_.x += x1 - x0;
-                    cam_.y += y1 - y0;
-                }
-            }
-        }
     } else {
         const float bx = cam_.x, by = cam_.y;
         clampCamera(cam_, g.scenario, viewW_, viewH_, cameraBeyond());
@@ -6243,11 +6223,23 @@ void Session::update() {
     {
         scrollDy_ = (ed || kd) ? 1 : (eu || ku) ? -1 : 0;
         scrollDx_ = (er || kr) ? 1 : (el || kl) ? -1 : 0;
-        float minX, maxX, minY, maxY;
-        cameraRange(g.scenario.width * 32.0f, viewW_ / cam_.zoom, cameraBeyond(), minX, maxX);
-        cameraRange(g.scenario.height * 32.0f, viewH_ / cam_.zoom, cameraBeyond(), minY, maxY);
-        scrollBlockedX_ = scrollDx_ > 0 ? cam_.x >= maxX : cam_.x <= minX;
-        scrollBlockedY_ = scrollDy_ > 0 ? cam_.y >= maxY : cam_.y <= minY;
+        if (view3d()) {
+            render::PanRange rx, ry;
+            camera3dCentreRange(rx, ry);
+            const float x = cam_.x + viewW_ / (2 * cam_.zoom), y = cam_.y + viewH_ / (2 * cam_.zoom);
+            const float yaw = view3d()->camera().pose().yaw;
+            auto blocked = [&](float dx, float dy) {
+                return std::abs(render3d::softPan(dx,x,rx)) + std::abs(render3d::softPan(dy,y,ry)) < .001f;
+            };
+            scrollBlockedX_ = blocked(scrollDx_*std::cos(yaw), scrollDx_*std::sin(yaw));
+            scrollBlockedY_ = blocked(-scrollDy_*std::sin(yaw), scrollDy_*std::cos(yaw));
+        } else {
+            float minX, maxX, minY, maxY;
+            cameraRange(g.scenario.width * 32.0f, viewW_ / cam_.zoom, cameraBeyond(), minX, maxX);
+            cameraRange(g.scenario.height * 32.0f, viewH_ / cam_.zoom, cameraBeyond(), minY, maxY);
+            scrollBlockedX_ = scrollDx_ > 0 ? cam_.x >= maxX : cam_.x <= minX;
+            scrollBlockedY_ = scrollDy_ > 0 ? cam_.y >= maxY : cam_.y <= minY;
+        }
     }
 
     // Tactical pause (not original): the camera above keeps moving, the simulation holds - no tick,
@@ -6373,8 +6365,14 @@ void Session::stepSimulation(double dt) {
                 const float vw = viewW_ / cam_.zoom, vh = viewH_ / cam_.zoom;
                 cam_.x = req.viewportCentred ? req.viewportX - vw / 2 : float(req.viewportX);
                 cam_.y = req.viewportCentred ? req.viewportY - vh / 2 : float(req.viewportY);
-                cam_.x = std::clamp(cam_.x, 0.0f, std::max(0.0f, g.scenario.width * 32.0f - vw));
-                cam_.y = std::clamp(cam_.y, 0.0f, std::max(0.0f, g.scenario.height * 32.0f - vh));
+                if (view3d()) {
+                    render::PanRange rx, ry;
+                    camera3dCentreRange(rx, ry);
+                    centreViewOn(std::clamp(cam_.x + vw/2,rx.lo,rx.hi), std::clamp(cam_.y + vh/2,ry.lo,ry.hi));
+                } else {
+                    cam_.x = std::clamp(cam_.x, 0.0f, std::max(0.0f, g.scenario.width * 32.0f - vw));
+                    cam_.y = std::clamp(cam_.y, 0.0f, std::max(0.0f, g.scenario.height * 32.0f - vh));
+                }
             }
             if (!req.music.empty()) musicRequest_ = req.music;
             req = {};
@@ -6570,6 +6568,8 @@ bool Session::fogHidesAt(int wx, int wy) const {
     if (const game::Building* b = w.buildingAt(wx >> 5, wy >> 5, s, i); b && fog_.hidesBuilding(w, *b)) return true;
     return false;
 }
+
+net::NetSession* Session::loadingNet() const { return net_ ? net_->session.get() : nullptr; }
 
 void Session::render(Ui& ui) {
     const Uint64 frameStart = firstLocalFrame_ ? SDL_GetTicksNS() : 0;
@@ -6964,8 +6964,8 @@ void Session::renderFrame(Ui& ui) {
         }
         const float shownTilt = shownTiltAt(cam_.zoom);
         const float projectionZoom = cfg_.presetPreview ? cam_.zoom : cam_.zoom / kBattleCameraDistance;
-        const render3d::CameraPose pose{cam_.x + viewW / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom), projectionZoom, camYaw_,
-                                        std::clamp(shownTilt, render3d::Camera3D::kMinTilt, maxShownTilt())};
+        const auto pose = render3d::battlefieldPose(cam_.x + viewW_ / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom),
+            projectionZoom, camYaw_, std::clamp(shownTilt, render3d::Camera3D::kMinTilt, maxShownTilt()), viewW - viewW_);
         {  // time of day / lighting: the ground rectangle the 3D view sees (about twice the 2D one)
             float view[4] = {pose.cx - viewW / pose.zoom, pose.cy - viewH / pose.zoom, pose.cx + viewW / pose.zoom,
                              pose.cy + viewH / pose.zoom};

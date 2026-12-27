@@ -1,3 +1,4 @@
+#include "platform/mission_load.hpp"
 #include "game/specialists.hpp"
 #include "render/unit_size.hpp"
 #include "render3d/models.hpp"
@@ -53,6 +54,7 @@
 #include <unordered_set>
 
 namespace d2k::render3d {
+using platform::MissionLoad;
 
 namespace fs = std::filesystem;
 
@@ -988,14 +990,19 @@ void ModelRenderer::readAhead(const std::vector<std::pair<std::string, std::stri
             todo.push_back(w);
         }
     std::atomic<std::size_t> next{0};
+    auto* progress = MissionLoad::active;
+    std::atomic<std::size_t> finished{0};
     auto worker = [&] {
+        MissionLoad::Bind bind(progress);
         for (std::size_t j; (j = next.fetch_add(1)) < todo.size();) {
+            MissionLoad::Reading reading(todo[j].first);
             PreRead& r = pre_[todo[j].first];  // the map is not modified any more: lookups only
             GltfAdjust a = adjustFor(todo[j].first, todo[j].second);
             a.prepareTextures = true;
             a.texCaps = texCaps_;
             r.ok = loadGltfModel(todo[j].first, a, r.m, r.err);
             r.done = true;
+            MissionLoad::done(MissionLoad::Decode, double(++finished) / todo.size());
         }
     };
     const unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
@@ -1024,9 +1031,11 @@ int ModelRenderer::getModel(const char* kind, const std::string& key, const std:
         err = std::move(p->second.err);
         pre_.erase(p);
     } else {
+        MissionLoad::Reading reading(f);
         ok = loadGltfModel(f, adj, m, err);
     }
     if (!ok) {
+        if (MissionLoad::active) throw std::runtime_error(f + ": " + err);
         SDL_Log("3D models: %s", err.c_str());
         return loadedFiles_[f] = -1;
     }
@@ -2394,6 +2403,7 @@ bool ModelRenderer::upload(SDL_GPUDevice* dev) {
             g.hasLod = true;
         }
         if (!overlayRoot_.empty()) uploadFactory(int(mi), g, isUnit[mi] != 0, idx);
+        MissionLoad::done(MissionLoad::Geometry, double(mi+1-firstModel)/(models_.size()-firstModel));
         gpu_.push_back(g);
     }
     for (std::size_t k = firstModel; k < assembly_.size(); ++k)
@@ -2424,7 +2434,8 @@ bool ModelRenderer::upload(SDL_GPUDevice* dev) {
     // staging memory stays at one chunk (all of it alive until the frame's command buffer completed used
     // to double the pack's memory at mission start) and each model's CPU texture copy is freed as soon
     // as it is on the GPU (docs/memory.md). Offsets 512-aligned (D3D12 placement alignment).
-    constexpr Uint32 kChunk = 64u << 20;
+    MissionLoad::done(MissionLoad::Geometry);
+    constexpr Uint32 kChunk = 8u << 20;
     struct Up {
         const std::uint8_t* data;
         Uint32 size;
@@ -2452,6 +2463,8 @@ bool ModelRenderer::upload(SDL_GPUDevice* dev) {
     SDL_GPUTransferBuffer* tb = nullptr;
     Uint32 tbSize = 0;
     for (std::size_t i = 0; i < ups.size();) {
+        MissionLoad::phase(ups[i].tex ? MissionLoad::Texture : MissionLoad::Model);
+        MissionLoad::done(MissionLoad::Transfer, double(i) / ups.size());
         std::size_t j = i;
         Uint32 size = 0;
         while (j < ups.size() && (j == i || align(size) + ups[j].size <= kChunk)) size = align(size) + ups[j++].size;

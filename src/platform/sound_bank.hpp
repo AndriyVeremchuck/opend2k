@@ -35,6 +35,11 @@ public:
     // 20 MB of PCM). byId / byName meanwhile still work (a clip the worker has not reached yet is
     // decoded at once, as before).
     void startPrefetch();
+    std::string prefetchFile() {
+        std::lock_guard lock(progressMutex_);
+        return prefetchFile_;
+    }
+    void finishPrefetch() { if (worker_.joinable()) worker_.join(); }
     const formats::AudClip* byId(int id);
     const formats::AudClip* byName(const std::string& sampleName);  // e.g. "S_MANDYING1"
     // Where the sample's clip comes from (file path, "SOUND.RS", "ps1:<bank>#<slot>"; "" = missing).
@@ -63,6 +68,8 @@ private:
     void stopPrefetch();
     void appendHouseVoices(formats::StringTable& table) const;
     std::recursive_mutex mutex_;  // everything below (the worker and the main thread)
+    std::mutex progressMutex_;
+    std::string prefetchFile_;
     std::thread worker_;
     std::atomic<bool> stop_{false};
     std::string dataDir_;

@@ -55,7 +55,7 @@ Options parseArgs(int argc, char** argv) {
             else if (a == "--out") o.tileMapOut = next();
             else if (a == "--play-as") o.playAs = std::stoi(next());  // side 0..7 (not original, docs/play-as.md)
             else if (a == "--tileset") o.tileset = next();
-            else if (a == "--zoom") o.zoom = std::stof(next());
+            else if (a == "--zoom") { o.zoom = std::stof(next()); o.explicitZoom = true; }
             else if (a == "--camera-tilt") o.cameraTilt = std::stof(next());  // 3D mode, degrees
             else if (a == "--camera-yaw") o.cameraYaw = std::stof(next());
             else if (a == "--at") { const int x = std::stoi(next()); const int y = std::stoi(next()); o.at = {x, y}; }

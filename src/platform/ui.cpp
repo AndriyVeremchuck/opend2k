@@ -497,6 +497,7 @@ float Ui::textHeight(float scale) const {
 }
 
 float Ui::text(const std::string& s, float x, float y, Colour c, float scale, Align a, bool shadow) {
+    if (SDL_getenv("D2K_UI_AUDIT")) SDL_Log("LABEL %s", s.c_str());
     const float w = textWidth(s, scale);
     if (a == Align::Centre) x -= w / 2;
     else if (a == Align::Right) x -= w;
