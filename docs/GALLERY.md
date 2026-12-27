@@ -1,6 +1,6 @@
 # Галерея Dusha fork OpenD2K
 
-Постери й промокадри це художні ілюстрації, а не знімки гри. Карти зроблено зі справжніх 3D-моделей форка. Натисніть на зображення, щоб відкрити більше.
+Постери й промокадри це художні ілюстрації, а не знімки гри. Натисніть на зображення, щоб відкрити більше.
 
 [← До опису гри](../README.md)
 
@@ -43,12 +43,6 @@
 <p align="center"><a href="media/dusha/hero-s01.jpg"><img src="media/dusha/hero-s01.jpg" alt="Імперський палац" title="Імперський палац" width="19%"></a> <a href="media/dusha/hero-s02.jpg"><img src="media/dusha/hero-s02.jpg" alt="Центр Атрідів" title="Центр Атрідів" width="19%"></a> <a href="media/dusha/hero-s03.jpg"><img src="media/dusha/hero-s03.jpg" alt="Кузня Харконненів" title="Кузня Харконненів" width="19%"></a> <a href="media/dusha/hero-s04.jpg"><img src="media/dusha/hero-s04.jpg" alt="Центр Ордосів" title="Центр Ордосів" width="19%"></a> <a href="media/dusha/hero-s05.jpg"><img src="media/dusha/hero-s05.jpg" alt="Завод важкої техніки" title="Завод важкої техніки" width="19%"></a></p>
 
 <p align="center"><a href="media/dusha/hero-s06.jpg"><img src="media/dusha/hero-s06.jpg" alt="Переробка спайсу" title="Переробка спайсу" width="19%"></a> <a href="media/dusha/hero-s07.jpg"><img src="media/dusha/hero-s07.jpg" alt="Вітрові пастки" title="Вітрові пастки" width="19%"></a> <a href="media/dusha/hero-s08.jpg"><img src="media/dusha/hero-s08.jpg" alt="Ракетна вежа" title="Ракетна вежа" width="19%"></a> <a href="media/dusha/hero-s09.jpg"><img src="media/dusha/hero-s09.jpg" alt="Стартовий майданчик" title="Стартовий майданчик" width="19%"></a> <a href="media/dusha/hero-s10.jpg"><img src="media/dusha/hero-s10.jpg" alt="Казарми" title="Казарми" width="19%"></a></p>
-
-## Глянцеві карти
-
-<p align="center"><a href="media/dusha/card-01.jpg"><img src="media/dusha/card-01.jpg" alt="Імперський палац" title="Імперський палац" width="19%"></a> <a href="media/dusha/card-02.jpg"><img src="media/dusha/card-02.jpg" alt="Кузня Харконненів" title="Кузня Харконненів" width="19%"></a> <a href="media/dusha/card-03.jpg"><img src="media/dusha/card-03.jpg" alt="Центр Атрідів" title="Центр Атрідів" width="19%"></a> <a href="media/dusha/card-04.jpg"><img src="media/dusha/card-04.jpg" alt="Центр Ордосів" title="Центр Ордосів" width="19%"></a> <a href="media/dusha/card-05.jpg"><img src="media/dusha/card-05.jpg" alt="Харвестер" title="Харвестер" width="19%"></a></p>
-
-<p align="center"><a href="media/dusha/card-06.jpg"><img src="media/dusha/card-06.jpg" alt="Танк Атрідів" title="Танк Атрідів" width="19%"></a> <a href="media/dusha/card-07.jpg"><img src="media/dusha/card-07.jpg" alt="Танк Харконненів" title="Танк Харконненів" width="19%"></a> <a href="media/dusha/card-08.jpg"><img src="media/dusha/card-08.jpg" alt="Танк Ордосів" title="Танк Ордосів" width="19%"></a> <a href="media/dusha/card-09.jpg"><img src="media/dusha/card-09.jpg" alt="Трайк" title="Трайк" width="19%"></a> <a href="media/dusha/card-10.jpg"><img src="media/dusha/card-10.jpg" alt="Вітрова пастка" title="Вітрова пастка" width="19%"></a></p>
 
 ## Картини
 
