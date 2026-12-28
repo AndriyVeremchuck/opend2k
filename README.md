@@ -1,17 +1,255 @@
-<p align="center"><img src="docs/media/dusha/cover.jpg" alt="Dusha fork OpenD2K" width="100%"></p>
+<p align="center"><img src="docs/media/dusha/cover.jpg" width="99%" alt="Dusha Fork OpenD2K"></p>
 
-<h1 align="center">Dusha fork OpenD2K</h1>
-<p align="center">Dune 2000, яку ви памʼятаєте, із супер зброєю, живою погодою, чотирма Домами й новим виглядом.<br><b><a href="#english">English</a> · <a href="README.OpenD2K.md">README оригінального OpenD2K</a></b></p>
+# Dusha Fork OpenD2K
 
-> **Стан, 27.12.2026.** У гілці `main` код форка на основі OpenD2K 0.0.7: 142 файли змінено, 53 додано ([список](FORK_CHANGES.txt)). Збірка на Linux проходить, із 14 тестів проходять 13; `game_test` ще розбираємо. Готових файлів для завантаження поки немає.
+Повернення на Арракіс. Побудуйте базу на скелі, захистіть збирачів спайсу й оберіть один із чотирьох Домів. Імператор має власну кампанію, від прибуття флоту до коронації.
 
-## 28 грудня · [Ілюстрована історія оновлень](docs/dusha-updates/README.md)
+**[Запуск](#start)** · [Що нового](#news) · [Юніти й заводи](#roster) · [Бій](#orders) · [Галерея](#art) · [English](#english)
 
-[![Прибуття імперського флоту над пустельною столицею](docs/dusha-updates/images/fleet-art.jpg)](docs/dusha-updates/README.md)
+> Це неофіційний некомерційний форк [OpenD2K](https://github.com/OpenD2K/opend2k). Для гри потрібна власна копія **Dune 2000**. Нижче показано локальну версію форка. Код у цій гілці може відрізнятися від неї.
 
-**[154 зміни для гравця](docs/dusha-updates/FEATURES.md)** · [Кампанія Імператора й українське озвучення](docs/dusha-updates/README.md#today) · [Перевірка балансу](docs/dusha-updates/README.md#tests)
+<a id="news"></a>
+## Що нового у форку
 
-Від керування загоном і видобутку спайсу до тронної зали. Хроніка описує локальну збірку Dusha Fork і містить знімки гри та художні ілюстрації. Ця публікація оновлює документацію. Код і завантаження ігрової збірки залишаються без змін.
+<p align="center"><img src="docs/media/dusha/feature-0.jpg" width="32%" alt="Шолом Атрідів серед кристалів спайсу"> <img src="docs/media/dusha/poster-hero-b.jpg" width="32%" alt="Головний постер 2"> <img src="docs/media/dusha/feature-1.jpg" width="32%" alt="Ливарня Харконненів"></p>
+
+**[Ілюстрована хроніка](docs/dusha-updates/README.md)** · [154 зміни для гравця](docs/dusha-updates/FEATURES.md) · [Перевірки балансу](docs/dusha-updates/README.md#tests)
+
+### Чотири Доми
+
+Кампанія Імператора «The Hidden Hand» охоплює дев’ять операцій. Для неї створено нові брифінги й фінал. Імператора озвучує Лада, Атрідів — Тетяна. Для роликів доступні українські субтитри.
+
+<p align="center"><img src="docs/media/collection/128.jpg" width="99%" alt="Доми — Вибір Дому"></p>
+
+За кольором і силуетом на картці видно, якому Дому належить підрозділ. У Атрідів синьо-срібна броня, у Харконненів червоно-чорна, в Ордосів зелена. Імперію вирізняє золото на чорному тлі.
+
+<p align="center"><img src="docs/media/dusha/house-cards.jpg" width="99%" alt="Кадр гри. Вкладки піхоти Атрідів, Харконненів, Ордосів та Імператора"></p>
+
+*Кадр гри. Зліва направо — Атріди, Харконнени, Ордоси й Імператор. Інші зображення без позначки «Кадр гри» — художні ілюстрації.*
+
+## Суперзброя
+
+Атріди можуть спрямувати орнітоптери вздовж ворожої колони або витратити готовий наліт на іоносферний щит. Із палацу Харконненів стартує ракета «Рука Смерті». Удару ракети та нальоту передує червоний приціл із черепом.
+
+<p align="center"><img src="docs/media/dusha/poster-ion.jpg" width="32%" alt="Іоносфера — Купол над містом"> <img src="docs/media/dusha/poster-death-hand-2.jpg" width="32%" alt="Рука Смерті"> <img src="docs/media/dusha/poster-raid-2.jpg" width="32%" alt="Крила Атрідів"></p>
+
+Ордоси натомість покладаються на диверсанта. Він проникає в будівлю і підриває її. Їхній «Девіатор» тимчасово переманює ворожу техніку.
+
+<p align="center"><img src="docs/media/collection/081.jpg" width="32%" alt="Під іонним куполом"> <img src="docs/media/collection/082.jpg" width="32%" alt="За мить до удару"> <img src="docs/media/collection/083.jpg" width="32%" alt="Політ над дюнами"></p>
+
+## Стихія
+
+<p align="center"><img src="docs/media/dusha/poster-tornado.jpg" width="48%" alt="Око бурі"> <img src="docs/media/dusha/poster-worm.jpg" width="48%" alt="Паща пустелі"></p>
+
+**Торнадо** затягує техніку, кружляє з нею над піском і викидає її з вихору. Під час посадки машина втрачає п’яту частину максимальної міцності.
+
+**Піщаний черв’як** після першого ковтка може одразу схопити наступну машину. Побачили слід під піском — відводьте колону до скель.
+
+### Туман війни
+
+Спалахи блискавок освітлюють хмари над нерозвіданими ділянками. Де зараз стоїть ворог, покаже розвідка.
+
+<p align="center"><img src="docs/media/dusha/promo-fog-3.jpg" width="99%" alt="Туман війни — Межа"></p>
+
+<p align="center"><img src="docs/media/dusha/promo-fog-1.jpg" width="48%" alt="Туман війни — Силуети"> <img src="docs/media/dusha/promo-fog-2.jpg" width="48%" alt="Туман війни — Засідка"></p>
+
+<a id="roster"></a>
+## Юніти й заводи
+
+### Чотири харвестери
+
+<p align="center"><img src="docs/media/dusha/poster-harvester-atreides.jpg" width="23%" alt="Жнива Атрідів"> <img src="docs/media/dusha/poster-harvester-harkonnen.jpg" width="23%" alt="Жнива Харконненів"> <img src="docs/media/dusha/poster-harvester-ordos.jpg" width="23%" alt="Жнива Ордосів"> <img src="docs/media/dusha/poster-harvester.jpg" width="23%" alt="Імперський харвестер у чорному й золотому оздобленні"></p>
+
+Крилатий збирач Атрідів, гусеничний завод Харконненів, броньований жук Ордосів і чорно-золота машина Імператора з пурпуровими прапорами. Наказ охорони прикриває місце видобутку.
+
+### Коли відкриваються нові юніти
+
+**Місії 6–9.** Поліпшіть будівельний двір і відкрийте казарми. Тут з’явиться мінометник. Висилайте розвідника вперед, щоб мінометник міг стріляти по далеких цілях.
+
+<p align="center"><img src="docs/media/collection/016.jpg" width="48%" alt="Мінометник"> <img src="docs/media/collection/017.jpg" width="48%" alt="Мінометник — Бічний ракурс"></p>
+
+**Місії 7–9.** Перше поліпшення дослідницького центру відкриває снайпера в казармах. Друге відкриває особливу машину вашого Дому, якщо вистачає технологічного рівня місії. Натисніть на потрібний завод або відкрийте вкладку техніки справа.
+
+<p align="center"><img src="docs/media/collection/032.jpg" width="23%" alt="Роса — Ремонтна машина"> <img src="docs/media/collection/030.jpg" width="23%" alt="Жар — Важкий танк"> <img src="docs/media/collection/034.jpg" width="23%" alt="Марево — Колісний рейдер"> <img src="docs/media/collection/036.jpg" width="23%" alt="Бастіон — Броньований танк"></p>
+
+**Легкий завод** випускає «Росу» Атрідів і «Марево» Ордосів. «Роса» на стоянці ремонтує пошкоджену машину поруч. «Марево» найкраще захищене в русі.
+
+**Важкий завод** випускає «Жар» Харконненів і «Бастіон» Імператора. Пошкоджений «Жар» прискорює вогонь, а «Бастіон» бере на себе частину шкоди піхоти поруч.
+
+## Дослідницькі центри й палац
+
+<p align="center"><img src="docs/media/dusha/house-centre-0.jpg" width="48%" alt="Іонний центр Атрідів"> <img src="docs/media/dusha/house-centre-1.jpg" width="48%" alt="Кузня Харконненів"></p>
+
+<p align="center"><img src="docs/media/dusha/house-centre-2.jpg" width="48%" alt="Дослідницький центр Ордосів"> <img src="docs/media/dusha/house-centre-3.jpg" width="48%" alt="Палац Імператора"></p>
+
+Під кільцями Атрідів досліджують захисне поле. Кузня Харконненів готує важкі машини. Ордоси розвивають технології маскування. У сутичці з імперського палацу можна викликати десант сардаукарів.
+
+<a id="orders"></a>
+## Бій і командування
+
+**Оборона периметра.** В одиночній грі виділіть бійців і клацніть правою кнопкою по своєму харвестеру. Невеликий загін стане поруч. Від 10 бійців охорона займає дві протилежні сторони, від 20 — чотири, понад 40 — шість. Біля скель групи шукають вільні місця.
+
+**Керування.** У сучасній схемі <kbd>Ctrl</kbd> + <kbd>A</kbd> збирає бойові сили без інженерів. <kbd>Z</kbd> і <kbd>X</kbd> змінюють масштаб. Натисніть на казарму або завод, щоб замовити підрозділ. Праву панель і журнал бою можна згорнути.
+
+<p align="center"><img src="docs/media/collection/090.jpg" width="48%" alt="Ремонт під вогнем"> <img src="docs/media/collection/094.jpg" width="48%" alt="Порятунок харвестера"></p>
+
+## Виправлені помилки оригінального OpenD2K 0.0.7
+
+- Виправили випадок, коли комп’ютерний суперник мав мобільний будівельний двір, але так і не розгортав базу.
+- Усунули розрив мережевої гри через завантаження 3D-моделей до початку бою.
+- Прибрали ривки 3D-камери біля меж мапи. Тепер її можна навести на самий край.
+
+<a id="art"></a>
+## Галерея Арракіса
+
+Відкрийте добірку, щоб переглянути ілюстрації. У серіях із кількома варіантами одного юніта показано різні художні задуми. Вище описано, як відкрити мінометника, снайпера й особливі машини.
+
+<details>
+<summary><b>Піхота, інженери й диверсанти</b></summary>
+
+**Розвідка та штурм.** Розвідник знаходить цілі, важка піхота зустрічає бронетехніку, а гренадер розбиває щільні групи ворога.
+
+<p align="center"><img src="docs/media/collection/020.jpg" width="32%" alt="Розвідник"> <img src="docs/media/collection/021.jpg" width="32%" alt="Важкий піхотинець"> <img src="docs/media/collection/014.jpg" width="32%" alt="Гренадер"></p>
+
+**Захоплення й підрив.** Інженер може забрати покинуту техніку. Диверсант шукає шлях до ворожої будівлі. Фримен діє із засідки.
+
+<p align="center"><img src="docs/media/collection/028.jpg" width="32%" alt="Інженер"> <img src="docs/media/collection/024.jpg" width="32%" alt="Диверсант"> <img src="docs/media/collection/026.jpg" width="32%" alt="Фримен"></p>
+
+**Сардаукари.** Два образи імперської гвардії. Поруч — мінометник перед пострілом і рання концепція прихованого рейдера.
+
+<p align="center"><img src="docs/media/collection/015.jpg" width="23%" alt="Сардаукар"> <img src="docs/media/collection/025.jpg" width="23%" alt="Сардаукар — серія 45"> <img src="docs/media/collection/027.jpg" width="23%" alt="Мінометник — серія 45"> <img src="docs/media/collection/023.jpg" width="23%" alt="Прихований рейдер"></p>
+
+<p align="center"><img src="docs/media/collection/078.jpg" width="32%" alt="Нічний залп мінометів"> <img src="docs/media/collection/079.jpg" width="32%" alt="Шолом сардаукара"> <img src="docs/media/collection/091.jpg" width="32%" alt="Засідка фримена"></p>
+
+</details>
+
+<details>
+<summary><b>Танки чотирьох Домів і вогнева підтримка</b></summary>
+
+**Бойові танки.** Від синьої броні Атрідів до позолоти імперської броні.
+
+<p align="center"><img src="docs/media/collection/039.jpg" width="23%" alt="Танк Атрідів"> <img src="docs/media/collection/040.jpg" width="23%" alt="Танк Харконненів"> <img src="docs/media/collection/041.jpg" width="23%" alt="Танк Ордосів"> <img src="docs/media/collection/042.jpg" width="23%" alt="Імперський танк"></p>
+
+**Вогнева підтримка.** Облоговий танк дістає наземні цілі з відстані. Ракетний танк прикриває колону з тилу.
+
+<p align="center"><img src="docs/media/collection/043.jpg" width="48%" alt="Облоговий танк"> <img src="docs/media/collection/044.jpg" width="48%" alt="Ракетний танк"></p>
+
+<p align="center"><img src="docs/media/collection/084.jpg" width="48%" alt="Під гусеницями"> <img src="docs/media/collection/092.jpg" width="48%" alt="Після бою"></p>
+
+</details>
+
+<details>
+<summary><b>Рейдери, транспортники та авіація</b></summary>
+
+**Швидкі машини.** Трайк розвідує шлях, квад супроводжує колону, а рейдер може зайти з флангу.
+
+<p align="center"><img src="docs/media/collection/045.jpg" width="32%" alt="Трайк Ордосів"> <img src="docs/media/collection/046.jpg" width="32%" alt="Квад Атрідів"> <img src="docs/media/collection/038.jpg" width="32%" alt="Тінь Ордосів"></p>
+
+**У повітрі.** Транспортник підбирає техніку. Орнітоптери проходять над ціллю ударною групою.
+
+<p align="center"><img src="docs/media/collection/037.jpg" width="32%" alt="Транспортник"> <img src="docs/media/collection/048.jpg" width="32%" alt="Транспортник — серія 45"> <img src="docs/media/collection/047.jpg" width="32%" alt="Орнітоптер"></p>
+
+<p align="center"><img src="docs/media/collection/080.jpg" width="48%" alt="У хвості колони"> <img src="docs/media/collection/095.jpg" width="48%" alt="Повітряний бій"></p>
+
+</details>
+
+<details>
+<summary><b>Ескізи чотирьох спеціальних машин</b></summary>
+
+Ранні художні варіанти «Роси», «Жару», «Марева» та «Бастіону». На полі бою це ті самі чотири підрозділи з розділу про заводи.
+
+<p align="center"><img src="docs/media/collection/031.jpg" width="23%" alt="Роса"> <img src="docs/media/collection/029.jpg" width="23%" alt="Жар"> <img src="docs/media/collection/033.jpg" width="23%" alt="Марево"> <img src="docs/media/collection/035.jpg" width="23%" alt="Бастіон"></p>
+
+</details>
+
+<details>
+<summary><b>Будівництво бази та промисловість</b></summary>
+
+**Від енергії до оборони.** Вітрові пастки живлять базу. Переробний завод приймає спайс. Казарми й заводи поповнюють військо.
+
+<p align="center"><img src="docs/media/collection/060.jpg" width="32%" alt="Вітрові пастки"> <img src="docs/media/collection/059.jpg" width="32%" alt="Переробка спайсу"> <img src="docs/media/collection/063.jpg" width="32%" alt="Казарми"></p>
+
+<p align="center"><img src="docs/media/collection/058.jpg" width="32%" alt="Завод важкої техніки"> <img src="docs/media/collection/061.jpg" width="32%" alt="Ракетна вежа"> <img src="docs/media/collection/062.jpg" width="32%" alt="Стартовий майданчик"></p>
+
+**Архітектура Домів.** Атріди, Харконнени, Ордоси та імперський палац у двох серіях постерів.
+
+<p align="center"><img src="docs/media/collection/049.jpg" width="23%" alt="Центр Атрідів"> <img src="docs/media/collection/050.jpg" width="23%" alt="Центр Харконненів"> <img src="docs/media/collection/051.jpg" width="23%" alt="Центр Ордосів"> <img src="docs/media/collection/052.jpg" width="23%" alt="Імперський палац"></p>
+
+<p align="center"><img src="docs/media/collection/055.jpg" width="23%" alt="Центр Атрідів — серія 45"> <img src="docs/media/collection/056.jpg" width="23%" alt="Кузня Харконненів"> <img src="docs/media/collection/057.jpg" width="23%" alt="Центр Ордосів — серія 45"> <img src="docs/media/collection/054.jpg" width="23%" alt="Імперський палац — серія 45"></p>
+
+<p align="center"><img src="docs/media/collection/085.jpg" width="48%" alt="Іонний центр Атрідів"> <img src="docs/media/collection/086.jpg" width="48%" alt="Ливарня Харконненів"></p>
+
+<p align="center"><img src="docs/media/collection/087.jpg" width="48%" alt="Таємний центр Ордосів"> <img src="docs/media/collection/088.jpg" width="48%" alt="Шлях до палацу"></p>
+
+</details>
+
+<details>
+<summary><b>Нічні операції та командний пункт</b></summary>
+
+Піщаний фронт приховує рух військ. Із командного пункту видно, як змінюється лінія оборони.
+
+<p align="center"><img src="docs/media/collection/006.jpg" width="48%" alt="Нічна зміна"> <img src="docs/media/collection/007.jpg" width="48%" alt="Чотири Доми"></p>
+
+<p align="center"><img src="docs/media/collection/069.jpg" width="32%" alt="Туман війни"> <img src="docs/media/collection/070.jpg" width="32%" alt="Туман війни — Фронтальна атака"> <img src="docs/media/collection/071.jpg" width="32%" alt="Туман війни — Танк у завісі"></p>
+
+<p align="center"><img src="docs/media/collection/077.jpg" width="48%" alt="Облога на світанку"> <img src="docs/media/collection/093.jpg" width="48%" alt="Командний бункер"></p>
+
+</details>
+
+<details>
+<summary><b>Люди пустелі й імперський двір</b></summary>
+
+Караван, дозор і покинутий збирач спайсу. За межами бази кожна крапля води має ціну.
+
+<p align="center"><img src="docs/media/collection/117.jpg" width="48%" alt="Караван на гребені"> <img src="docs/media/collection/118.jpg" width="48%" alt="Під двома місяцями"></p>
+
+<p align="center"><img src="docs/media/collection/119.jpg" width="48%" alt="Збирачка води"> <img src="docs/media/collection/123.jpg" width="48%" alt="Покинутий харвестер"></p>
+
+<p align="center"><img src="docs/media/collection/124.jpg" width="48%" alt="Дозор на світанку"> <img src="docs/media/collection/125.jpg" width="48%" alt="Коло смолоскипів"></p>
+
+<p align="center"><img src="docs/media/collection/126.jpg" width="48%" alt="Підземне озеро"> <img src="docs/media/collection/181.jpg" width="48%" alt="Перший паросток"></p>
+
+<p align="center"><img src="docs/media/collection/178.jpg" width="48%" alt="Прощання з воїном"> <img src="docs/media/collection/180.jpg" width="48%" alt="Імперський двір"></p>
+
+<p align="center"><img src="docs/media/collection/185.jpg" width="99%" alt="Рада чотирьох Домів"></p>
+
+</details>
+
+<details>
+<summary><b>Кадри гри та порівняння графіки</b></summary>
+
+**Кадр гри.** Зліва графіка 1998 року, справа Enhanced 2D від OpenD2K. Знімки команди OpenD2K. Оригінальна графіка © Westwood Studios / Electronic Arts.
+
+<p align="center"><img src="docs/media/original-vs-enhanced.jpg" width="99%" alt="Кадр гри. Одна битва у двох режимах"></p>
+
+<p align="center"><img src="docs/media/3d-dusk.jpg" width="99%" alt="Кадр гри. Сутінки у 3D від команди OpenD2K"></p>
+
+**Кадри гри.** Щит, наліт, торнадо і туман війни.
+
+<p align="center"><img src="docs/media/dusha/game-ion.jpg" width="48%" alt="Кадр гри. Іонний щит"> <img src="docs/media/dusha/game-raid.jpg" width="48%" alt="Кадр гри. Наліт"></p>
+
+<p align="center"><img src="docs/media/dusha/game-tornado.jpg" width="48%" alt="Кадр гри. Торнадо"> <img src="docs/media/dusha/game-fog-before-after.jpg" width="48%" alt="Кадр гри. Межа видимості"></p>
+
+**Кадри гри.** Мінометник, казарми, облога і пожежі.
+
+<p align="center"><img src="docs/media/dusha/game-mortar.jpg" width="48%" alt="Кадр гри. Мінометник"> <img src="docs/media/dusha/game-barracks.jpg" width="48%" alt="Кадр гри. Казарми"></p>
+
+<p align="center"><img src="docs/media/dusha/game-siege.jpg" width="48%" alt="Кадр гри. Облога"> <img src="docs/media/dusha/game-fire.jpg" width="48%" alt="Кадр гри. Пожежі"></p>
+
+</details>
+
+<a id="start"></a>
+## Запуск
+
+На Linux завантажте код і запустіть складання. Для першого запуску підготуйте власний диск Dune 2000, встановлену гру або інсталятор Gruntmods Edition.
+
+```sh
+git clone https://github.com/AndriyVeremchuck/opend2k
+cd opend2k
+./play.sh --build
+```
+
+[Залежності та інструкції для інших систем](docs/building.md) · [Оригінальний README OpenD2K](README.OpenD2K.md). Для мережевої гри всім учасникам потрібна однакова версія форка.
 
 ## Спершу подяка
 
@@ -23,248 +261,7 @@
 - Код: [morfidon](https://github.com/morfidon), [Rodion Dolin](https://github.com/rodion-dolin), [Kyrylo Liehotin (nitogel)](https://github.com/nitogel), якому окремо дякуємо за **українську мову й озвучення**, [akiamuradev](https://github.com/akiamuradev), [petik3](https://github.com/petik3), [aurimasAPG](https://github.com/aurimasAPG), [fritzone](https://github.com/fritzone), [zhouyq](https://github.com/zhouyq).
 - Усі, хто допомагав ідеями, перевірками та звітами: повний список у [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-Це неофіційний некомерційний фанатський форк. Він не повʼязаний з Electronic Arts, Westwood Studios, спадкоємцями Герберта чи командою OpenD2K. **Файлів оригінальної гри тут немає: потрібна ваша власна копія Dune 2000.**
-
-## Оригінальна гра
-
-*Dune 2000* це стратегія в реальному часі про пустельну планету Арракіс. Дім Атрідів, Дім Харконненів і Дім Ордосів змагаються за спайс, найціннішу речовину всесвіту. Ви будуєте базу, збираєте спайс, тренуєте армію і стежите за піском: там живуть черви.
-
-![Оригінальна графіка 1998 року та Enhanced 2D від OpenD2K](docs/media/original-vs-enhanced.jpg)
-*Ліворуч графіка 1998 року, праворуч та сама битва в OpenD2K. Знімок команди OpenD2K; оригінальна графіка © Westwood Studios / Electronic Arts.*
-
-![3D у сутінках](docs/media/3d-dusk.jpg)
-*3D-режим OpenD2K, на якому побудовано форк. Знімок команди OpenD2K.*
-
----
-
-# Що нового у форку
-
-<p align="center"><img src="docs/media/dusha/poster-hero-a.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-b.jpg" alt="Постер Dusha fork OpenD2K" width="32%"> <img src="docs/media/dusha/poster-hero-c.jpg" alt="Постер Dusha fork OpenD2K" width="32%"></p>
-
-Постери нижче це ілюстрації. Знімки з позначкою «кадр гри» зроблено у грі.
-
-- [Супер зброя](#супер-зброя) · [Стихія](#стихія) · [Туман війни](#туман-війни)
-- [Доми](#чотири-доми) · [Юніти](#нові-юніти) · [Будівлі](#будівлі)
-- [Бій і командування](#бій-і-командування) · [Вигляд](#вигляд)
-
-## Супер зброя
-
-### Іоносферний щит Атрідів
-
-<p align="center"><img src="docs/media/dusha/poster-ion.jpg" alt="Постер Іоносфера" width="44%"> <img src="docs/media/dusha/poster-ion-2.jpg" alt="Постер Іоносфера" width="44%"></p>
-
-Ворожа ракета вже над базою. Атріди віддають готовий наліт і накривають ділянку захисним полем.
-
-- шкода палацової зброї, нальоту й важких влучань **−25 %**
-- радіус **3 клітинки**, тривалість близько **8 секунд**
-- потрібні: другий рівень дослідницького центру, повна енергія, готовий наліт
-- ракету щит не збиває, він лише послаблює удар
-
-<br clear="right">
-
-![Кадр гри: щит тримає ракету](docs/media/dusha/game-ion.jpg)
-*Кадр гри.*
-
-### Рука Смерті
-
-<p align="center"><img src="docs/media/dusha/poster-death-hand.jpg" alt="Постер Рука Смерті" width="44%"> <img src="docs/media/dusha/poster-death-hand-2.jpg" alt="Постер Рука Смерті" width="44%"></p>
-
-Ракета Харконненів отримала вибух, гідний своєї назви: спалах, дві ударні хвилі, стовп диму.
-
-- спалах **1,31 с**, було 0,85
-- вогняна куля **0,94 с**, було 0,52
-- дим тримається до **6 секунд**, було до 4
-
-<br clear="right">
-
-### Наліт Атрідів
-
-<p align="center"><img src="docs/media/dusha/poster-raid.jpg" alt="Постер Крила Атрідів" width="44%"> <img src="docs/media/dusha/poster-raid-2.jpg" alt="Постер Крила Атрідів" width="44%"></p>
-
-- **4 орнітоптери**, було 3
-- **72 бомби** однією смугою, було 54
-- збитий літак забирає із собою бомби, яких не встиг скинути
-- напрямок заходу обираєте самі, на другому рівні досліджень
-- у мережевій грі правила не змінено
-
-<br clear="right">
-
-![Кадр гри: наліт](docs/media/dusha/game-raid.jpg)
-*Кадр гри.*
-
-## Стихія
-
-### Торнадо
-
-<img src="docs/media/dusha/poster-tornado.jpg" alt="Постер Око бурі" align="right" width="270">
-
-Над полем збирається грозова хмара, і смерч підіймає танки в повітря.
-
-- триває **8 секунд**, було 5
-- захоплює техніку в радіусі **3 клітинок**
-- приходить раз на 10 хвилин, у перших чотирьох місіях частіше
-- блискавки бʼють із хмари по всій площі
-
-<br clear="right">
-
-![Кадр гри: торнадо](docs/media/dusha/game-tornado.jpg)
-*Кадр гри.*
-
-### Черв'як, який не зупиняється
-
-<img src="docs/media/dusha/poster-worm.jpg" alt="Постер Паща пустелі" align="right" width="270">
-
-Раніше після здобичі черв'як завмирав, і ви встигали втекти. Більше ні.
-
-- пауза після ковтка: **0 тактів**, було 50
-- за один вихід ковтає **1–3 машини**
-- в одиночній грі має **втричі більше** здоровʼя
-- мережева гра й оригінальні правила руху не змінені
-
-<br clear="right">
-
-## Туман війни
-
-Нерозвідане тепер по-справжньому темне: чорна імла з рухомим димом і відблисками грози. Розвідані місця поза оглядом затінені. Правила видимості ті самі, змінився вигляд.
-
-<img src="docs/media/dusha/promo-fog-3.jpg" alt="Туман війни: межа світла" width="100%">
-
-<p align="center"><img src="docs/media/dusha/promo-fog-1.jpg" alt="Туман війни: силуети" width="49%"> <img src="docs/media/dusha/promo-fog-2.jpg" alt="Туман війни: засідка" width="49%"></p>
-
-![Туман війни до і після](docs/media/dusha/game-fog-before-after.jpg)
-*Кадр гри. Ліворуч було, праворуч стало.*
-
-## Чотири Доми
-
-У виборі Дому поруч з Атрідами, Харконненами й Ордосами стоїть **Імператор**: червоний із золотом, зі своїм оздобленням будівель, вступом і фіналом. Він грає кампанію «The Hidden Hand», яку створила команда OpenD2K.
-
-![Кадр гри: вибір Дому](docs/media/dusha/game-houses.jpg)
-*Кадр гри.*
-
-## Нові юніти
-
-### Мінометник
-
-<p align="center"><img src="docs/media/dusha/poster-mortar-1.jpg" alt="Постер Мінометник" width="48%"> <img src="docs/media/dusha/poster-mortar-2.jpg" alt="Постер Мінометник, дуга польоту" width="48%"></p>
-
-![Кадр гри: мінометник](docs/media/dusha/game-mortar.jpg)
-*Кадр гри.*
-
-Піхотинець із важким мінометом. Бʼє далі за будь-яку наземну зброю місії, але сам бачить лише на 4 клітинки: йому потрібен розвідник.
-
-| Шкода | Здоровʼя | Дальність | Доступний |
-|---|---|---|---|
-| 115 | 850 | найбільша серед наземних | місії 6–9 |
-
-### Чотири спеціалісти
-
-По одному на Дім, у місіях 7–9, після другого рівня досліджень. Кожен має власну 3D-модель, зроблену за постерами.
-
-<p align="center"><img src="docs/media/dusha/poster-dew.jpg" alt="Постер Роса" width="24%"> <img src="docs/media/dusha/poster-ember.jpg" alt="Постер Жар" width="24%"> <img src="docs/media/dusha/poster-mirage.jpg" alt="Постер Марево" width="24%"> <img src="docs/media/dusha/poster-bastion.jpg" alt="Постер Бастіон" width="24%"></p>
-
-| Юніт | Дім | Уміння | Здоровʼя | Ціна |
-|---|---|---|---|---|
-| **Роса** | Атріди | коли стоїть, лагодить одну машину поруч: до 36 одиниць за раз, до ¾ міцності | 1050 | 650 |
-| **Жар** | Харконнени | втратив половину міцності, стріляє приблизно на чверть швидше | 2850 | 940 |
-| **Марево** | Ордоси | у русі отримує на чверть менше шкоди | 1050 | 540 |
-| **Бастіон** | Імператор | забирає на себе пʼяту частину шкоди піхоти поруч, доки має понад 950 міцності | 1900 | 960 |
-
-### Харвестер
-
-<img src="docs/media/dusha/poster-harvester.jpg" alt="Постер Харвестер" align="right" width="270">
-
-Нова 3D-модель із маяком і фарами. У кожного Дому тепер свій харвестер: крилатий в Атрідів, завод на гусеницях у Харконненів, броньована комаха в Ордосів і палац на колесах в Імператора.
-
-- наказ охорони тримає навколо нього захист
-- простій понад 20 секунд гра показує сама
-
-<br clear="right">
-
-<p align="center"><img src="docs/media/dusha/poster-harvester-atreides.jpg" alt="Постер Жнива Атрідів" width="24%"> <img src="docs/media/dusha/poster-harvester-harkonnen.jpg" alt="Постер Жнива Харконненів" width="24%"> <img src="docs/media/dusha/poster-harvester-ordos.jpg" alt="Постер Жнива Ордосів" width="24%"> <img src="docs/media/dusha/poster-harvester-imperial.jpg" alt="Постер Імперські жнива" width="24%"></p>
-
-![Кадр гри: вісім нових машин](docs/media/dusha/game-fleet.jpg)
-*Кадр гри: чотири харвестери, під ними «Роса», «Жар», «Марево» і «Бастіон».*
-
-![Кадр гри: харвестер на спайсі](docs/media/dusha/game-harvester.jpg)
-*Кадр гри.*
-
-## Будівлі
-
-<p align="center"><img src="docs/media/dusha/poster-three-centres.jpg" alt="Постер Три центри" width="44%"></p>
-
-Дослідницькі центри й Імперський палац отримали нові 3D-моделі, а центри ще й **панель досліджень**: два рівні за 500 і 650.
-
-| | Що відкриває |
-|---|---|
-| <img src="docs/media/dusha/poster-atreides.jpg" width="190" alt="Центр Атрідів"> | **Центр Атрідів.** Рівень 2: гренадери, напрямок нальоту, іоносферний щит, «Роса». |
-| <img src="docs/media/dusha/poster-harkonnen.jpg" width="190" alt="Центр Харконненів"> | **Центр Харконненів.** Рівень 2: наймані сардаукари, до чотирьох, і «Жар». |
-| <img src="docs/media/dusha/poster-ordos.jpg" width="190" alt="Центр Ордосів"> | **Центр Ордосів.** Рівень 2: приховані рейдери, до двох, і «Марево». |
-| <img src="docs/media/dusha/poster-palace.jpg" width="190" alt="Імперський палац"> | **Імперський палац.** Нова модель, висадка сардаукарів у сутичці. |
-
-**Захоплені казарми** тренують піхоту того Дому, якому належали.
-
-![Кадр гри: казарми](docs/media/dusha/game-barracks.jpg)
-*Кадр гри.*
-
-## Бій і командування
-
-- **Оборона периметра.** Загін стає кільцем навколо того, що треба захистити.
-- **Атака групою.** Весь загін бʼє вказану ціль, а не розсіює вогонь.
-- **Відступ на ремонт**, коли міцність нижча за чверть.
-- **Нові постріли:** лазер, плазма, імпульс.
-- **Камера** відходить на 20 % далі, нахиляється, а <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> рухає відносно погляду, навіть після повороту.
-- <kbd>R</kbd> повертає будівлю під час розміщення, <kbd>Shift</kbd>+<kbd>R</kbd> назад. <kbd>Del</kbd> знищує вибране своє, а для кількох перепитує.
-
-![Кадр гри: оборона периметра](docs/media/dusha/game-perimeter.jpg)
-*Кадр гри.*
-
-## Виправлені помилки
-
-Є і в оригінальному OpenD2K 0.0.7:
-
-- комп'ютерний суперник із машиною-базою, але без двору, міг ніколи не поставити базу. Тепер ставить завжди
-- гравця з 3D-графікою викидало з мережевої гри, бо відлік ішов, поки вантажились моделі
-- 3D-камера біля країв карти смикалась або впиралась у стіну. Тепер будь-який край можна поставити в центр екрана з будь-якого боку й нахилу
-
-Для мережевої гри всім потрібна однакова версія форка (протокол 53).
-
-## Перший запуск
-
-- українська мова з першого екрана, іншу можна вибрати в налаштуваннях
-- чотири режими графіки з прикладами
-- кольорова смуга завантаження: окремий колір для моделей, текстур, звуків та іншого, під нею файл, що вантажиться зараз
-- камера 3D на старті ближча в півтора раза
-
-## Вигляд
-
-Вибухи тримаються довше й мають ударну хвилю. Пошкоджені будівлі горять короткими язиками з іскрами, а вітер збиває полумʼя. У головному меню йде ролик облоги.
-
-![Кадр гри: облога](docs/media/dusha/game-siege.jpg)
-![Кадр гри: вибухи](docs/media/dusha/game-explosions.jpg)
-![Кадр гри: пожежа](docs/media/dusha/game-fire.jpg)
-*Кадри гри.*
-
-## Ще в роботі
-
-- новий кінематографічний ролик головного меню
-- рух гусениць на нових моделях
-- музика спокою й бою поза кампанією
-
-## Запуск
-
-```sh
-git clone https://github.com/AndriyVeremchuck/opend2k
-cd opend2k
-./play.sh
-```
-
-> Випуск із готовою грою зараз готується. До його появи `play.sh` скаже, що не бачить випуску; тоді гру можна [зібрати з коду](docs/building.md).
-
-`play.sh` сам завантажить готову гру, графічний пакет, нові моделі, музику й ролик меню, а потім запустить. У систему нічого не ставить: усе лежить у теці `game/`. Наступного разу стартує одразу. Працює на Linux.
-
-Першого разу гра попросить файли **Dune 2000**: диск 1998 року, встановлену гру чи інсталятор Gruntmods Edition. Вкажіть його у вікні, далі вона розпакує все сама. Ці файли належать Electronic Arts, тому в репозиторії їх немає.
-
-Замість готової гри зібрати з коду: `./play.sh --build`. Windows і macOS: [docs/building.md](docs/building.md).
+Це неофіційний некомерційний фанатський форк. Він не повʼязаний з Electronic Arts, Westwood Studios, спадкоємцями Герберта чи командою OpenD2K. **Для запуску потрібна власна копія Dune 2000.**
 
 ## Ліцензія
 
@@ -276,8 +273,6 @@ cd opend2k
 
 ## English
 
-**An unofficial, non-commercial fan fork of [OpenD2K](https://github.com/OpenD2K/opend2k)**, the open-source rebuild of *Dune 2000* (1998, Westwood Studios and Intelligent Games; published by Westwood Studios, Virgin Interactive and Electronic Arts). All credit for the engine goes to [Aleksei Poponin](https://github.com/Alexpop2) and the [OpenD2K contributors](CONTRIBUTORS.md). You need your own copy of Dune 2000; no game data is included.
+**An unofficial, non-commercial fan fork of [OpenD2K](https://github.com/OpenD2K/opend2k)**, the open-source rebuild of *Dune 2000* (1998, Westwood Studios and Intelligent Games; published by Westwood Studios, Virgin Interactive and Electronic Arts). All credit for the engine goes to [Aleksei Poponin](https://github.com/Alexpop2) and the [OpenD2K contributors](CONTRIBUTORS.md). You need your own copy of Dune 2000. No game data is included.
 
-**What the fork adds:** an Atreides ion shield, a heavier Death Hand blast and a four-ornithopter strike; an 8-second tornado with lightning; a sandworm that no longer pauses after a kill; darker, living fog of war; the Emperor as a fourth playable house in the menu; a long-range mortar trooper and four house specialists; research centres with two upgrade levels; new 3D models for the research centres, the Imperial Palace and the harvester; perimeter defence, focused group attack, repair retreat and camera-relative WASD.
-
-**Status, 27 Dec 2026:** `main` holds the fork's source code, based on OpenD2K 0.0.7. It builds on Linux; 13 of 14 tests pass (`game_test` is being investigated). No binary releases yet.
+The local build adds an Imperial campaign, Ukrainian dialogue, house-specific production cards, four specialist vehicles and new orders for defending harvesters. See the [illustrated history](docs/dusha-updates/README.md) for changes that may be ahead of the source published here.
