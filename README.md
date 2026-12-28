@@ -2,7 +2,7 @@
 
 # Dusha Fork OpenD2K
 
-Повернення на Арракіс. Побудуйте базу на скелі, захистіть збирачів спайсу й оберіть один із чотирьох Домів.
+Повернення на Арракіс. Побудуйте базу на скелі, захистіть комбайни й оберіть один із чотирьох Домів.
 
 **[Запуск](#start)** · [Що нового](#news) · [Юніти й заводи](#roster) · [Бій](#orders) · [Галерея](#art) · [English](#english)
 
@@ -11,85 +11,87 @@
 <a id="news"></a>
 ## Що нового у форку
 
-<p align="center"><img src="docs/media/dusha/feature-0.jpg" width="32%" alt="Шолом Атрідів серед кристалів спайсу"> <img src="docs/media/dusha/poster-hero-b.jpg" width="32%" alt="Головний постер 2"> <img src="docs/media/dusha/feature-1.jpg" width="32%" alt="Ливарня Харконненів"></p>
+<p align="center"><img src="docs/media/dusha/feature-0.jpg" width="32%" alt="Шолом Атрейдесів серед кристалів спайсу"> <img src="docs/media/dusha/poster-hero-b.jpg" width="32%" alt="Головний постер 2"> <img src="docs/media/dusha/feature-1.jpg" width="32%" alt="Дівчина знаходить перший паросток серед руїн"></p>
 
 **[Ілюстрована хроніка](docs/dusha-updates/README.md)** · [154 зміни для гравця](docs/dusha-updates/FEATURES.md) · [Перевірки балансу](docs/dusha-updates/README.md#tests)
 
 ### Чотири Доми
 
-Кампанія Імператора «The Hidden Hand» охоплює дев’ять операцій. Для неї створено нові брифінги й фінал. Імператора озвучує Лада, Атрідів — Тетяна. Для роликів доступні українські субтитри.
+Імператора озвучує Лада, Атрейдесів — Тетяна. Мову голосу та українські субтитри можна вибрати окремо.
 
 <p align="center"><img src="docs/media/collection/128.jpg" width="99%" alt="Доми — Вибір Дому"></p>
 
-За кольором і силуетом на картці видно, якому Дому належить підрозділ. У Атрідів синьо-срібна броня, у Харконненів червоно-чорна, в Ордосів зелена. Імперію вирізняє золото на чорному тлі.
+За кольором і силуетом на картці видно, якому Дому належить підрозділ. В Атрейдесів синьо-срібна броня, у Харконненів червоно-чорна, в Ордосів зелена. Імперію вирізняє золото на чорному тлі.
 
-<p align="center"><img src="docs/media/dusha/house-cards.jpg" width="99%" alt="Кадр гри. Вкладки піхоти Атрідів, Харконненів, Ордосів та Імператора"></p>
+<p align="center"><img src="docs/media/dusha/house-cards.jpg" width="99%" alt="Кадр гри. Вкладки піхоти Атрейдесів, Харконненів, Ордосів та Імператора"></p>
 
-*Кадр гри. Зліва направо — Атріди, Харконнени, Ордоси й Імператор. Інші зображення без позначки «Кадр гри» — художні ілюстрації.*
+*Кадр гри. Зліва направо — Атрейдеси, Харконнени, Ордоси й Імператор. Інші зображення без позначки «Кадр гри» — художні ілюстрації.*
 
 ## Суперзброя
 
-Атріди можуть спрямувати орнітоптери вздовж ворожої колони або витратити готовий наліт на іоносферний щит. Із палацу Харконненів стартує ракета «Рука Смерті». Удару ракети та нальоту передує червоний приціл із черепом.
+**Атрейдеси** обирають між двома діями. «Авіаудар» спрямовує орнітоптери вздовж ворожої колони. Після другого поліпшення дослідницького центру замість готового авіаудару можна ввімкнути щит «Іоносфера».
 
-<p align="center"><img src="docs/media/dusha/poster-ion.jpg" width="32%" alt="Іоносфера — Купол над містом"> <img src="docs/media/dusha/poster-death-hand-2.jpg" width="32%" alt="Рука Смерті"> <img src="docs/media/dusha/poster-raid-2.jpg" width="32%" alt="Крила Атрідів"></p>
+**Харконнени** запускають із палацу ракету «Рука Смерті». Перед ударом червоні позначки показують, куди влучить ракета або впадуть бомби.
 
-Ордоси натомість покладаються на диверсанта. Він проникає в будівлю і підриває її. Їхній «Девіатор» тимчасово переманює ворожу техніку.
+<p align="center"><img src="docs/media/dusha/poster-ion.jpg" width="32%" alt="Іоносфера · Атрейдес"> <img src="docs/media/dusha/poster-death-hand-2.jpg" width="32%" alt="Рука Смерті · Харконнен"> <img src="docs/media/dusha/poster-raid-2.jpg" width="32%" alt="Авіаудар · Атрейдес"></p>
+
+**Ордоси** відправляють диверсанта всередину ворожої будівлі, щоб підірвати її. А «Девіатор» на деякий час передає Ордосам керування ворожою машиною.
 
 <p align="center"><img src="docs/media/collection/081.jpg" width="32%" alt="Під іонним куполом"> <img src="docs/media/collection/082.jpg" width="32%" alt="За мить до удару"> <img src="docs/media/collection/083.jpg" width="32%" alt="Політ над дюнами"></p>
 
 ## Стихія
 
-<p align="center"><img src="docs/media/dusha/poster-tornado.jpg" width="48%" alt="Око бурі"> <img src="docs/media/dusha/poster-worm.jpg" width="48%" alt="Паща пустелі"></p>
+<p align="center"><img src="docs/media/dusha/poster-tornado.jpg" width="48%" alt="Торнадо"> <img src="docs/media/dusha/poster-worm.jpg" width="48%" alt="Піщаний черв"></p>
 
 **Торнадо** затягує техніку, кружляє з нею над піском і викидає її з вихору. Під час посадки машина втрачає п’яту частину максимальної міцності.
 
-**Піщаний черв’як** після першого ковтка може одразу схопити наступну машину. Побачили слід під піском — відводьте колону до скель.
+**Піщаний черв** після першого ковтка може одразу схопити наступну машину. Побачили слід під піском — відводьте колону до скель.
 
 ### Туман війни
 
 Спалахи блискавок освітлюють хмари над нерозвіданими ділянками. Де зараз стоїть ворог, покаже розвідка.
 
-<p align="center"><img src="docs/media/dusha/promo-fog-3.jpg" width="99%" alt="Туман війни — Межа"></p>
+<p align="center"><img src="docs/media/dusha/promo-fog-3.jpg" width="99%" alt="Туман війни"></p>
 
-<p align="center"><img src="docs/media/dusha/promo-fog-1.jpg" width="48%" alt="Туман війни — Силуети"> <img src="docs/media/dusha/promo-fog-2.jpg" width="48%" alt="Туман війни — Засідка"></p>
+<p align="center"><img src="docs/media/dusha/promo-fog-1.jpg" width="48%" alt="Туман війни"> <img src="docs/media/dusha/promo-fog-2.jpg" width="48%" alt="Туман війни"></p>
 
 <a id="roster"></a>
 ## Юніти й заводи
 
-### Чотири харвестери
+### Комбайни чотирьох Домів
 
-<p align="center"><img src="docs/media/dusha/poster-harvester-atreides.jpg" width="23%" alt="Жнива Атрідів"> <img src="docs/media/dusha/poster-harvester-harkonnen.jpg" width="23%" alt="Жнива Харконненів"> <img src="docs/media/dusha/poster-harvester-ordos.jpg" width="23%" alt="Жнива Ордосів"> <img src="docs/media/dusha/poster-harvester.jpg" width="23%" alt="Імперський харвестер у чорному й золотому оздобленні"></p>
+<p align="center"><img src="docs/media/dusha/poster-harvester-atreides.jpg" width="23%" alt="Комбайн · Атрейдес"> <img src="docs/media/dusha/poster-harvester-harkonnen.jpg" width="23%" alt="Комбайн · Харконнен"> <img src="docs/media/dusha/poster-harvester-ordos.jpg" width="23%" alt="Комбайн · Ордос"> <img src="docs/media/dusha/poster-harvester.jpg" width="23%" alt="Комбайн · Імператор"></p>
 
-Крилатий збирач Атрідів, гусеничний завод Харконненів, броньований жук Ордосів і чорно-золота машина Імператора з пурпуровими прапорами. Наказ охорони прикриває місце видобутку.
+На виробничій картці шукайте «Комбайн». У команді «Супровід харвестера» йдеться про ту саму машину. На ілюстраціях зліва направо — крилатий комбайн Атрейдесів, гусеничний завод Харконненів, броньований жук Ордосів і чорно-золота машина Імператора.
 
 ### Коли відкриваються нові юніти
 
-**Місії 6–9.** Поліпшіть будівельний двір і відкрийте казарми. Тут з’явиться мінометник. Висилайте розвідника вперед, щоб мінометник міг стріляти по далеких цілях.
+**Місії 6–9.** Поліпшіть будмайданчик і відкрийте казарми. У кампанії «Піхотинець з калаталом» отримує міномет. На постерах це мінометник кожного з чотирьох Домів. Для стрільби на велику відстань висилайте вперед легку піхоту.
 
-<p align="center"><img src="docs/media/collection/016.jpg" width="48%" alt="Мінометник"> <img src="docs/media/collection/017.jpg" width="48%" alt="Мінометник — Бічний ракурс"></p>
+<p align="center"><img src="docs/media/collection/016.jpg" width="23%" alt="Мінометник · Атрейдес"> <img src="docs/media/collection/017.jpg" width="23%" alt="Мінометник · Харконнен"> <img src="docs/media/dusha/mortar-ordos.jpg" width="23%" alt="Мінометник · Ордос"> <img src="docs/media/dusha/mortar-emperor.jpg" width="23%" alt="Мінометник · Імператор"></p>
 
-**Місії 7–9.** Перше поліпшення дослідницького центру відкриває снайпера в казармах. Друге відкриває особливу машину вашого Дому, якщо вистачає технологічного рівня місії. Натисніть на потрібний завод або відкрийте вкладку техніки справа.
+**Місії 7–9.** Виберіть «Дослідницький центр Ікс». Перше поліпшення відкриває снайпера в казармах, друге — особливу машину Дому за достатнього рівня технологій. Натисніть на потрібний завод або відкрийте вкладку техніки праворуч.
 
-<p align="center"><img src="docs/media/collection/032.jpg" width="23%" alt="Роса — Ремонтна машина"> <img src="docs/media/collection/030.jpg" width="23%" alt="Жар — Важкий танк"> <img src="docs/media/collection/034.jpg" width="23%" alt="Марево — Колісний рейдер"> <img src="docs/media/collection/036.jpg" width="23%" alt="Бастіон — Броньований танк"></p>
+<p align="center"><img src="docs/media/collection/032.jpg" width="23%" alt="Роса · Атрейдес"> <img src="docs/media/collection/030.jpg" width="23%" alt="Жар · Харконнен"> <img src="docs/media/collection/034.jpg" width="23%" alt="Марево · Ордос"> <img src="docs/media/collection/036.jpg" width="23%" alt="Бастіон · Імператор"></p>
 
-**Легкий завод** випускає «Росу» Атрідів і «Марево» Ордосів. «Роса» на стоянці ремонтує пошкоджену машину поруч. «Марево» найкраще захищене в русі.
+**Завод легкої техніки** випускає «Росу» Атрейдесів і «Марево» Ордосів. «Роса» на стоянці ремонтує пошкоджену машину поруч. «Марево» отримує менше шкоди в русі.
 
-**Важкий завод** випускає «Жар» Харконненів і «Бастіон» Імператора. Пошкоджений «Жар» прискорює вогонь, а «Бастіон» бере на себе частину шкоди піхоти поруч.
+**Завод важкої техніки** випускає «Жар» Харконненів і «Бастіон» Імператора. Пошкоджений «Жар» прискорює вогонь, а «Бастіон» бере на себе частину шкоди піхоти поруч.
 
 ## Дослідницькі центри й палац
 
-<p align="center"><img src="docs/media/dusha/house-centre-0.jpg" width="48%" alt="Іонний центр Атрідів"> <img src="docs/media/dusha/house-centre-1.jpg" width="48%" alt="Кузня Харконненів"></p>
+<p align="center"><img src="docs/media/dusha/house-centre-0.jpg" width="48%" alt="Дослідницький центр Ікс · Атрейдес"> <img src="docs/media/dusha/house-centre-1.jpg" width="48%" alt="Дослідницький центр Ікс · Харконнен"></p>
 
-<p align="center"><img src="docs/media/dusha/house-centre-2.jpg" width="48%" alt="Дослідницький центр Ордосів"> <img src="docs/media/dusha/house-centre-3.jpg" width="48%" alt="Палац Імператора"></p>
+<p align="center"><img src="docs/media/dusha/house-centre-2.jpg" width="48%" alt="Дослідницький центр Ікс · Ордос"> <img src="docs/media/dusha/house-centre-3.jpg" width="48%" alt="Палац Імператора"></p>
 
-Під кільцями Атрідів досліджують захисне поле. Кузня Харконненів готує важкі машини. Ордоси розвивають технології маскування. У сутичці з імперського палацу можна викликати десант сардаукарів.
+Після другого поліпшення центру Атрейдеси можуть замовити до двох гренадерів, Харконнени — до чотирьох сардаукарів, Ордоси — до двох рейдерів-невидимок. На четвертій ілюстрації — Палац Імператора. У сутичці з нього можна викликати десант сардаукарів.
 
 <a id="orders"></a>
 ## Бій і командування
 
-**Оборона периметра.** В одиночній грі виділіть бійців і клацніть правою кнопкою по своєму харвестеру. Невеликий загін стане поруч. Від 10 бійців охорона займає дві протилежні сторони, від 20 — чотири, понад 40 — шість. Біля скель групи шукають вільні місця.
+**Оборона периметра.** В одиночній грі виділіть бійців і клацніть правою кнопкою по своєму комбайну. Невеликий загін стане поруч. Від 10 бійців охорона займає дві протилежні сторони, від 20 — чотири, понад 40 — шість. Біля скель групи шукають вільні місця.
 
-**Керування.** У сучасній схемі <kbd>Ctrl</kbd> + <kbd>A</kbd> збирає бойові сили без інженерів. <kbd>Z</kbd> і <kbd>X</kbd> змінюють масштаб. Натисніть на казарму або завод, щоб замовити підрозділ. Праву панель і журнал бою можна згорнути.
+**Керування.** У сучасній схемі <kbd>Ctrl</kbd> + <kbd>A</kbd> збирає бойові сили без інженерів. <kbd>Z</kbd> і <kbd>X</kbd> змінюють масштаб. Натисніть на казарми або завод, щоб замовити підрозділ. Праву панель і журнал бою можна згорнути.
 
 <p align="center"><img src="docs/media/collection/090.jpg" width="48%" alt="Ремонт під вогнем"> <img src="docs/media/collection/094.jpg" width="48%" alt="Порятунок харвестера"></p>
 
@@ -107,17 +109,17 @@
 <details>
 <summary><b>Піхота, інженери й диверсанти</b></summary>
 
-**Розвідка та штурм.** Розвідник знаходить цілі, важка піхота зустрічає бронетехніку, а гренадер розбиває щільні групи ворога.
+**Піхота.** Снайпер прикриває загін здалеку, легка піхота веде вогонь із гвинтівок, гренадер атакує щільні групи. Проти бронетехніки в казармах обирайте «Ракетник».
 
-<p align="center"><img src="docs/media/collection/020.jpg" width="32%" alt="Розвідник"> <img src="docs/media/collection/021.jpg" width="32%" alt="Важкий піхотинець"> <img src="docs/media/collection/014.jpg" width="32%" alt="Гренадер"></p>
+<p align="center"><img src="docs/media/collection/020.jpg" width="32%" alt="Снайпер"> <img src="docs/media/collection/021.jpg" width="32%" alt="Легка піхота"> <img src="docs/media/collection/014.jpg" width="32%" alt="Гренадер"></p>
 
-**Захоплення й підрив.** Інженер може забрати покинуту техніку. Диверсант шукає шлях до ворожої будівлі. Фримен діє із засідки.
+**Захоплення й підрив.** Інженер може забрати покинуту техніку. Диверсант пробирається до ворожої будівлі. Фримени діють із засідки.
 
-<p align="center"><img src="docs/media/collection/028.jpg" width="32%" alt="Інженер"> <img src="docs/media/collection/024.jpg" width="32%" alt="Диверсант"> <img src="docs/media/collection/026.jpg" width="32%" alt="Фримен"></p>
+<p align="center"><img src="docs/media/collection/028.jpg" width="32%" alt="Інженер"> <img src="docs/media/collection/024.jpg" width="32%" alt="Диверсант"> <img src="docs/media/collection/026.jpg" width="32%" alt="Фримени"></p>
 
-**Сардаукари.** Два образи імперської гвардії. Поруч — мінометник перед пострілом і рання концепція прихованого рейдера.
+**Сардаукар і спеціалісти.** Два образи сардаукара, мінометник перед пострілом і диверсант Ордосів під прикриттям піску.
 
-<p align="center"><img src="docs/media/collection/015.jpg" width="23%" alt="Сардаукар"> <img src="docs/media/collection/025.jpg" width="23%" alt="Сардаукар — серія 45"> <img src="docs/media/collection/027.jpg" width="23%" alt="Мінометник — серія 45"> <img src="docs/media/collection/023.jpg" width="23%" alt="Прихований рейдер"></p>
+<p align="center"><img src="docs/media/collection/015.jpg" width="23%" alt="Сардаукар"> <img src="docs/media/collection/025.jpg" width="23%" alt="Сардаукар"> <img src="docs/media/collection/027.jpg" width="23%" alt="Мінометник"> <img src="docs/media/collection/023.jpg" width="23%" alt="Диверсант · Ордос"></p>
 
 <p align="center"><img src="docs/media/collection/078.jpg" width="32%" alt="Нічний залп мінометів"> <img src="docs/media/collection/079.jpg" width="32%" alt="Шолом сардаукара"> <img src="docs/media/collection/091.jpg" width="32%" alt="Засідка фримена"></p>
 
@@ -126,9 +128,9 @@
 <details>
 <summary><b>Танки чотирьох Домів і вогнева підтримка</b></summary>
 
-**Бойові танки.** Від синьої броні Атрідів до позолоти імперської броні.
+**Бойовий танк.** Чотири художні варіанти броні. У кампанії Імператор використовує бойовий танк Харконненів.
 
-<p align="center"><img src="docs/media/collection/039.jpg" width="23%" alt="Танк Атрідів"> <img src="docs/media/collection/040.jpg" width="23%" alt="Танк Харконненів"> <img src="docs/media/collection/041.jpg" width="23%" alt="Танк Ордосів"> <img src="docs/media/collection/042.jpg" width="23%" alt="Імперський танк"></p>
+<p align="center"><img src="docs/media/collection/039.jpg" width="23%" alt="Бойовий танк · Атрейдес"> <img src="docs/media/collection/040.jpg" width="23%" alt="Бойовий танк · Харконнен"> <img src="docs/media/collection/041.jpg" width="23%" alt="Бойовий танк · Ордос"> <img src="docs/media/collection/042.jpg" width="23%" alt="Бойовий танк · Імператор"></p>
 
 **Вогнева підтримка.** Облоговий танк дістає наземні цілі з відстані. Ракетний танк прикриває колону з тилу.
 
@@ -141,13 +143,13 @@
 <details>
 <summary><b>Рейдери, транспортники та авіація</b></summary>
 
-**Швидкі машини.** Трайк розвідує шлях, квад супроводжує колону, а рейдер може зайти з флангу.
+**Швидкі машини.** Трайк розвідує шлях, квадроцикл супроводжує колону, а рейдер-невидимка Ордосів заходить із флангу. У дослідженнях його підписано «Прихований рейдер».
 
-<p align="center"><img src="docs/media/collection/045.jpg" width="32%" alt="Трайк Ордосів"> <img src="docs/media/collection/046.jpg" width="32%" alt="Квад Атрідів"> <img src="docs/media/collection/038.jpg" width="32%" alt="Тінь Ордосів"></p>
+<p align="center"><img src="docs/media/collection/045.jpg" width="32%" alt="Трайк"> <img src="docs/media/collection/046.jpg" width="32%" alt="Квадроцикл"> <img src="docs/media/collection/038.jpg" width="32%" alt="Рейдер-невидимка · Ордос"></p>
 
-**У повітрі.** Транспортник підбирає техніку. Орнітоптери проходять над ціллю ударною групою.
+**У повітрі.** На перших двох ілюстраціях транспортник переносить техніку. На третій — орнітоптер. Щоб викликати орнітоптери, виберіть «Авіаудар».
 
-<p align="center"><img src="docs/media/collection/037.jpg" width="32%" alt="Транспортник"> <img src="docs/media/collection/048.jpg" width="32%" alt="Транспортник — серія 45"> <img src="docs/media/collection/047.jpg" width="32%" alt="Орнітоптер"></p>
+<p align="center"><img src="docs/media/collection/037.jpg" width="32%" alt="Транспортник"> <img src="docs/media/collection/048.jpg" width="32%" alt="Транспортник"> <img src="docs/media/collection/047.jpg" width="32%" alt="Орнітоптер"></p>
 
 <p align="center"><img src="docs/media/collection/080.jpg" width="48%" alt="У хвості колони"> <img src="docs/media/collection/095.jpg" width="48%" alt="Повітряний бій"></p>
 
@@ -158,28 +160,28 @@
 
 Ранні художні варіанти «Роси», «Жару», «Марева» та «Бастіону». На полі бою це ті самі чотири підрозділи з розділу про заводи.
 
-<p align="center"><img src="docs/media/collection/031.jpg" width="23%" alt="Роса"> <img src="docs/media/collection/029.jpg" width="23%" alt="Жар"> <img src="docs/media/collection/033.jpg" width="23%" alt="Марево"> <img src="docs/media/collection/035.jpg" width="23%" alt="Бастіон"></p>
+<p align="center"><img src="docs/media/collection/031.jpg" width="23%" alt="Роса · Атрейдес"> <img src="docs/media/collection/029.jpg" width="23%" alt="Жар · Харконнен"> <img src="docs/media/collection/033.jpg" width="23%" alt="Марево · Ордос"> <img src="docs/media/collection/035.jpg" width="23%" alt="Бастіон · Імператор"></p>
 
 </details>
 
 <details>
 <summary><b>Будівництво бази та промисловість</b></summary>
 
-**Від енергії до оборони.** Вітрові пастки живлять базу. Переробний завод приймає спайс. Казарми й заводи поповнюють військо.
+**Від енергії до оборони.** Вітрова пастка живить базу, завод прянощів приймає вантаж комбайна, казарми готують піхоту. Нижче — завод важкої техніки, ракетна вежа й космопорт.
 
-<p align="center"><img src="docs/media/collection/060.jpg" width="32%" alt="Вітрові пастки"> <img src="docs/media/collection/059.jpg" width="32%" alt="Переробка спайсу"> <img src="docs/media/collection/063.jpg" width="32%" alt="Казарми"></p>
+<p align="center"><img src="docs/media/collection/060.jpg" width="32%" alt="Вітрова пастка"> <img src="docs/media/collection/059.jpg" width="32%" alt="Завод прянощів"> <img src="docs/media/collection/063.jpg" width="32%" alt="Казарми"></p>
 
-<p align="center"><img src="docs/media/collection/058.jpg" width="32%" alt="Завод важкої техніки"> <img src="docs/media/collection/061.jpg" width="32%" alt="Ракетна вежа"> <img src="docs/media/collection/062.jpg" width="32%" alt="Стартовий майданчик"></p>
+<p align="center"><img src="docs/media/collection/058.jpg" width="32%" alt="Завод важкої техніки"> <img src="docs/media/collection/061.jpg" width="32%" alt="Ракетна вежа"> <img src="docs/media/collection/062.jpg" width="32%" alt="Космопорт"></p>
 
-**Архітектура Домів.** Атріди, Харконнени, Ордоси та імперський палац у двох серіях постерів.
+**Архітектура Домів.** У кожному ряду — Дослідницький центр Ікс для трьох Домів і Палац Імператора.
 
-<p align="center"><img src="docs/media/collection/049.jpg" width="23%" alt="Центр Атрідів"> <img src="docs/media/collection/050.jpg" width="23%" alt="Центр Харконненів"> <img src="docs/media/collection/051.jpg" width="23%" alt="Центр Ордосів"> <img src="docs/media/collection/052.jpg" width="23%" alt="Імперський палац"></p>
+<p align="center"><img src="docs/media/collection/049.jpg" width="23%" alt="Дослідницький центр Ікс · Атрейдес"> <img src="docs/media/collection/050.jpg" width="23%" alt="Дослідницький центр Ікс · Харконнен"> <img src="docs/media/collection/051.jpg" width="23%" alt="Дослідницький центр Ікс · Ордос"> <img src="docs/media/collection/052.jpg" width="23%" alt="Палац Імператора · Імператор"></p>
 
-<p align="center"><img src="docs/media/collection/055.jpg" width="23%" alt="Центр Атрідів — серія 45"> <img src="docs/media/collection/056.jpg" width="23%" alt="Кузня Харконненів"> <img src="docs/media/collection/057.jpg" width="23%" alt="Центр Ордосів — серія 45"> <img src="docs/media/collection/054.jpg" width="23%" alt="Імперський палац — серія 45"></p>
+<p align="center"><img src="docs/media/collection/055.jpg" width="23%" alt="Дослідницький центр Ікс · Атрейдес"> <img src="docs/media/collection/056.jpg" width="23%" alt="Дослідницький центр Ікс · Харконнен"> <img src="docs/media/collection/057.jpg" width="23%" alt="Дослідницький центр Ікс · Ордос"> <img src="docs/media/collection/054.jpg" width="23%" alt="Палац Імператора · Імператор"></p>
 
-<p align="center"><img src="docs/media/collection/085.jpg" width="48%" alt="Іонний центр Атрідів"> <img src="docs/media/collection/086.jpg" width="48%" alt="Ливарня Харконненів"></p>
+<p align="center"><img src="docs/media/collection/085.jpg" width="48%" alt="Дослідницький центр Ікс · Атрейдес"> <img src="docs/media/collection/086.jpg" width="48%" alt="Дослідницький центр Ікс · Харконнен"></p>
 
-<p align="center"><img src="docs/media/collection/087.jpg" width="48%" alt="Таємний центр Ордосів"> <img src="docs/media/collection/088.jpg" width="48%" alt="Шлях до палацу"></p>
+<p align="center"><img src="docs/media/collection/087.jpg" width="48%" alt="Дослідницький центр Ікс · Ордос"> <img src="docs/media/collection/088.jpg" width="48%" alt="Палац Імператора"></p>
 
 </details>
 
@@ -190,7 +192,7 @@
 
 <p align="center"><img src="docs/media/collection/006.jpg" width="48%" alt="Нічна зміна"> <img src="docs/media/collection/007.jpg" width="48%" alt="Чотири Доми"></p>
 
-<p align="center"><img src="docs/media/collection/069.jpg" width="32%" alt="Туман війни"> <img src="docs/media/collection/070.jpg" width="32%" alt="Туман війни — Фронтальна атака"> <img src="docs/media/collection/071.jpg" width="32%" alt="Туман війни — Танк у завісі"></p>
+<p align="center"><img src="docs/media/collection/069.jpg" width="32%" alt="Туман війни"> <img src="docs/media/collection/070.jpg" width="32%" alt="Туман війни"> <img src="docs/media/collection/071.jpg" width="32%" alt="Туман війни"></p>
 
 <p align="center"><img src="docs/media/collection/077.jpg" width="48%" alt="Облога на світанку"> <img src="docs/media/collection/093.jpg" width="48%" alt="Командний бункер"></p>
 
@@ -199,15 +201,15 @@
 <details>
 <summary><b>Люди пустелі й імперський двір</b></summary>
 
-Караван, дозор і покинутий збирач спайсу. За межами бази кожна крапля води має ціну.
+Караван, дозор і покинутий комбайн. За межами бази кожна крапля води має ціну.
 
 <p align="center"><img src="docs/media/collection/117.jpg" width="48%" alt="Караван на гребені"> <img src="docs/media/collection/118.jpg" width="48%" alt="Під двома місяцями"></p>
 
-<p align="center"><img src="docs/media/collection/119.jpg" width="48%" alt="Збирачка води"> <img src="docs/media/collection/123.jpg" width="48%" alt="Покинутий харвестер"></p>
+<p align="center"><img src="docs/media/collection/119.jpg" width="48%" alt="Збирачка води"> <img src="docs/media/collection/123.jpg" width="48%" alt="Покинутий комбайн"></p>
 
 <p align="center"><img src="docs/media/collection/124.jpg" width="48%" alt="Дозор на світанку"> <img src="docs/media/collection/125.jpg" width="48%" alt="Коло смолоскипів"></p>
 
-<p align="center"><img src="docs/media/collection/126.jpg" width="48%" alt="Підземне озеро"> <img src="docs/media/collection/181.jpg" width="48%" alt="Перший паросток"></p>
+<p align="center"><img src="docs/media/collection/126.jpg" width="99%" alt="Підземне озеро"></p>
 
 <p align="center"><img src="docs/media/collection/178.jpg" width="48%" alt="Прощання з воїном"> <img src="docs/media/collection/180.jpg" width="48%" alt="Імперський двір"></p>
 
@@ -224,11 +226,23 @@
 
 <p align="center"><img src="docs/media/3d-dusk.jpg" width="99%" alt="Кадр гри. Сутінки у 3D від команди OpenD2K"></p>
 
-**Кадри гри.** Щит, наліт, торнадо і туман війни.
+**Кадри гри. Рука Смерті.** Ракета наближається до бази. Праворуч — вибух у тій самій точці.
 
-<p align="center"><img src="docs/media/dusha/game-ion.jpg" width="48%" alt="Кадр гри. Іонний щит"> <img src="docs/media/dusha/game-raid.jpg" width="48%" alt="Кадр гри. Наліт"></p>
+<p align="center"><img src="docs/media/dusha/game-death-incoming.jpg" width="48%" alt="Кадр гри. Рука Смерті перед влучанням"> <img src="docs/media/dusha/game-death-blast.jpg" width="48%" alt="Кадр гри. Рука Смерті в момент вибуху"></p>
 
-<p align="center"><img src="docs/media/dusha/game-tornado.jpg" width="48%" alt="Кадр гри. Торнадо"> <img src="docs/media/dusha/game-fog-before-after.jpg" width="48%" alt="Кадр гри. Межа видимості"></p>
+**Кадри гри. Авіаудар.** Орнітоптери заходять на ціль. Синій промінь супроводжує удар уздовж позначеної смуги.
+
+<p align="center"><img src="docs/media/dusha/game-raid-approach.jpg" width="48%" alt="Кадр гри. Захід на ціль"> <img src="docs/media/dusha/game-raid-beam.jpg" width="48%" alt="Кадр гри. Авіаудар із променем"></p>
+
+**Кадри гри. Іоносфера.** Зліва видно попередження про удар, справа — спалахи під куполом над базою Атрейдесів.
+
+<p align="center"><img src="docs/media/dusha/game-shield-a.jpg" width="48%" alt="Кадр гри. Іоносфера над базою"> <img src="docs/media/dusha/game-shield-b.jpg" width="48%" alt="Кадр гри. Іоносфера під ударом"></p>
+
+**Кадри гри. Торнадо й туман війни.** Ліворуч торнадо підхоплює техніку й піхоту. Праворуч — блискавка на межі видимості.
+
+<p align="center"><img src="docs/media/dusha/game-storm.jpg" width="48%" alt="Кадр гри. Торнадо"> <img src="docs/media/dusha/game-fog.jpg" width="48%" alt="Кадр гри. Туман війни над полем прянощів"></p>
+
+*Кадри записано в локальній 3D-збірці з увімкненими додатковими ефектами. Для ударів використано тестові збереження та демонстраційний режим гри.*
 
 **Кадри гри.** Мінометник, казарми, облога і пожежі.
 
