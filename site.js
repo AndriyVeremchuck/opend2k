@@ -1,9 +1,9 @@
 const $=s=>document.querySelector(s)
-// The original is kept in КАРТИНКИ. Use its stable artwork number for the gallery split.
+// Keep the game menu first in both the grid and the full-screen sequence.
 const menuShot=gallery.findIndex(p=>p.id==='128')
 if(menuShot!==-1){
   const [item]=gallery.splice(menuShot,1)
-  shots.push({...item,title:'Вибір Дому',cat:'Меню гри'})
+  shots.unshift({...item,title:'Вибір Дому',cat:'Меню гри'})
 }
 const teams=[
  ['atreides','Атрейдеси','#82caff','Срібний орел','Атрейдеси прийшли на Арракіс із водного Каладана. Союз із фрименами дає їм провідників у пустелі. Орнітоптери б’ють із повітря, а звуковий танк пробиває стрій ворога.'],
