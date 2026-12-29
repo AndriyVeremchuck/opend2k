@@ -17,7 +17,9 @@
  }
  pl.onclick=$('.now').onclick=()=>expand(list.hidden)
  $('#fold').onclick=()=>{expand(false);pl.focus({preventScroll:true})}
- document.addEventListener('pointerdown',e=>{if(!deck.contains(e.target))expand(false)})
+ document.addEventListener('pointerdown',e=>{if(!deck.contains(e.target)&&!toTop.contains(e.target))expand(false)})
+ // Keep the arrow under the pointer until the tap completes.
+ toTop.addEventListener("click",()=>expand(false))
  document.addEventListener('keydown',e=>{
    if(e.key==='Escape'&&!list.hidden){e.preventDefault();expand(false);pl.focus({preventScroll:true})}
  })

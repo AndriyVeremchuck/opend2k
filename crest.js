@@ -1,4 +1,4 @@
-// A shallow relief from the menu atlas. GGX highlights are evaluated in linear light.
+// A sculpted relief from the menu atlas. GGX highlights are evaluated in linear light.
 function drawCrest(h){
  const canvas=document.querySelector('#crest canvas'),image=new Image()
  let measure,stopped=false,frame,release=()=>{},x=0,y=0
@@ -93,9 +93,37 @@ function drawCrest(h){
    gl.attachShader(program,obj)
    gl.deleteShader(obj)
   }
+  // Raised forms in the atlas, specified by centre, two radii (pixels) and
+  // height (model units). Negative heights recess the sockets under the brow.
+  const forms=[
+    // Eagle: breast, head, hooked beak and the two shoulders.
+    [[220,348,70,112,.072],[207,282,74,51,.082],[170,282,40,25,.032],
+     [143,359,82,59,.033],[297,359,82,59,.033]],
+    // Ram: skull, bridge of the nose, muzzle and curled horns.
+    [[1036,338,90,115,.078],[1036,378,43,99,.047],[1036,419,44,44,.042],
+     [960,263,84,65,.068],[1112,263,84,65,.068],
+     [901,384,60,78,.047],[1171,384,60,78,.047]],
+    // Cobra: hood, forehead, projecting snout, neck and front coil.
+    [[666,303,114,95,.052],[579,271,89,53,.083],[540,288,45,31,.035],
+     [636,361,60,126,.058],[604,479,118,49,.049]],
+    // Lion: mane, face, muzzle, cheekbones and eye sockets.
+    [[1450,349,125,143,.047],[1450,325,91,88,.066],[1450,347,48,52,.057],
+     [1417,357,39,42,.023],[1483,357,39,42,.023],
+     [1424,311,26,19,-.014],[1476,311,26,19,-.014]]
+  ][h]
+  const profile=forms.map(([x,y,rx,ry,z])=>
+    `raiseForm(xy,vec2(${x-cx}.,${cy-y}.),vec2(${rx}.,${ry}.),${z},height,slope);`
+  ).join('\n')
   try{
    shader(gl.VERTEX_SHADER,`
    out vec2 uv;out vec3 pos;out vec2 slope;
+   // The height and its derivative vanish together at each ellipse boundary.
+   void raiseForm(vec2 p,vec2 center,vec2 radii,float amount,inout float z,inout vec2 normalXY){
+    vec2 local=(p*256.-center)/radii;
+    float w=max(1.-dot(local,local),0.);
+    z+=amount*w*w;
+    normalXY+=1024.*amount*w*local/radii;
+   }
    void main(){
     int k=gl_VertexID%6,cell=gl_VertexID/6;
     uv=(vec2(cell%96,cell/96)+vec2(k==1||k==2||k==4?1.:0.,k==2||k==4||k==5?1.:0.))/96.;
@@ -109,7 +137,9 @@ function drawCrest(h){
     float dome=crown*(1.-r2)*(1.-taper*r2);
     slope=2.*crown*(1.+taper-2.*taper*r2)*xy;
     float relief=.03224*smoothstep(.025,.52,dot(c,vec3(.3,.6,.1)));
-    pos=rotation*vec3(xy,dome+relief);
+    float height=dome+relief;
+    ${profile}
+    pos=rotation*vec3(xy,height);
     gl_Position=vec4(pos.xy*zoom/1.74,-pos.z*.54,1.-.25*pos.z);
    }`)
    shader(gl.FRAGMENT_SHADER,`

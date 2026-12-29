@@ -39,17 +39,34 @@ function render(){
   if(!movie){
     const hint=document.createElement('span')
     hint.className='space-hint'
-    hint.hidden=window.scrollY>0
     hint.textContent='-= PLEASE PRESS SPACE KEY =-'
     $('main > .hero').append(hint)
   }
+  syncScrollControls()
 }
-$('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
+const toTop=$('#to-top')
+toTop.onclick=$('#up').onclick=e=>{
+  e.preventDefault()
+  $('nav [aria-current]').focus({preventScroll:true})
+  const still=matchMedia('(prefers-reduced-motion: reduce)').matches
+  window.scrollTo({top:0,behavior:still?'instant':'smooth'})
+}
+// Keep the arrow clear of the expanded playlist, even after rotating a phone.
+new ResizeObserver(([entry])=>{
+  toTop.style.setProperty('--deck-height',entry.contentRect.height+'px')
+}).observe($('#player'))
 function setHintHidden(hidden){
   const hint=$('.space-hint')
   if(hint&&hint.hidden!==hidden)hint.hidden=hidden
 }
-window.addEventListener('scroll',()=>setHintHidden(window.scrollY>0),{passive:true})
+function syncScrollControls(){
+  const scrolled=window.scrollY>0
+  setHintHidden(scrolled)
+  const hide=!scrolled||$('main').hidden
+  if(toTop.hidden!==hide)toTop.hidden=hide
+}
+window.addEventListener('scroll',syncScrollControls,{passive:true})
+window.addEventListener('pageshow',syncScrollControls)
 window.addEventListener('keydown',e=>{
   if(e.code==='Space'||e.key===' ')setHintHidden(true)
 })
@@ -142,7 +159,7 @@ function house(h){
       <div class="grid">${items.map(x=>card(x,i===17,i===13)).join('')}</div>
     </section>`
   }
-  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><button class="cta">До споруд　 ↓</button></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
+  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
   <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2><p class="model-tip">Натисніть картку, щоб роздивитися ілюстрацію та 3D-модель. Перетягуйте модель, щоб повернути її.</p>
   <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
   <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>
@@ -153,7 +170,6 @@ function house(h){
     target.scrollIntoView()
     target.querySelector('.series').focus({preventScroll:true})
   })
-  $('.cta').onclick=()=>$('.book').scrollIntoView()
   pauseCrest=drawCrest(h)
 }
 
