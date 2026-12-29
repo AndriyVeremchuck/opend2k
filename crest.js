@@ -36,8 +36,8 @@ function drawCrest(h){
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
-  const minZoom=143,maxZoom=186
-  let zoom=minZoom,scale=minZoom/100
+  const startZoom=172,maxZoom=186
+  let zoom=startZoom,scale=startZoom/100
   // Only constrain the projected disk when it reaches a layout boundary.
   function fit(){
     if(!button.isConnected)return
@@ -49,33 +49,32 @@ function drawCrest(h){
     const half=Math.min(center-hero.left,hero.right-center,mid-hero.top,
       stacked?lead.top-mid:Math.min(center-lead.right,hero.bottom-mid-54))
     // Include perspective at full tilt and a small margin for the feathered rim.
-    const limit=(half-3)*100*512/(r.width*(radius+8)*1.06)
+    const limit=(half-3)*100*512/(r.width*(radius+8)*1.035)
     button.style.setProperty('--edge-fit',Math.max(0,Math.min(1,limit/zoom)))
   }
   function changeZoom(value){
-    zoom=Math.min(maxZoom,Math.max(minZoom,value))
+    zoom=Math.min(maxZoom,Math.max(startZoom,value))
     button.dataset.zoom=zoom
     fit()
     button.style.setProperty('--crest-scale',zoom/100)
     const flat=button.querySelector('img')
     if(flat)flat.style.transform='scale('+zoom/100+')'
   }
-  changeZoom(minZoom)
+  changeZoom(startZoom)
   measure=new ResizeObserver(fit)
   measure.observe(button)
   measure.observe(button.closest(".hero"))
   button.addEventListener('wheel',e=>{
-    if(!e.deltaY||e.ctrlKey||e.metaKey)return
-    const sign=Math.sign(e.deltaY)
-    if(zoom===maxZoom&&sign<0||zoom===minZoom&&sign>0)return
+    // Downward wheel events always belong to the page, even after zooming in.
+    if(e.deltaY>=0||window.scrollY>0||e.ctrlKey||e.metaKey||zoom===maxZoom)return
     e.preventDefault()
-    changeZoom(zoom-sign*(e.deltaMode===0&&Math.abs(e.deltaY)<30?1:5))
+    changeZoom(zoom+(e.deltaMode===0&&-e.deltaY<30?1:5))
   },{passive:false})
   button.addEventListener('keydown',e=>{
-    if(!e.ctrlKey&&!e.metaKey&&['+','=','-'].includes(e.key)){
-      e.preventDefault();changeZoom(zoom+(e.key==='-'?-5:5));return
+    if(!e.ctrlKey&&!e.metaKey&&['+','='].includes(e.key)){
+      e.preventDefault();changeZoom(zoom+5);return
     }
-    if(e.key==='Home'){e.preventDefault();changeZoom(minZoom)}
+    if(e.key==='Home'){e.preventDefault();changeZoom(startZoom)}
   })
   const gl=canvas.getContext('webgl2',{alpha:true,antialias:true})
   function fallback(){
@@ -96,19 +95,25 @@ function drawCrest(h){
   }
   try{
    shader(gl.VERTEX_SHADER,`
-   out vec2 uv;out vec3 pos;
+   out vec2 uv;out vec3 pos;out vec2 slope;
    void main(){
     int k=gl_VertexID%6,cell=gl_VertexID/6;
     uv=(vec2(cell%96,cell/96)+vec2(k==1||k==2||k==4?1.:0.,k==2||k==4||k==5?1.:0.))/96.;
     // Low-frequency relief keeps enamel edges continuous at steep angles.
     vec3 c=textureLod(paint,uv,3.9).rgb;
     vec2 xy=(uv-.5)*vec2(2.,-2.);
-    float z=.104*max(0.,1.-dot(xy,xy))+.026*smoothstep(.025,.52,dot(c,vec3(.3,.6,.1)));
-    pos=rotation*vec3(xy,z*1.24);
+    // Raise the centre while keeping the feathered rim close to its old depth.
+    // The negative height gradient gives the lighting the same curved profile.
+    const float crown=.174, taper=.45;
+    float r2=min(dot(xy,xy),1.);
+    float dome=crown*(1.-r2)*(1.-taper*r2);
+    slope=2.*crown*(1.+taper-2.*taper*r2)*xy;
+    float relief=.03224*smoothstep(.025,.52,dot(c,vec3(.3,.6,.1)));
+    pos=rotation*vec3(xy,dome+relief);
     gl_Position=vec4(pos.xy*zoom/1.74,-pos.z*.54,1.-.25*pos.z);
    }`)
    shader(gl.FRAGMENT_SHADER,`
-   in vec2 uv;in vec3 pos;out vec4 color;
+   in vec2 uv;in vec3 pos;in vec2 slope;out vec4 color;
    float heightAt(vec2 p){return dot(texture(paint,p).rgb,vec3(.299,.587,.114));}
    void main(){
     vec3 c=texture(paint,uv).rgb;
@@ -117,7 +122,7 @@ function drawCrest(h){
     float m=smoothstep(.15,.42,max(c.r,max(c.g,c.b)));
     vec2 d=vec2(.004,0.);
     vec2 grad=vec2(heightAt(uv-d)-heightAt(uv+d),heightAt(uv+d.yx)-heightAt(uv-d.yx));
-    vec3 N=normalize(rotation*vec3(grad*1.42+(uv-.5)*vec2(.78,-.78),1.));
+    vec3 N=normalize(rotation*vec3(grad*1.42+slope,1.));
     vec3 L=normalize(vec3(.55+.54*sin(phase),.45+.28*cos(phase),1.));
     vec3 V=normalize(vec3(-pos.xy,3.333/zoom-pos.z)),H=normalize(L+V);
     float nv=max(dot(N,V),.001),nl=max(dot(N,L),.001),nh=max(dot(N,H),.001);
@@ -163,7 +168,7 @@ function drawCrest(h){
     manual=true
   }
   function reset(){x=y=0;manual=false}
-  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 143%.')
+  button.setAttribute('aria-description','Поворот — мишею або стрілками. Наближення — колесом угору або клавішею +. Колесо вниз прокручує сторінку. Home повертає герб у центр і відновлює '+startZoom+'%.')
   button.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
     drag=[e.clientX,e.clientY];moved=false

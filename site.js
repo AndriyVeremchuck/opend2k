@@ -36,22 +36,23 @@ function render(){
   else if(h<0)home()
   else house(h)
   window.scrollTo(0,0)
+  if(!movie){
+    const hint=document.createElement('span')
+    hint.className='space-hint'
+    hint.hidden=window.scrollY>0
+    hint.textContent='-= PLEASE PRESS SPACE KEY =-'
+    $('main > .hero').append(hint)
+  }
 }
 $('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
-// One hint per page load. Rebuilding the home tab must not revive it.
-let showSpaceHint=true
-function dismissSpaceHint(){
+function setHintHidden(hidden){
   const hint=$('.space-hint')
-  if(!hint)return
-  showSpaceHint=false
-  hint.remove()
-  window.removeEventListener('scroll',onPageScroll)
-  window.removeEventListener('keydown',onSpace)
+  if(hint&&hint.hidden!==hidden)hint.hidden=hidden
 }
-function onPageScroll(){if(window.scrollY>0)dismissSpaceHint()}
-function onSpace(e){if(e.code==='Space'||e.key===' ')dismissSpaceHint()}
-window.addEventListener('scroll',onPageScroll,{passive:true})
-window.addEventListener('keydown',onSpace)
+window.addEventListener('scroll',()=>setHintHidden(window.scrollY>0),{passive:true})
+window.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.key===' ')setHintHidden(true)
+})
 function home(){
   $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
@@ -59,7 +60,6 @@ function home(){
   <div class="hero-actions">
   <button class="trailer"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/><path d="M16 12v16l13-8z"/></svg>Вступний ролик</button></div></div>
   <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
-  ${showSpaceHint?'<span class="space-hint">-= PLEASE PRESS SPACE KEY =-</span>':''}
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
   <div class="filters"></div><div class="grid photos"></div></section>`
