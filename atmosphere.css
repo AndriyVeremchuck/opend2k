@@ -163,3 +163,8 @@ body:has(#cinema:not([hidden])) footer{display:none}
   nav{column-gap:.6rem}
   nav a{font-size:.74rem}
 }
+
+nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;color:#f4dcac}
+.github svg{width:1.4rem;height:1.4rem}
+.github:hover svg,.github:focus-visible svg{filter:drop-shadow(0 0 .32rem #ffc57988)}
+@media(min-width:861px) and (max-width:1120px){nav{gap:1.12rem}}
