@@ -38,7 +38,7 @@ function render(){
 }
 $('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
 function home(){
-  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2000　 /　 DUSHA FORK</div>
+  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK　 /　 З НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
   <div class="hero-actions">
@@ -53,7 +53,7 @@ function fill(){
   const data=group?shots:gallery
   $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:gallery.length}</small></button>`).join('')
   document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;category='Усі';fill()})
-  const cats=['Усі',...new Set(data.map(p=>p.cat))]
+  const cats=['Усі',...new Set(data.map(p=>p.cat).filter(c=>c!=='Битви'))]
   $('.filters').innerHTML=cats.map(c=>`<button aria-pressed="${c===category}">${c}</button>`).join('')
   document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>{category=b.textContent;fill()})
   album=data.filter(p=>category==='Усі'||p.cat===category)
@@ -61,18 +61,23 @@ function fill(){
 }
 const narrow=matchMedia('(max-width:760px)')
 narrow.addEventListener('change',()=>{if($('.photos'))drawRows()})
+function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:760px) 50vw, 25vw'}
 function drawRows(){
   const groups=[]
   for(let i=0;i<album.length;i++){
     const p=album[i],wide=p.w>p.h,limit=(wide?2:4)/(narrow.matches?2:1)
+    if(group && p.id==='128'){
+      groups.push({wide,limit:1,featured:true,items:[{...p,index:i}]})
+      continue
+    }
     let row=groups.at(-1)
-    if(!row||row.wide!==wide||row.items.length>=limit){
+    if(!row||row.featured||row.wide!==wide||row.items.length>=limit){
       row={wide,limit,items:[]};groups.push(row)
     }
     row.items.push({...p,index:i})
   }
-  $('.photos').innerHTML=groups.map(({items,limit})=>{
-    return `<div class="strip" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
+  $('.photos').innerHTML=groups.map(({items,limit,featured})=>{
+    return `<div class="strip${featured?' featured':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
       const team=teams.find((t,i)=>[
         [10,13,14,31,32,39,46,47,49,55,65,81,85],
         [8,29,30,40,50,56,66,86],
@@ -84,7 +89,7 @@ function drawRows(){
       album[p.index].label=name
       const desc=[team?.[1],p.cat].filter(Boolean).join(' · ')
       return `<button class="photo" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">
-        <img src="${p.thumb}" alt="${name}" loading="lazy">
+        <img src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${encodeURI(p.img)}?v=atlas32 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">
         <span><small>${desc}</small><strong>${name}</strong></span></button>`
     }).join('')+'</div>'
   }).join('')
@@ -104,7 +109,7 @@ function house(h){
     const jump=building&&i!==17&&ids.includes(i)?
       (producer?'<button class="go-line" data-jump="17">До будмайданчика <span aria-hidden="true">↑</span></button>':
         `<button class="go-line" data-jump="${i}" aria-label="До серії — ${name}">До серії <span aria-hidden="true">↓</span></button>`):''
-    return `<article><button class="portrait" data-index="${index}"><img loading="lazy" src="${x.img}" alt="${name}"></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
+    return `<article><button class="portrait" title="Відкрити ілюстрацію та 3D-модель" data-index="${index}"><img loading="lazy" src="${x.img}?v=atlas32" alt="${name}"></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
   }
   function row(i,items){
     const label=({17:'Споруди',3:'Піхота',9:'Авіація',13:'Замовлення',16:'Спецдія'})[i]||'Техніка'
@@ -121,7 +126,7 @@ function house(h){
     </section>`
   }
   $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><button class="cta">До споруд　 ↓</button></div><button id="crest" aria-label="Відкрити герб"><canvas aria-label="${totem}"></canvas></button></section>
-  <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2>
+  <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2><p class="model-tip">Натисніть картку, щоб роздивитися ілюстрацію та 3D-модель. Перетягуйте модель, щоб повернути її.</p>
   <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
   <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>
   ${row(17,b.slice(0,17))}<h2>Виробництво</h2>

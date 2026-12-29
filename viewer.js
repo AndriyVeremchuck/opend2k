@@ -7,7 +7,8 @@ function show(step=0){
   const item=sequence[current]
   printFrame.style.setProperty('--accent',item.accent||'inherit')
   printFrame.style.setProperty('--ratio',item.w?item.w/item.h:1)
-  photo.src=item.img
+  window.arrakisView?.(item)
+  photo.src=item.img.startsWith('data:')?item.img:item.img+'?v=atlas32'
   photo.alt=item.label||item.title
   $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt+(item.w?'　 '+item.w+' × '+item.h:'')
   wake()
@@ -27,6 +28,7 @@ function openPhoto(index,button,items=album){
 }
 function closePhoto(){
   if(document.fullscreenElement===document.documentElement)document.exitFullscreen().catch(()=>{})
+  window.arrakisView?.(null)
   dialog.close()
   document.body.append($('#player'))
   caller?.focus({preventScroll:true})
@@ -44,7 +46,7 @@ $('#next').onclick=()=>show(1)
 dialog.oncancel=e=>{e.preventDefault();closePhoto()}
 dialog.addEventListener('mousemove',wake)
 dialog.addEventListener('keydown',e=>{
-  if(e.target.closest('#player')&&e.key!=='Escape')return
+  if(e.target.closest('#player')&&e.key!=='Escape'||e.target.closest('.spin')&&e.key===' ')return
   if(e.key==='Escape'&&!$('#playlist').hidden){e.preventDefault();$('#fold').click();return}
   if(['ArrowRight','ArrowDown',' ','ArrowLeft','ArrowUp','Escape','Home','End'].includes(e.key)){
     e.preventDefault()
@@ -54,7 +56,7 @@ dialog.addEventListener('keydown',e=>{
   }
 })
 dialog.addEventListener('wheel',e=>{
-  if(e.target.closest('#player'))return
+  if(e.target.closest('#player,.hologram'))return
   e.preventDefault()
   if(performance.now()-moveTime<280||Math.abs(e.deltaY)<2)return
   moveTime=performance.now()
