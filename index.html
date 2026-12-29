@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Доми Арракіса, техніка, споруди, ілюстрації та відео українського фанатського проєкту OpenD2K · Dusha Fork."><title>Арракіс · OpenD2K</title><link rel="stylesheet" href="site.css"><link rel="stylesheet" href="atmosphere.css"></head>
+<body>
+<canvas id="wind" aria-hidden="true"></canvas>
+<header><a href="#arrakis" class="brand"><svg viewBox="0 0 62 45" aria-hidden="true"><path fill="currentColor" d="M10 27a21 21 0 1 1 42-1L29 12zM0 38l29-21 33 21-33-12zM7 44l22-13 25 13-25-6z"/></svg><span>OPEN<b>D2K</b><small>DUSHA FORK</small></span></a><nav aria-label="Розділи"></nav></header>
+<main></main>
+<section id="cinema" hidden aria-labelledby="movie-title">
+  <h1 id="movie-title">Облога Арракіса</h1>
+  <div class="projection"><div class="screen">
+    <video controls playsinline preload="none" src="siege.mp4" aria-label="Фоновий ролик OpenD2K"></video>
+    <div id="video-error" hidden>Браузер не відтворив файл. <a href="siege.mp4">Відкрити відео окремо ↗</a></div>
+  </div>
+  </div>
+</section>
+<footer><a href="https://github.com/AndriyVeremchuck/opend2k">OpenD2K · Dusha Fork</a> <a href="https://github.com/AndriyVeremchuck/opend2k/blob/main/MUSIC_CREDITS.md">Музика</a> <a href="#arrakis">Арракіс</a><a href="#top" id="up">Нагору ↑</a></footer>
+<dialog aria-label="Перегляд зображень"><div class="stage"><div class="mount"><div class="print"><img alt="" draggable="false"></div></div><button id="back" aria-label="Попереднє зображення">‹</button><button id="next" aria-label="Наступне зображення">›</button><button id="close" aria-label="Закрити">×</button><div id="caption" aria-live="polite"></div><button id="full" aria-label="Повноекранний режим" title="На весь екран">⛶</button></div></dialog>
+<audio id="audio" preload="metadata"></audio>
+<section id="player" aria-label="Музичний програвач">
+  <div id="playlist" hidden>
+    <div class="pl-top">
+      <strong>Саундтреки</strong><span id="total"></span>
+      <button id="shuffle" aria-pressed="false" aria-label="У випадковому порядку" title="Випадковий порядок"><svg viewBox="0 0 24 24"><path d="M3 6h2c6 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3-1 5-4m4-5c2-3 3-3 5-3h2m-3-3 3 3-3 3"/></svg></button>
+      <button id="repeat" aria-pressed="false" aria-label="Повторювати трек" title="Повторювати трек"><svg viewBox="0 0 24 24"><path d="M4 11V9a4 4 0 0 1 4-4h12m-3-3 3 3-3 3m3 5v2a4 4 0 0 1-4 4H4m3-3-3 3 3 3"/></svg></button>
+      <button id="fold" aria-label="Згорнути плейлист">⌄</button>
+    </div>
+    <div class="tracklist"></div>
+    <div class="pl-volume"><button id="mute" aria-label="Вимкнути звук"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6m3-9q6 6 0 12"/></svg></button>
+    <input type="range" id="volume" min="0" max="100" value="35" aria-label="Гучність"><output id="level">35%</output></div>
+  </div>
+  <div class="deck">
+    <button class="now" aria-controls="playlist" aria-expanded="false"><strong id="song"></strong><small id="record"></small></button>
+    <div class="transport">
+      <button id="prevSong" aria-label="Попередній трек"><svg viewBox="0 0 24 24"><path d="M5 4h2v16H5zm15 0L8 12l12 8z"/></svg></button>
+      <button id="play" aria-label="Відтворити"><svg viewBox="0 0 24 24"><path d="M6 3v18l15-9z"/></svg></button>
+      <button id="nextSong" aria-label="Наступний трек"><svg viewBox="0 0 24 24"><path d="M17 4h2v16h-2zM4 4v16l12-8z"/></svg></button>
+    </div>
+    <div class="stamp"><time id="elapsed">0:00</time> / <time id="duration"></time></div>
+    <button id="pl" aria-label="Плейлист" aria-expanded="false" aria-controls="playlist">PL</button>
+    <input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиція в треку">
+  </div>
+</section>
+<script src="music.js"></script><script src="data.js"></script><script src="crest.js"></script><script src="site.js"></script><script src="viewer.js"></script><script src="player.js"></script><script src="wind.js"></script></body></html>

@@ -1,0 +1,133 @@
+const $=s=>document.querySelector(s)
+// The original is kept in КАРТИНКИ. Use its stable artwork number for the gallery split.
+const menuShot=gallery.findIndex(p=>p.id==='128')
+if(menuShot!==-1){
+  const [item]=gallery.splice(menuShot,1)
+  shots.push({...item,title:'Вибір Дому',cat:'Меню гри'})
+}
+const teams=[
+ ['atreides','Атрейдеси','#82caff','Срібний орел','Атрейдеси прийшли на Арракіс із водного Каладана. Союз із фрименами дає їм провідників у пустелі. Орнітоптери б’ють із повітря, а звуковий танк пробиває стрій ворога.'],
+ ['harkonnen','Харконнени','#ff8270','Бронзовий баран','На Ґ’єді Прайм барон збудував свою владу на важкій промисловості. На Арракісі його заводи випускають броньовані колони. Поки «Спустошувач» ламає оборону, у палаці готують «Руку смерті».'],
+ ['ordos','Ордоси','#64e4b0','Смарагдова кобра','Торговці з крижаної Сигми Драконіс купують перемогу за спайс. Ордоси пускають у тил диверсантів, а «Девіатор» на короткий час повертає ворожі машини проти їхніх власників.'],
+ ['emperor','Імператор','#ffd371','Золотий лев','Імператор Корріно зіштовхнув Доми в боротьбі за спайс. Тепер на карту поставлено сам трон. Сардаукари тримають лінію, а «Бастіон» прикриває піхоту бронею.']
+]
+const tabs=[['arrakis','Арракіс'],teams[0],teams[2],teams[1],teams[3],['video','Відео']]
+const names=['Мала плита','Велика плита','Вітрова пастка','Казарми','Стіна','Переробний завод','Гарматна вежа','Радар','Ракетна вежа','Авіазавод','Завод легкої техніки','Сховище','Завод важкої техніки','Космопорт','Ремонтний цех','Дослідницький центр Ікс','Палац','Будмайданчик']
+const info=['Готує фундамент площею 2 × 2 клітинки.','Вкриває бетоном ділянку 3 × 3.','Перетворює вітер пустелі на енергію для бази.','Готують піхоту й фахівців для підтримки загонів.','Перекриває наземний прохід до бази.','Приймає комбайни та перетворює спайс на кредити.','Обстрілює наземні цілі біля периметра.','Відкриває огляд поля бою на мінікарті.','Прикриває підступи до бази та небо над нею.','Забезпечує повітряну підтримку.','Випускає розвідувальні машини та швидке прикриття.','Збільшує запас ресурсів, який може втримати база.','Випускає танки, комбайни й мобільні будмайданчики.','Приймає замовлення на техніку з орбіти. Ціни й запаси змінюються.','Повертає пошкоджену техніку до строю.','Поліпшення відкривають спеціальну техніку та резерви Дому.','Відкриває особливу дію Дому.','Розгортається з МБМ. Виберіть його або натисніть B, щоб відкрити меню споруд.']
+const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
+const roles=['Стрілець для охорони бази й супроводу колон.','Б’є ракетами по броньованих цілях.','Захоплює ворожі споруди та лікує свою піхоту.','Веде навісний вогонь з-за першої лінії.','Стріляє здалеку. У кампанії доступний один на Дім.','Елітний боєць Імператорської гвардії.','Кидає гранати у скупчення ворогів.','Боєць пустелі, якого викликають із палацу.','Проникає у ворожу будівлю й підриває її.','','Швидко розвідує місцевість.','Заходить у тил і переслідує відступаючих.','Супроводжує колони та полює на техніку.','Збирає спайс і відвозить його на переробку.','Розгортається в будмайданчик на скелі.','Утримує передню лінію під вогнем.','Завдає ракетних ударів здалеку.','Обстрілює укріплення з дистанції.','Тимчасово підпорядковує ворожу техніку.','Пускає звукову хвилю вздовж лінії вогню.','Важка машина для прориву оборони.','Переносить техніку над пустелею.','Авіаудар Атрейдесів. Викликається на ціль.','Ракетний удар із палацу Харконненів.','Підходить до цілі під маскуванням.']
+let album=[],pauseCrest=()=>{},group=0,category='Усі'
+function render(){
+  pauseCrest()
+  pauseCrest=()=>{}
+  const movie=location.hash==='#video'
+  if(!cinema.hidden&&!movie)endFilm()
+  $('main').hidden=movie
+  const h=teams.findIndex(t=>t[0]===location.hash.slice(1)), team=movie?tabs.at(-1):teams[h]||tabs[0]
+  document.documentElement.style.setProperty('--accent',team[2]||'#f5bd71')
+  document.title=team[1]+' · OpenD2K'
+  $('nav').innerHTML=tabs.map(t=>`<a href="#${t[0]}" ${team===t?'aria-current="page"':''}>${t[1]}</a>`).join('')
+  $('nav [aria-current]').scrollIntoView({block:'nearest',inline:'center'})
+  if(movie){$('main').replaceChildren();album=[];watchFilm()}
+  else if(h<0)home()
+  else house(h)
+  window.scrollTo(0,0)
+}
+$('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
+function home(){
+  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2000　 /　 DUSHA FORK</div>
+  <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
+  <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
+  <div class="hero-actions">
+  <button class="trailer"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/><path d="M16 12v16l13-8z"/></svg>Вступний ролик</button></div></div>
+  </section>
+  <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
+  <div class="filters"></div><div class="grid photos"></div></section>`
+  $('.trailer').onclick=()=>{location.hash='video'}
+  fill()
+}
+function fill(){
+  const data=group?shots:gallery
+  $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:gallery.length}</small></button>`).join('')
+  document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;category='Усі';fill()})
+  const cats=['Усі',...new Set(data.map(p=>p.cat))]
+  $('.filters').innerHTML=cats.map(c=>`<button aria-pressed="${c===category}">${c}</button>`).join('')
+  document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>{category=b.textContent;fill()})
+  album=data.filter(p=>category==='Усі'||p.cat===category)
+  drawRows()
+}
+const narrow=matchMedia('(max-width:760px)')
+narrow.addEventListener('change',()=>{if($('.photos'))drawRows()})
+function drawRows(){
+  const groups=[]
+  for(let i=0;i<album.length;i++){
+    const p=album[i],wide=p.w>p.h,limit=(wide?2:4)/(narrow.matches?2:1)
+    let row=groups.at(-1)
+    if(!row||row.wide!==wide||row.items.length>=limit){
+      row={wide,limit,items:[]};groups.push(row)
+    }
+    row.items.push({...p,index:i})
+  }
+  $('.photos').innerHTML=groups.map(({items,limit})=>{
+    return `<div class="strip" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
+      const team=teams.find((t,i)=>[
+        [10,13,14,31,32,39,46,47,49,55,65,81,85],
+        [8,29,30,40,50,56,66,86],
+        [23,24,33,34,38,41,45,51,57,67,87],
+        [15,25,35,36,42,52,54,68,79,88,180]
+      ][i].includes(+p.id)||p.title.startsWith(t[1]+' · '))
+      const name=({'002':'Битва за Арракіс','017':'Мінометник на позиції','025':'Сардаукар у бою','027':'Мінометна обслуга','048':'Підйом вантажу','069':'Туман війни','070':'Фронтальна атака','071':'Танк у завісі','074':'Силуети в тумані','075':'Засідка','076':'Межа видимості'})[p.id]||p.title.replace(/^.*? · /,'').replace('Атрідів','Атрейдесів')
+      album[p.index].accent=team?.[2]
+      album[p.index].label=name
+      const desc=[team?.[1],p.cat].filter(Boolean).join(' · ')
+      return `<button class="photo" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">
+        <img src="${p.thumb}" alt="${name}" loading="lazy">
+        <span><small>${desc}</small><strong>${name}</strong></span></button>`
+    }).join('')+'</div>'
+  }).join('')
+}
+function house(h){
+  album=[]
+  const [,title,,totem,desc]=teams[h],{b,u}=houses[h]
+  const unique=['Роса','Жар','Марево','Бастіон'][h]
+  const power=['На стоянці ремонтує машину поруч.','З пошкодженнями стріляє швидше.','У русі отримує менше шкоди.','Бере на себе частину шкоди піхоті поруч.'][h]
+  const ids=[17,3,10,12,9,...(h===3?[]:[16]),13]
+  function card(x,building=false,market=false,producer=false){
+    let i=x.id,name=building?names[i]:i===9?unique:units[i],text=building?info[i]:i===9?power:roles[i]
+    if(building&&i===16)text=['Викликає загін фрименів.','Запускає ракету «Рука смерті».','Відправляє диверсанта в тил ворога.','У сутичці викликає десант сардаукарів.'][h]
+    let index=album.findIndex(p=>p.img===x.img)
+    if(index===-1)index=album.push({...x,title:title+' · '+name})-1
+    const stats=[[market?'Базова ціна':'Кредити',x.price||'Спецдія'],['Міцність',x.hp],['Енергія',x.power>0?'+'+x.power:x.power],['Огляд',x.sight],['Місткість',x.capacity],['Шкода',x.dmg],['Дальність',x.reach]]
+    const jump=building&&i!==17&&ids.includes(i)?
+      (producer?'<button class="go-line" data-jump="17">До будмайданчика <span aria-hidden="true">↑</span></button>':
+        `<button class="go-line" data-jump="${i}" aria-label="До серії — ${name}">До серії <span aria-hidden="true">↓</span></button>`):''
+    return `<article><button class="portrait" data-index="${index}"><img loading="lazy" src="${x.img}" alt="${name}"></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
+  }
+  function row(i,items){
+    const label=({17:'Споруди',3:'Піхота',9:'Авіація',13:'Замовлення',16:'Спецдія'})[i]||'Техніка'
+    return `<section class="line" id="line${i}" aria-labelledby="group${i}">
+      <div class="series-head">
+        <h3 id="group${i}">${names[i]}<span>${label} · ${items.length}</span></h3>
+        <button class="series" aria-label="Гортати серію — ${names[i]}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM2 6v12M22 6v12"/><path fill="currentColor" stroke="none" d="m10 8 5 4-5 4z"/></svg>
+          Гортати серію
+        </button>
+      </div>
+      <aside>${card(b[i],true,false,true)}</aside>
+      <div class="grid">${items.map(x=>card(x,i===17,i===13)).join('')}</div>
+    </section>`
+  }
+  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><button class="cta">До споруд　 ↓</button></div><button id="crest" aria-label="Відкрити герб"><canvas aria-label="${totem}"></canvas></button></section>
+  <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2>
+  <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
+  <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>
+  ${row(17,b.slice(0,17))}<h2>Виробництво</h2>
+  ${ids.slice(1).map(i=>row(i,u.filter(x=>i===13?x.port:x.prod===i))).join('')}</section>`
+  document.querySelectorAll('[data-jump]').forEach(el=>el.onclick=()=>{
+    const target=$('#line'+el.dataset.jump)
+    target.scrollIntoView()
+    target.querySelector('.series').focus({preventScroll:true})
+  })
+  $('.cta').onclick=()=>$('.book').scrollIntoView()
+  pauseCrest=drawCrest(h)
+}
