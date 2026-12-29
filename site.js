@@ -139,3 +139,8 @@ function house(h){
   $('.cta').onclick=()=>$('.book').scrollIntoView()
   pauseCrest=drawCrest(h)
 }
+
+// Track the real header after font loading, zoom and orientation changes.
+new ResizeObserver(([entry])=>{
+  document.documentElement.style.setProperty('--nav-height',entry.target.offsetHeight+'px')
+}).observe(document.querySelector('header'))

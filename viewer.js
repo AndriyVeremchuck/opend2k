@@ -46,7 +46,7 @@ $('#next').onclick=()=>show(1)
 dialog.oncancel=e=>{e.preventDefault();closePhoto()}
 dialog.addEventListener('mousemove',wake)
 dialog.addEventListener('keydown',e=>{
-  if(e.target.closest('#player')&&e.key!=='Escape'||e.target.closest('.spin')&&e.key===' ')return
+  if(e.target.closest('#player')&&e.key!=='Escape')return
   if(e.key==='Escape'&&!$('#playlist').hidden){e.preventDefault();$('#fold').click();return}
   if(['ArrowRight','ArrowDown',' ','ArrowLeft','ArrowUp','Escape','Home','End'].includes(e.key)){
     e.preventDefault()
