@@ -375,3 +375,11 @@ main > .desert{
 @media(max-width:719px) and (orientation:landscape){
  main > .desert{padding-bottom:calc(var(--player-space) + .75rem)}
 }
+@media(max-width:620px) and (max-height:395px) and (orientation:landscape){
+ header{padding-inline:2vw}
+ header .brand{gap:.3rem}
+ nav{flex-wrap:nowrap;justify-content:flex-start;column-gap:.47rem}
+ .desert{background-size:cover;background-position:60% center;box-shadow:inset 0 0 0 100vh #05091252}
+ .desert .lead{width:100%;text-shadow:0 1px 4px #000}
+ .desert .lead p{line-height:1.16}
+}
