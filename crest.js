@@ -10,6 +10,20 @@ function drawCrest(h){
   tile.width=tile.height=512
   const ctx=tile.getContext('2d')
   ctx.drawImage(image,256-cx,256-cy)
+  // Keep the metal untouched. Tint only the cool nebula in the imperial atlas
+  // before sharing the tile between WebGL, the still image and full screen.
+  if(h===3){
+   const pixels=ctx.getImageData(0,0,512,512),c=pixels.data
+   for(let i=0;i<c.length;i+=4){
+    const blue=c[i+2],mix=Math.min(1,Math.max(0,(blue-c[i+1]-1)/16))
+    if(!mix)continue
+    const light=Math.max(c[i],blue)
+    c[i]+=(light-c[i])*mix
+    c[i+1]+=(light*.64-c[i+1])*mix
+    c[i+2]+=(light*.19-blue)*mix
+   }
+   ctx.putImageData(pixels,0,0)
+  }
   // Feather the original nebula, keeping the metal at the outer tips opaque.
   // The same texture feeds WebGL, the static fallback and the photo viewer.
   const mask=ctx.createRadialGradient(256,256,radius-10,256,256,radius+8)

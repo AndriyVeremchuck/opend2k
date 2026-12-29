@@ -24,6 +24,7 @@ function render(){
   if(!cinema.hidden&&!movie)endFilm()
   $('main').hidden=movie
   const h=teams.findIndex(t=>t[0]===location.hash.slice(1)), team=movie?tabs.at(-1):teams[h]||tabs[0]
+  document.documentElement.dataset.house=String(h)
   document.documentElement.style.setProperty('--accent',team[2]||'#f5bd71')
   document.title=team[1]+' · OpenD2K'
   $('nav').innerHTML=tabs.map(t=>`<a href="#${t[0]}" ${team===t?'aria-current="page"':''}>${t[1]}</a>`).join('')
@@ -38,7 +39,7 @@ function render(){
 }
 $('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
 function home(){
-  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK　 /　 З НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
+  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK </div><div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
   <div class="hero-actions">

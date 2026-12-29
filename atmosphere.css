@@ -224,13 +224,16 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
 /* Keep the complete 140% crest inside the space left by the header and music dock. */
 @media(min-width:761px){
  :root{font-size:clamp(16px,min(1.15vw,2.1dvh),78px)}
- .team{
+ .hero{
   --room:max(12rem,calc(100dvh - var(--nav-height,4.5rem) - var(--player-space) - 2px));
-  min-height:min(48rem,56vw,var(--room));
-  padding-block:clamp(1rem,4dvh,4rem)
+  --panel:calc(min(48rem,56vw,var(--room)) * .7);
+  min-height:max(min(24rem,var(--room)),var(--panel));
+  padding-block:clamp(.5rem,1.6dvh,2rem)
  }
- #crest{left:73%;right:auto;translate:-50% 0;width:min(43.5%,39.6rem,calc(var(--room) * .81))}
- .team h1{font-size:min(5.65rem,6vw,10dvh)}
+ #crest{left:73%;right:auto;translate:-50% 0;width:min(31%,calc(var(--panel) * .81))}
+ .hero h1{font-size:min(4.65rem,5.5vw,8dvh);margin-block:.25rem .65rem}
+ .hero .lead{width:51%}
+ .team .cta{margin-top:1rem}
 }
 @media(min-width:761px) and (max-height:620px){
  nav a{padding-block:.6rem}
@@ -239,11 +242,69 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
  .team h1{font-size:min(5vw,8dvh);margin-block:.2rem .4rem}
  .team p{line-height:1.35;font-size:.94rem}
  .team .cta{margin-top:.55rem;padding-block:.5rem}
- #crest{left:75%;width:min(40%,calc(var(--room) * .81))}
+ #crest{left:75%;width:min(31%,calc(var(--panel) * .81))}
 }
 @media(max-width:760px){
- .team{padding-block:min(3rem,9vw) 1rem}
- #crest{width:min(80vw,37dvh,26.4rem);margin-bottom:min(3rem,9vw)}
+ .hero{min-height:36rem}
+ .team{padding-block:min(2.1rem,6.3vw) 1rem}
+ #crest{width:min(56vw,25.9dvh,18.48rem);margin-bottom:min(2.1rem,6.3vw)}
  .team h1{margin:.2rem 0 .55rem}
  .team .cta{margin-top:.7rem;padding-block:.62rem}
+}
+
+/* Warm umber backing keeps a clear silhouette under the Emperor's gold leaf. */
+:root[data-house="3"]{
+ --halo:#ffc14b;
+ background:#120e09
+}
+:root[data-house="3"] .team{
+ background:radial-gradient(ellipse 40% 75% at 73% 48%,#7a46194a,transparent),
+ radial-gradient(ellipse at 65% 50%,#39220e,transparent 65%),linear-gradient(118deg,#19130e,#0e0906)
+}
+:root[data-house="3"] .series,:root[data-house="3"] .line aside article{
+ background:linear-gradient(135deg,#352410,#19130d 68%,#22180f)
+}
+:root[data-house="3"] .hologram{
+ box-shadow:inset 0 0 0 5px #170e06,inset 0 0 0 6px #ffce7388;
+ background:radial-gradient(ellipse 48% 58% at 51% 39%,#b7803680,transparent),
+ linear-gradient(155deg,#140d07 4%,#47321a 42%,#241609 69%,#100b06)
+}
+:root[data-house="3"] .hologram::before{
+ border-color:#ffda8466;
+ background:radial-gradient(ellipse,#0e0804dc,#37220d88 55%,#e9aa3924 88%)
+}
+:root[data-house="3"] .print,:root[data-house="3"] .print img{background-color:#120d08}
+@media(max-width:760px){
+ :root[data-house="3"] .team{background:radial-gradient(ellipse at 50% 32%,#4a3014,#130d07 64%)}
+}
+
+@font-face{
+ font-family:'Marck Script';src:url('MarckScript-Regular.ttf') format('truetype');
+ font-weight:400;font-style:normal;font-display:swap
+}
+.desert .greeting{
+ display:block;margin-top:.5em;color:#ffda92;
+ font:400 .888rem/1.5 'Marck Script',cursive;letter-spacing:.015em;
+ text-shadow:0 1px 3px #080402,0 0 .75em #efa13330;text-wrap:balance
+}
+.desert .hero-actions{margin-top:.85rem}
+@media(min-width:761px) and (max-width:1120px), (min-width:761px) and (max-height:740px){
+ .desert .lead{width:58%}
+ .desert .lead p{font-size:.94rem;line-height:1.4}
+ .desert .lead p+p{margin-top:.45rem}
+ .desert .hero-actions{margin-top:.45rem}
+}
+@media(min-width:761px) and (max-height:540px){
+ .desert{padding-block:.3rem}
+ .desert .lead{width:72%}
+ .desert .lead p{font-size:.87rem;line-height:1.27}
+ .desert h1{margin:.15rem 0 .35rem}
+ .desert .hero-actions{margin:0}
+ .desert .greeting{margin-top:0}
+}
+@media(max-width:760px){
+ .desert{padding-block:9rem 1rem;align-items:flex-end}
+ .desert h1{margin:.4rem 0 .65rem}
+ .desert .lead p{line-height:1.45}
+ .desert .lead p+p{margin-top:.45rem}
 }
