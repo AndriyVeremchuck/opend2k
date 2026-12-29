@@ -342,18 +342,36 @@ main > .desert{
 }
 .desert .greeting{
  justify-self:end;align-self:end;text-align:right;
- font:400 2.664rem/1.15 'Marck Script',cursive;letter-spacing:.015em;
+ margin-right:calc(max(1.35vw,12px,env(safe-area-inset-right)) - var(--pad));
+ font:400 2.2644rem/1.15 'Marck Script',cursive;letter-spacing:.015em;
  color:#ffdf99;text-shadow:0 .04em .065em #120703,0 .08em .35em #1d0a03,0 0 .8em #efa13340;
  text-wrap:balance
 }
 @media(max-width:1120px){
- .desert .greeting{font-size:min(2.664rem,3.9vw)}
+ .desert .greeting{font-size:min(2.2644rem,3.315vw)}
 }
 @media(max-width:760px) and (orientation:portrait){
  main > .desert{padding-top:clamp(1rem,calc(100dvh - var(--nav-height,9rem) - 31rem),9rem)}
- .desert .greeting{font-size:min(2.664rem,7.2vw);line-height:1.1}
+ .desert .greeting{font-size:min(2.2644rem,6.12vw);line-height:1.1}
 }
 @media(max-height:480px) and (orientation:landscape){
- .desert .greeting{font-size:min(3.7vw,7dvh)}
+ .desert .greeting{font-size:min(3.145vw,5.95dvh)}
 }
 #crest canvas,#crest img{scale:var(--edge-fit,1);transition:scale .18s ease-out}
+
+.space-hint{
+ position:absolute;left:max(1.35vw,12px,env(safe-area-inset-left));bottom:calc(15px + env(safe-area-inset-bottom));
+ font:600 clamp(12px,1.05vw,26px)/1.1 ui-monospace,monospace;
+ letter-spacing:.055em;color:#ffdf99;text-shadow:0 1px 4px #000,0 0 .65em #ffb03f75;
+ pointer-events:none
+}
+@media(max-width:719px){
+ .space-hint{bottom:calc(45px + env(safe-area-inset-bottom))}
+}
+@media(prefers-reduced-motion:no-preference){
+ .space-hint{animation:space-prompt 1.6s ease-in-out infinite}
+}
+@keyframes space-prompt{0%,20%,100%{opacity:1}65%{opacity:.16}}
+@media(max-width:719px) and (orientation:landscape){
+ main > .desert{padding-bottom:calc(var(--player-space) + .75rem)}
+}
