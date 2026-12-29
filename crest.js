@@ -2,14 +2,23 @@
 function drawCrest(h){
  const canvas=document.querySelector('#crest canvas'),image=new Image()
  let stopped=false,frame,release=()=>{},x=0,y=0
- const bounds=[[0,427],[821,1248],[427,821],[1248,1672]][h]
+ // Centre each sigil on its actual metalwork, independently of the menu columns.
+ const [cx,cy,radius]=[[219,368,201],[1036,370,202],[622,374,184],[1450,358,192]][h]
  image.onload=()=>{
   if(stopped)return
   const tile=document.createElement('canvas')
   tile.width=tile.height=512
   const ctx=tile.getContext('2d')
-  const w=bounds[1]-bounds[0],s=512*w/516
-  ctx.drawImage(image,bounds[0],145,w,448,256-s/2,256-224*512/516,s,448*512/516)
+  ctx.drawImage(image,256-cx,256-cy)
+  // Feather the original nebula, keeping the metal at the outer tips opaque.
+  // The same texture feeds WebGL, the static fallback and the photo viewer.
+  const mask=ctx.createRadialGradient(256,256,radius-10,256,256,radius+8)
+  mask.addColorStop(0,'#fff')
+  mask.addColorStop(1,'transparent')
+  ctx.globalCompositeOperation='destination-in'
+  ctx.fillStyle=mask
+  ctx.fillRect(0,0,512,512)
+  ctx.globalCompositeOperation='source-over'
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
@@ -17,6 +26,7 @@ function drawCrest(h){
   function changeZoom(value){
     zoom=Math.min(120,Math.max(80,value))
     button.dataset.zoom=zoom
+    button.style.setProperty('--crest-scale',zoom/100)
     const flat=button.querySelector('img')
     if(flat)flat.style.transform='scale('+zoom/100+')'
   }
@@ -63,7 +73,8 @@ function drawCrest(h){
    float heightAt(vec2 p){return dot(texture(paint,p).rgb,vec3(.299,.587,.114));}
    void main(){
     vec3 c=texture(paint,uv).rgb;
-    if(length(uv-.5)>.469)discard;
+    float edge=texture(paint,uv).a;
+    if(edge<.002)discard;
     float m=smoothstep(.15,.42,max(c.r,max(c.g,c.b)));
     vec2 d=vec2(.004,0.);
     vec2 grad=vec2(heightAt(uv-d)-heightAt(uv+d),heightAt(uv+d.yx)-heightAt(uv-d.yx));
@@ -88,9 +99,8 @@ function drawCrest(h){
         +sky*F0*(.62*fill+.68*rim)+sheen*(.94*F+.075)*vec3(1.,.93,.72));
     // Smoothly roll off the brightest glints, preserving the colour of the enamel.
     lit=min(lit,vec3(.72))+.28*(1.-exp(-max(lit-.72,vec3(0.))/.28));
-    float edge=(1.-smoothstep(.418,.469,length(uv-.5)))*smoothstep(.015,.135,dot(c,vec3(.3,.6,.1)));
-    edge*=1.-smoothstep(.417,.434,abs(uv.y-.5));
-    edge*=1.-smoothstep(.37,.38,abs(uv.x-.5));
+    // Subdue the space background without folding a rectangular cut into the rim.
+    edge*=smoothstep(.012,.175,dot(c,vec3(.3,.6,.1)));
     color=vec4(pow(lit,vec3(1./2.2))*edge,edge);
    }`)
    gl.linkProgram(program)
@@ -114,7 +124,7 @@ function drawCrest(h){
     manual=true
   }
   function reset(){x=y=0;manual=false}
-  button.title='Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 100%.'
+  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 100%.')
   button.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
     drag=[e.clientX,e.clientY];moved=false

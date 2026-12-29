@@ -169,9 +169,26 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
 .github:hover svg,.github:focus-visible svg{filter:drop-shadow(0 0 .32rem #ffc57988)}
 @media(min-width:861px) and (max-width:1120px){nav{gap:1.12rem}}
 /* Paired artwork */
-#crest{width:45.6%;max-width:39.6rem;right:4.2%;isolation:isolate}
-#crest::before{content:"";position:absolute;inset:-22%;pointer-events:none;border-radius:50%;background:radial-gradient(ellipse,transparent 15%,color-mix(in srgb,var(--accent) 45%,transparent) 32%,color-mix(in srgb,var(--accent) 18%,transparent) 45%,transparent 68%);filter:blur(8px)}
-#crest canvas,#crest img{filter:drop-shadow(0 0 15px color-mix(in srgb,var(--accent) 40%,transparent))}
+#crest{width:45.6%;max-width:39.6rem;right:4.2%;isolation:isolate;mix-blend-mode:normal;overflow:visible;--halo:#289aff}
+#crest[data-house="1"]{--halo:#fa301b}
+#crest[data-house="2"]{--halo:#00ea91}
+#crest[data-house="3"]{--halo:#ffb322}
+#crest::before,#crest::after{
+ content:"";position:absolute;inset:-15%;pointer-events:none;border-radius:50%;
+ transform:scale(var(--crest-scale,1));transition:transform .16s ease-out;
+}
+#crest::before{
+ background:radial-gradient(circle closest-side,#050712 25%,color-mix(in srgb,var(--halo) 60%,#090b10) 49%,
+ var(--halo) 55%,color-mix(in srgb,var(--halo) 70%,transparent) 60%,color-mix(in srgb,var(--halo) 22%,transparent) 70%,transparent 96%);
+ filter:blur(.62rem);
+}
+#crest::after{
+ background:repeating-conic-gradient(from 15deg,transparent 0deg,color-mix(in srgb,var(--halo) 60%,white) 2deg,transparent 4deg,transparent 9deg);
+ mask-image:radial-gradient(circle closest-side,transparent 27%,#000 52%,transparent 77%);
+ opacity:.34;filter:blur(.24rem);
+}
+#crest canvas,#crest img{z-index:1;filter:drop-shadow(0 0 .45rem var(--halo))}
+#crest img{position:relative}
 .team{min-height:min(41rem,48vw)}
 @media(min-width:761px) and (max-width:1000px){#crest{width:50.4%;right:0}.team .lead{width:50%}.team{min-height:55vw}}
 @media(max-width:760px){#crest{width:min(93.6vw,26.4rem);right:auto;flex:none}.team{padding-top:2.25rem}}
