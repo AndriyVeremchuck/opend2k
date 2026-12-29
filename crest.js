@@ -36,8 +36,8 @@ function drawCrest(h){
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
-  const minZoom=100,maxZoom=140
-  let zoom=minZoom,scale=1
+  const minZoom=110,maxZoom=160
+  let zoom=minZoom,scale=minZoom/100
   function changeZoom(value){
     zoom=Math.min(maxZoom,Math.max(minZoom,value))
     button.dataset.zoom=zoom
@@ -45,7 +45,7 @@ function drawCrest(h){
     const flat=button.querySelector('img')
     if(flat)flat.style.transform='scale('+zoom/100+')'
   }
-  button.dataset.zoom=minZoom
+  changeZoom(minZoom)
   button.addEventListener('wheel',e=>{
     if(!e.deltaY||e.ctrlKey||e.metaKey)return
     const sign=Math.sign(e.deltaY)
@@ -64,7 +64,7 @@ function drawCrest(h){
     const el=document.createElement('img')
     el.src=tile.toDataURL()
     el.alt=canvas.getAttribute('aria-label')
-    canvas.replaceWith(el)
+    canvas.replaceWith(el);changeZoom(zoom)
   }
   if(!gl)return fallback()
   const program=gl.createProgram()
@@ -87,7 +87,7 @@ function drawCrest(h){
     vec2 xy=(uv-.5)*vec2(2.,-2.);
     float z=.104*max(0.,1.-dot(xy,xy))+.026*smoothstep(.025,.52,dot(c,vec3(.3,.6,.1)));
     pos=rotation*vec3(xy,z*1.24);
-    gl_Position=vec4(pos.xy*zoom/1.22,-pos.z*.54,1.-.30*zoom*pos.z);
+    gl_Position=vec4(pos.xy*zoom/1.44,-pos.z*.54,1.-.30*zoom*pos.z);
    }`)
    shader(gl.FRAGMENT_SHADER,`
    in vec2 uv;in vec3 pos;out vec4 color;
@@ -145,7 +145,7 @@ function drawCrest(h){
     manual=true
   }
   function reset(){x=y=0;manual=false}
-  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 100%.')
+  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 110%.')
   button.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
     drag=[e.clientX,e.clientY];moved=false

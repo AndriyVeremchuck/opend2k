@@ -39,11 +39,12 @@ function render(){
 }
 $('#up').onclick=e=>{e.preventDefault();window.scrollTo(0,0)}
 function home(){
-  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK </div><div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
+  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
   <div class="hero-actions">
   <button class="trailer"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/><path d="M16 12v16l13-8z"/></svg>Вступний ролик</button></div></div>
+  <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
   <div class="filters"></div><div class="grid photos"></div></section>`
