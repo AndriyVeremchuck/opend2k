@@ -173,25 +173,33 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
 #crest[data-house="1"]{--halo:#fa301b}
 #crest[data-house="2"]{--halo:#00ea91}
 #crest[data-house="3"]{--halo:#ffb322}
-#crest::before,#crest::after{
- content:"";position:absolute;inset:-15%;pointer-events:none;border-radius:50%;
+/* One translucent light source behind the crest. The metal stays fully opaque. */
+#crest .halo{
+ position:absolute;inset:-15%;pointer-events:none;border-radius:50%;opacity:.8;
  transform:scale(var(--crest-scale,1));transition:transform .16s ease-out;
+ background:radial-gradient(circle closest-side,#050712 23%,color-mix(in srgb,var(--halo) 60%,#090b10) 47%,
+ var(--halo) 54%,color-mix(in srgb,var(--halo) 70%,transparent) 60%,color-mix(in srgb,var(--halo) 22%,transparent) 71%,transparent 97%);
 }
-#crest::before{
- background:radial-gradient(circle closest-side,#050712 25%,color-mix(in srgb,var(--halo) 60%,#090b10) 49%,
- var(--halo) 55%,color-mix(in srgb,var(--halo) 70%,transparent) 60%,color-mix(in srgb,var(--halo) 22%,transparent) 70%,transparent 96%);
- filter:blur(.62rem);
+.halo::before,.halo::after{
+ content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;
+ mask-image:radial-gradient(circle closest-side,transparent 33%,#000 54%,#0009 64%,transparent 85%);
 }
-#crest::after{
- background:repeating-conic-gradient(from 15deg,transparent 0deg,color-mix(in srgb,var(--halo) 60%,white) 2deg,transparent 4deg,transparent 9deg);
- mask-image:radial-gradient(circle closest-side,transparent 27%,#000 52%,transparent 77%);
- opacity:.34;filter:blur(.24rem);
+.halo::before{
+ background:repeating-conic-gradient(from 15deg,transparent 0deg,color-mix(in srgb,var(--halo) 48%,white) 1.7deg,transparent 3.5deg,transparent 12deg);
+ filter:blur(.18rem);opacity:.67;animation:crest-rays 68s linear infinite;
 }
+.halo::after{
+ background:repeating-conic-gradient(transparent 0deg,var(--halo) 4deg,transparent 9deg,transparent 15deg,#fff9 16deg,transparent 18deg,transparent 30deg);
+ filter:blur(.33rem);opacity:.74;animation:crest-rays 97s linear infinite reverse,crest-pulse 5.8s ease-in-out infinite alternate;
+}
+@keyframes crest-rays{to{transform:rotate(1turn)}}
+@keyframes crest-pulse{from{scale:.94;opacity:.46}to{scale:1.06;opacity:.82}}
+@media(prefers-reduced-motion:reduce){.halo::before,.halo::after{animation:none}}
 #crest canvas,#crest img{z-index:1;filter:drop-shadow(0 0 .45rem var(--halo))}
 #crest img{position:relative}
-.team{min-height:min(41rem,48vw)}
-@media(min-width:761px) and (max-width:1000px){#crest{width:50.4%;right:0}.team .lead{width:50%}.team{min-height:55vw}}
-@media(max-width:760px){#crest{width:min(93.6vw,26.4rem);right:auto;flex:none}.team{padding-top:2.25rem}}
+.team{min-height:min(48rem,55vw)}
+@media(min-width:761px) and (max-width:1000px){#crest{width:46%;right:3.7%}.team .lead{width:42%}.team h1{font-size:5.9vw}.team{min-height:59vw}}
+@media(max-width:760px){#crest{width:min(87.5vw,26.4rem);right:auto;flex:none;margin-bottom:2.6rem}.team{padding-top:max(2.25rem,7vw)}}
 .desert .over{line-height:1.65;text-wrap:balance}
 .strip.featured{width:calc((100% - var(--gap)) * .7);margin-inline:auto}
 .model-tip{color:var(--accent);font-size:.94rem;margin-block:.5rem}

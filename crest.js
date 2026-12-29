@@ -22,22 +22,29 @@ function drawCrest(h){
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
-  let zoom=100,scale=1
+  const minZoom=100,maxZoom=140
+  let zoom=minZoom,scale=1
   function changeZoom(value){
-    zoom=Math.min(120,Math.max(80,value))
+    zoom=Math.min(maxZoom,Math.max(minZoom,value))
     button.dataset.zoom=zoom
     button.style.setProperty('--crest-scale',zoom/100)
     const flat=button.querySelector('img')
     if(flat)flat.style.transform='scale('+zoom/100+')'
   }
-  button.dataset.zoom=100
+  button.dataset.zoom=minZoom
   button.addEventListener('wheel',e=>{
     if(!e.deltaY||e.ctrlKey||e.metaKey)return
     const sign=Math.sign(e.deltaY)
-    if(zoom===120&&sign<0||zoom===80&&sign>0)return
+    if(zoom===maxZoom&&sign<0||zoom===minZoom&&sign>0)return
     e.preventDefault()
     changeZoom(zoom-sign*(e.deltaMode===0&&Math.abs(e.deltaY)<30?1:5))
   },{passive:false})
+  button.addEventListener('keydown',e=>{
+    if(!e.ctrlKey&&!e.metaKey&&['+','=','-'].includes(e.key)){
+      e.preventDefault();changeZoom(zoom+(e.key==='-'?-5:5));return
+    }
+    if(e.key==='Home'){e.preventDefault();changeZoom(minZoom)}
+  })
   const gl=canvas.getContext('webgl2',{alpha:true,antialias:true})
   function fallback(){
     const el=document.createElement('img')
@@ -145,13 +152,10 @@ function drawCrest(h){
   button.onpointerleave=()=>{if(!drag)reset()}
   button.onclick=e=>{if(moved&&e.detail){e.stopPropagation();moved=false}}
   button.onkeydown=e=>{
-    if(!e.ctrlKey&&!e.metaKey&&['+','=','-'].includes(e.key)){
-      e.preventDefault();changeZoom(zoom+(e.key==='-'?-5:5));return
-    }
     if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return
     e.preventDefault()
     manual=true
-    if(e.key==='Home'){x=y=0;changeZoom(100);return}
+    if(e.key==='Home'){x=y=0;return}
     x=limit(x/yawMax+((e.key==='ArrowRight')-(e.key==='ArrowLeft'))/4)*yawMax
     y=limit(y/pitchMax+((e.key==='ArrowUp')-(e.key==='ArrowDown'))/4)*pitchMax
   }

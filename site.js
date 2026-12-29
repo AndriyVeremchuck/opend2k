@@ -125,7 +125,7 @@ function house(h){
       <div class="grid">${items.map(x=>card(x,i===17,i===13)).join('')}</div>
     </section>`
   }
-  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><button class="cta">До споруд　 ↓</button></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><canvas aria-label="${totem}"></canvas></button></section>
+  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><button class="cta">До споруд　 ↓</button></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
   <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2><p class="model-tip">Натисніть картку, щоб роздивитися ілюстрацію та 3D-модель. Перетягуйте модель, щоб повернути її.</p>
   <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
   <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>
