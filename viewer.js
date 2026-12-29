@@ -7,6 +7,8 @@ function show(step=0){
   const item=sequence[current]
   printFrame.style.setProperty('--accent',item.accent||'inherit')
   printFrame.style.setProperty('--ratio',item.w?item.w/item.h:1)
+  printFrame.querySelector('.title-band')?.remove()
+  if(item.poster)printFrame.insertAdjacentHTML('beforeend',posterBand(item))
   window.arrakisView?.(item)
   photo.src=item.img.startsWith('data:')?item.img:item.img+'?v=atlas32'
   photo.alt=item.label||item.title

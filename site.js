@@ -96,6 +96,14 @@ function fill(){
 const narrow=matchMedia('(max-width:760px)')
 narrow.addEventListener('change',()=>{if($('.photos'))drawRows()})
 function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:760px) 50vw, 25vw'}
+// Some prints include old lettering. Cover just that band without resizing the illustration.
+function posterBand(item){
+  if(!item.poster)return ''
+  const id=Number(item.id),wide=item.w>item.h
+  const edge=id===2||[50,51,52].includes(id)?74:id===17||id>=29&&id<=36?76:80
+  const layout=wide?' landscape'+(id>=74&&id<=76?' imprinted':''):''
+  return `<i class="title-band${layout}" style="--fade:${edge}%" aria-hidden="true"><strong>${item.label}</strong><small>${item.cat}</small></i>`
+}
 function drawRows(){
   const groups=[]
   for(let i=0;i<album.length;i++){
@@ -122,9 +130,13 @@ function drawRows(){
       album[p.index].accent=team?.[2]
       album[p.index].label=name
       const desc=[team?.[1],p.cat].filter(Boolean).join(' · ')
-      return `<button class="photo" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">
-        <img src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${encodeURI(p.img)}?v=atlas32 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">
-        <span><small>${desc}</small><strong>${name}</strong></span></button>`
+      const item=album[p.index]
+      item.poster=group===0
+      const picture=`<img src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${encodeURI(p.img)}?v=atlas32 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
+      const content=item.poster
+        ? `<span class="poster-face">${picture}${posterBand(item)}</span>`
+        : `${picture}<span><small>${desc}</small><strong>${name}</strong></span>`
+      return `<button class="photo${item.poster?' artwork':''}" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
 }
