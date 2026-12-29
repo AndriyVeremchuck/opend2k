@@ -1,7 +1,7 @@
 // A shallow relief from the menu atlas. GGX highlights are evaluated in linear light.
 function drawCrest(h){
  const canvas=document.querySelector('#crest canvas'),image=new Image()
- let stopped=false,frame,release=()=>{},x=0,y=0
+ let measure,stopped=false,frame,release=()=>{},x=0,y=0
  // Centre each sigil on its actual metalwork, independently of the menu columns.
  const [cx,cy,radius]=[[219,368,201],[1036,370,202],[622,374,184],[1450,358,192]][h]
  image.onload=()=>{
@@ -36,16 +36,34 @@ function drawCrest(h){
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
-  const minZoom=110,maxZoom=160
+  const minZoom=143,maxZoom=186
   let zoom=minZoom,scale=minZoom/100
+  // Only constrain the projected disk when it reaches a layout boundary.
+  function fit(){
+    if(!button.isConnected)return
+    const r=button.getBoundingClientRect(), hero=button.closest('.hero').getBoundingClientRect()
+    const mid=r.top+r.height/2
+    const lead=button.closest('.hero').querySelector('.lead').getBoundingClientRect()
+    const center=r.left+r.width/2
+    const stacked=lead.top>mid
+    const half=Math.min(center-hero.left,hero.right-center,mid-hero.top,
+      stacked?lead.top-mid:Math.min(center-lead.right,hero.bottom-mid-54))
+    // Include perspective at full tilt and a small margin for the feathered rim.
+    const limit=(half-3)*100*512/(r.width*(radius+8)*1.06)
+    button.style.setProperty('--edge-fit',Math.max(0,Math.min(1,limit/zoom)))
+  }
   function changeZoom(value){
     zoom=Math.min(maxZoom,Math.max(minZoom,value))
     button.dataset.zoom=zoom
+    fit()
     button.style.setProperty('--crest-scale',zoom/100)
     const flat=button.querySelector('img')
     if(flat)flat.style.transform='scale('+zoom/100+')'
   }
   changeZoom(minZoom)
+  measure=new ResizeObserver(fit)
+  measure.observe(button)
+  measure.observe(button.closest(".hero"))
   button.addEventListener('wheel',e=>{
     if(!e.deltaY||e.ctrlKey||e.metaKey)return
     const sign=Math.sign(e.deltaY)
@@ -87,7 +105,7 @@ function drawCrest(h){
     vec2 xy=(uv-.5)*vec2(2.,-2.);
     float z=.104*max(0.,1.-dot(xy,xy))+.026*smoothstep(.025,.52,dot(c,vec3(.3,.6,.1)));
     pos=rotation*vec3(xy,z*1.24);
-    gl_Position=vec4(pos.xy*zoom/1.44,-pos.z*.54,1.-.30*zoom*pos.z);
+    gl_Position=vec4(pos.xy*zoom/1.74,-pos.z*.54,1.-.25*pos.z);
    }`)
    shader(gl.FRAGMENT_SHADER,`
    in vec2 uv;in vec3 pos;out vec4 color;
@@ -145,7 +163,7 @@ function drawCrest(h){
     manual=true
   }
   function reset(){x=y=0;manual=false}
-  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 110%.')
+  button.setAttribute('aria-description','Поворот — мишею або стрілками. Масштаб — колесом чи + і −. Home повертає герб у центр і відновлює 143%.')
   button.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
     drag=[e.clientX,e.clientY];moved=false
@@ -200,5 +218,5 @@ function drawCrest(h){
   paint(0)
  }
  image.src=atlas
- return ()=>{stopped=true;cancelAnimationFrame(frame);release()}
+ return ()=>{stopped=true;measure?.disconnect();cancelAnimationFrame(frame);release()}
 }

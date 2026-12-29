@@ -148,9 +148,9 @@ body:has(#cinema:not([hidden])) footer{display:none}
  .trailer:hover svg{transform:scale(1.13);filter:drop-shadow(0 0 .5rem #fab95798)}
 }
 
-/* Extra drawable area keeps the tips in view at 160% zoom. */
+/* Extra drawable area keeps the tips in view at 186% zoom. */
 .team{min-height:min(35rem,41vw)}
-#crest canvas{position:absolute;width:144%;height:144%;left:-22%;top:-22%;pointer-events:none}
+#crest canvas{position:absolute;width:174%;height:174%;left:-37%;top:-37%;pointer-events:none}
 #crest img{transition:transform .18s;pointer-events:none}
 @media(min-width:761px) and (max-width:1000px){.team{min-height:48vw}#crest{right:4%;width:42%}}
 @media(max-width:760px){.team{padding-top:1.6rem}#crest{margin-bottom:1.6rem}}
@@ -221,7 +221,7 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
 .paired .print{align-self:end}.hologram{align-self:start}
 }
 
-/* Keep the complete 160% crest inside the space left by the header and music dock. */
+/* Keep the complete 186% crest inside the space left by the header and music dock. */
 @media(min-width:761px){
  :root{font-size:clamp(16px,min(1.15vw,2.1dvh),78px)}
  .hero{
@@ -246,8 +246,8 @@ nav .github{display:grid;place-items:center;flex:none;width:44px;height:44px;pad
  #crest{left:75%;width:min(32%,calc(var(--panel) * .67))}
 }
 @media(max-width:760px){
- .team{padding-block:min(4.6rem,14vw) 1rem}
- #crest{width:min(65vw,30dvh,20rem);margin-bottom:min(4.6rem,14vw)}
+ .team{padding-block:min(5.5rem,15.5vw) 1rem}
+ #crest{width:min(65vw,30dvh,20rem);margin-bottom:min(5.5rem,15.5vw)}
  .team h1{margin:.2rem 0 .55rem}
  .team .cta{margin-top:.7rem;padding-block:.62rem}
 }
@@ -356,3 +356,4 @@ main > .desert{
 @media(max-height:480px) and (orientation:landscape){
  .desert .greeting{font-size:min(3.7vw,7dvh)}
 }
+#crest canvas,#crest img{scale:var(--edge-fit,1);transition:scale .18s ease-out}

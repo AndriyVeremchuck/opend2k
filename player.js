@@ -103,5 +103,6 @@
  audio.ontimeupdate=audio.onloadedmetadata=tick
  audio.onerror=error
  seek.oninput=()=>{if(audio.duration){audio.currentTime=audio.duration*seek.value/1000;tick()}}
- volume();load(0,false);start()
+ const opening=tracks.findIndex(t=>t.src==='audio/be2375879227a168.mp3')
+ volume();load(Math.max(0,opening),false);start()
 })()
