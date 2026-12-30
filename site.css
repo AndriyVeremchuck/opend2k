@@ -176,9 +176,8 @@ footer{font-size:.73rem}#gallery,.book{padding-top:2rem}.stage button{width:2.4r
 .strip .photo.artwork .poster-face{position:relative;display:block;isolation:isolate;margin:0;padding:0}
 .strip .photo.artwork .poster-face img{display:block}
 .poster-face,.print:has(.title-band){--ink:#090b0e}
-.print:has(.title-band){container-type:inline-size}
-.print .title-band{--title-size:clamp(12px,6cqw,4rem);inset:.32rem}
-.print .title-band.landscape{--title-size:clamp(12px,3.2cqw,4rem)}
+/* Use the viewing area for every print, independent of the illustration ratio. */
+.print .title-band{--title-size:clamp(11px,min(4.25cqw,3cqh),4rem);inset:.32rem}
 .title-band{
  position:absolute;inset:0;display:flex;align-items:center;justify-content:flex-end;flex-direction:column;
  pointer-events:none;text-align:center;font-style:normal;isolation:isolate;
