@@ -33,9 +33,13 @@ function render(){
   </a>`)
   $('nav [aria-current]').scrollIntoView({block:'nearest',inline:'center'})
   if(movie){$('main').replaceChildren();album=[];watchFilm()}
-  else if(h<0)home()
+  else if(h<0){
+    if(location.hash==='#gallery'){group=0;category='Усі'}
+    home()
+  }
   else house(h)
-  window.scrollTo(0,0)
+  if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
+  else window.scrollTo(0,0)
   if(!movie){
     const hint=document.createElement('span')
     hint.className='space-hint'
@@ -70,8 +74,15 @@ window.addEventListener('pageshow',syncScrollControls)
 window.addEventListener('keydown',e=>{
   if(e.code==='Space'||e.key===' ')setHintHidden(true)
 })
+const thanksPanel=$('#thanks')
+thanksPanel.addEventListener('click',e=>{
+  if(e.target!==thanksPanel)return
+  const r=thanksPanel.getBoundingClientRect()
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)thanksPanel.close()
+})
+window.addEventListener('hashchange',()=>{if(thanksPanel.open)thanksPanel.close()})
 function home(){
-  $('main').innerHTML=`<section class="hero desert"><div class="lead"><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
+  $('main').innerHTML=`<section class="hero desert"><div class="lead"><button class="thanks" aria-haspopup="dialog" aria-controls="thanks">Спершу подяка</button><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
   <div class="hero-actions">
@@ -80,6 +91,7 @@ function home(){
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
   <div class="filters"></div><div class="grid photos"></div></section>`
+  $('.thanks').onclick=()=>$('#thanks').showModal()
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
 }
@@ -120,7 +132,7 @@ function drawRows(){
   }
   $('.photos').innerHTML=groups.map(({items,limit,featured})=>{
     return `<div class="strip${featured?' featured':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
-      const team=teams.find((t,i)=>[
+      const team=teams[p.house]||teams.find((t,i)=>[
         [10,13,14,31,32,39,46,47,49,55,65,81,85],
         [8,29,30,40,50,56,66,86],
         [23,24,33,34,38,41,45,51,57,67,87],
@@ -129,9 +141,9 @@ function drawRows(){
       const name=({'002':'Битва за Арракіс','017':'Мінометник на позиції','025':'Сардаукар у бою','027':'Мінометна обслуга','048':'Підйом вантажу','069':'Туман війни','070':'Фронтальна атака','071':'Танк у завісі','074':'Силуети в тумані','075':'Засідка','076':'Межа видимості'})[p.id]||p.title.replace(/^.*? · /,'').replace('Атрідів','Атрейдесів')
       album[p.index].accent=team?.[2]
       album[p.index].label=name
-      const desc=[team?.[1],p.cat].filter(Boolean).join(' · ')
+      const desc=[team?.[1],team?.[1]===p.cat?null:p.cat].filter(Boolean).join(' · ')
       const item=album[p.index]
-      item.poster=group===0
+      item.poster=group===0 && p.house===undefined
       const picture=`<img src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=item.poster
         ? `<span class="poster-face">${picture}${posterBand(item)}</span>`
@@ -271,12 +283,23 @@ const scenes = {
     ]
   ]
 }
-function houseScenes(h){
+// The gallery and the six cards on each house page use the same artwork.
+function houseArt(h){
   const [slug,house,accent]=teams[h]
-  const items=scenes[slug].map(([title,w,h],i)=>{
-    const path='art/houses/'+slug+'-'+(i+1)
-    return {title,label:house+' · '+title,accent,w,h,img:path+'.webp',thumb:path+'-sm.webp'}
+  return scenes[slug].map(([title,w,height],i)=>{
+    const id=slug+'-'+(i+1),path='art/houses/'+id
+    return {id,house:h,title,label:house+' · '+title,cat:house,accent,w,h:height,
+      img:path+'.webp',thumb:path+'-sm.webp',tw:640}
   })
+}
+const artSets=[0,2,1,3].map(houseArt)
+gallery.unshift(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
+shots.push(
+  {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
+  {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}
+)
+function houseScenes(h){
+  const items=houseArt(h)
   const deck=document.querySelector('.house-scenes')
   for(const [i,item] of items.entries()){
     const card=document.createElement('button')

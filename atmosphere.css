@@ -459,3 +459,35 @@ main > .desert{
 /* A tilted print must stay behind the viewer controls. */
 .stage .mount{isolation:isolate}
 .stage > button{z-index:2}
+
+/* Credits precede the fork name without pushing the gallery off screen. */
+.desert .thanks{
+  display:inline-flex;align-items:center;gap:.7em;min-height:44px;margin-bottom:.5rem;
+  font-size:clamp(15px,1rem,24px);color:#ffe1a4;font-weight:550
+}
+.thanks::after{content:"↗";font-weight:400}
+.thanks:is(:hover,:focus-visible){color:white;text-decoration:underline;text-underline-offset:.27em}
+#thanks{
+  color:#eee6d9;background:radial-gradient(ellipse at 90% 0,#49331b60,transparent 63%),#0e1319;
+  border:1px solid #d7aa65a6;border-radius:.4rem;width:min(49rem,94vw);
+  height:auto;max-height:88dvh;overflow-y:auto;overscroll-behavior:contain;
+  padding:0;box-shadow:0 1rem 5rem #000b;font:400 clamp(15px,1rem,20px)/1.55 system-ui,sans-serif
+}
+#thanks::backdrop{background:#010409ca}
+#thanks form{
+  position:sticky;top:0;background:#12161bf7;display:flex;align-items:center;
+  justify-content:space-between;padding:.65em 1em .65em 1.35em;border-bottom:1px solid #ffd48447
+}
+#thanks h2{font:500 1.65em/1.1 Georgia,serif;color:#ffe0a0;letter-spacing:-.025em}
+#thanks button{display:grid;place-items:center;font-size:1.55em;width:44px;height:44px}
+#thanks button:hover{color:var(--accent)}
+#thanks .credits{padding:1.1em 1.35em 1.4em}
+#thanks a{color:#ffd588;text-decoration:underline;text-underline-offset:.2em}
+#thanks a:hover{color:#fff}
+#thanks p+p,#thanks li+li{margin-top:.7em}
+#thanks ul{padding-inline-start:1.22em}
+#thanks li::marker{color:#f2be63}
+#thanks .credits>p:last-child{border-top:1px solid #ffd48447;padding-top:.9em;font-size:.92em;color:#d0c8ba}
+@media(max-height:520px),(max-width:760px){
+  .desert .thanks{margin-bottom:0}
+}
