@@ -36,7 +36,7 @@ function drawCrest(h){
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
   album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
-  const startZoom=172,maxZoom=186
+  const startZoom=189.2,maxZoom=203.2
   let zoom=startZoom,scale=startZoom/100
   // Only constrain the projected disk when it reaches a layout boundary.
   function fit(){
@@ -46,10 +46,14 @@ function drawCrest(h){
     const lead=button.closest('.hero').querySelector('.lead').getBoundingClientRect()
     const center=r.left+r.width/2
     const stacked=lead.top>mid
-    const half=Math.min(center-hero.left,hero.right-center,mid-hero.top,
-      stacked?lead.top-mid:Math.min(center-lead.right,hero.bottom-mid-54))
-    // Include perspective at full tilt and a small margin for the feathered rim.
-    const limit=(half-3)*100*512/(r.width*(radius+8)*1.035)
+    // A circle can extend alongside the compact deck without covering it.
+    // Keep the vertical tips and their soft edge inside the hero at full tilt.
+    const dockEdge=innerWidth/2+125
+    const dockDistance=Math.hypot(Math.max(0,center-dockEdge),hero.bottom-mid-54)
+    const vertical=Math.min(mid-hero.top,hero.bottom-mid,stacked?lead.top-mid:Infinity)
+    const horizontal=Math.min(center-hero.left,hero.right-center,stacked?Infinity:center-lead.right)
+    const room=Math.min((vertical-3)/1.052,(horizontal-2)/1.03,(dockDistance-3)/1.052)
+    const limit=room*100*512/(r.width*radius)
     button.style.setProperty('--edge-fit',Math.max(0,Math.min(1,limit/zoom)))
   }
   function changeZoom(value){
@@ -198,7 +202,7 @@ function drawCrest(h){
     manual=true
   }
   function reset(){x=y=0;manual=false}
-  button.setAttribute('aria-description','Поворот — мишею або стрілками. Наближення — колесом угору або клавішею +. Колесо вниз прокручує сторінку. Home повертає герб у центр і відновлює '+startZoom+'%.')
+  button.setAttribute('aria-description','Поворот — мишею або стрілками. Наближення — колесом угору або клавішею +. Колесо вниз прокручує сторінку. Home повертає герб у центр і відновлює '+startZoom.toLocaleString("uk-UA")+'%.')
   button.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
     drag=[e.clientX,e.clientY];moved=false
