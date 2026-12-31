@@ -25,6 +25,40 @@ function artFocus(src){
  return anchors.gallery[+name]||[50,+name>=20&&+name<=28?28:+name<74?38:50]
 }
 const focusPoint=src=>artFocus(src).map(v=>v+'%').join(' ')
+// The hero picture grows slowly between the changes. The picture in the page and
+// the reveal canvas share one scale, so a change of the picture never jerks.
+const drift={scale:1,img:null,from:1,start:0,back:0}
+let driftRaf=0
+function driftStep(now){
+ const d=drift
+ let done=false
+ if(d.back){
+  const k=Math.min(1,(now-d.back)/2600)
+  d.scale=1+(d.from-1)*(1-k*k*(3-2*k))
+  done=k>=1
+  if(done){d.scale=1;d.back=0}
+ }else d.scale=1+1.1*(1-Math.exp(-(now-d.start)/100000))
+ if(d.img)d.img.style.transform=d.scale===1?'none':'scale('+d.scale+')'
+ if(done){driftRaf=0;return}
+ driftRaf=requestAnimationFrame(driftStep)
+}
+function driftGrow(img){
+ if(!img)return
+ drift.img=img
+ drift.back=0
+ // Continue from the current size, so a resume never jumps.
+ const s=Math.min(1.099,Math.max(1,drift.scale))
+ drift.start=performance.now()+100000*Math.log(1-(s-1)/1.1)
+ if(!driftRaf)driftRaf=requestAnimationFrame(driftStep)
+}
+function driftKeep(img){
+ if(!img)return
+ drift.img=img
+ img.style.transform=drift.scale===1?'none':'scale('+drift.scale+')'
+}
+function driftPause(){
+ if(driftRaf){cancelAnimationFrame(driftRaf);driftRaf=0}
+}
 const fullMobileArtwork=matchMedia('(max-width:760px) and (orientation:portrait), (max-width:1100px) and (max-height:560px) and (orientation:landscape) and (pointer:coarse)')
 // Each scene owns a reveal field. A value is the instant that part of the next
 // picture replaces the previous one. No frame ever fades through the page.
@@ -196,7 +230,14 @@ function desertReel(hero,items){
    ctx.fillRect(0,0,w,h)
    ctx.globalCompositeOperation='source-atop'
   }
+  // The growing picture and the canvas share one scale: no jump on the change.
+  ctx.save()
+  if(!contain&&drift.scale!==1){
+   const ox=fx/100*w,oy=fy/100*h
+   ctx.translate(ox,oy);ctx.scale(drift.scale,drift.scale);ctx.translate(-ox,-oy)
+  }
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
+  ctx.restore()
  }
  function fit(){
   const scale=min(devicePixelRatio,2048/max(1,frame.clientWidth),1350/max(1,frame.clientHeight))
@@ -217,6 +258,7 @@ function desertReel(hero,items){
    active?.remove()
    active=incoming
    frame.prepend(active)
+   driftKeep(active)
    hero.dispatchEvent(new Event('scenechange',{bubbles:true}))
    screen.hidden=true
    index=next
@@ -238,6 +280,7 @@ function desertReel(hero,items){
   img.decoding='async'
   img.anchorPoint=artFocus(photos[next].img)
   img.style.objectPosition=focusPoint(photos[next].img)
+  img.style.transformOrigin=focusPoint(photos[next].img)
   img.alt=''
   img.src=photos[next].img+(photos[next].img.startsWith('art/fremen/')?'?v=dunes50':'')
   try{await img.decode()}catch{
@@ -283,7 +326,12 @@ function desertReel(hero,items){
  screen.hidden=true
  frame.append(screen)
  frame.dataset.slide=String(index)
- const observer=new IntersectionObserver(([e])=>{visible=e.isIntersecting;refresh()})
+ const observer=new IntersectionObserver(([e])=>{
+  visible=e.isIntersecting
+  if(visible){if(!motion.matches&&!fullMobileArtwork.matches)driftGrow(active||first)}
+  else driftPause()
+  refresh()
+ })
  const size=new ResizeObserver(fit)
  size.observe(frame);observer.observe(hero)
  document.addEventListener('visibilitychange',refresh)
@@ -317,8 +365,7 @@ function desertReel(hero,items){
  })
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
-  // The hero picture changes every few seconds. It keeps its size, so the
-  // change of the picture never jumps.
+  // The hero picture grows on its own between the changes.
   const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame)')
   if(!target||target===card)return
   zoom(target)
