@@ -119,7 +119,7 @@ function home(){
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
   <div class="hero-actions">
   <button class="trailer"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/><path d="M16 12v16l13-8z"/></svg>Вступний ролик</button></div></div>
-  <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
+  <div class="greeting">З&nbsp;НОВИМ 2027&nbsp;РОКОМ ДРУЗІ</div>
   </section>
   <section id="gallery">${archiveBar(true)}<div class="grid photos"></div><div class="filters bottom" role="group" aria-label="Сторінки архіву внизу"></div></section>`
   if(document.fullscreenEnabled){
