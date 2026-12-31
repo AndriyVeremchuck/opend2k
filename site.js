@@ -132,7 +132,7 @@ function drawRows(){
       const desc=[team?.[1],p.cat].filter(Boolean).join(' · ')
       const item=album[p.index]
       item.poster=group===0
-      const picture=`<img src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${encodeURI(p.img)}?v=atlas32 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
+      const picture=`<img src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=item.poster
         ? `<span class="poster-face">${picture}${posterBand(item)}</span>`
         : `${picture}<span><small>${desc}</small><strong>${name}</strong></span>`
@@ -140,6 +140,35 @@ function drawRows(){
     }).join('')+'</div>'
   }).join('')
 }
+// Ordered as in teams. Focal points keep the subject in the preview and
+// exclude the typography printed near the bottom of vertical posters.
+const scenes = [
+  [[47,30],[85,50],[39,41],[81,50],[65,46],[10,27]],
+  [[40,38],[86,50],[8,32],[56,42],[30,43],[66,45]],
+  [[38,38],[87,50],[45,42],[67,47],[57,40],[41,45]],
+  [[42,37],[88,50],[36,43],[180,50],[68,42],[52,34]]
+]
+function houseScenes(h){
+  const items = scenes[h].map(([id,focus])=>{
+    const art = gallery.find(p=>Number(p.id)===id)
+    return {...art,focus,poster:true,accent:teams[h][2],label:art.title.replace('Атрідів','Атрейдесів')}
+  })
+  const deck = document.querySelector('.house-scenes')
+  for(const [i,item] of items.entries()){
+    const card = document.createElement('button')
+    card.className='photo scene'
+    card.setAttribute('aria-label','Збільшити — '+item.label)
+    card.style.setProperty('--focus',item.focus+'%')
+    const img=new Image()
+    img.alt=item.label
+    img.src=item.thumb
+    img.decoding='async'
+    card.append(img)
+    card.onclick=()=>openPhoto(i,card,items)
+    deck.append(card)
+  }
+}
+
 function house(h){
   album=[]
   const [,title,,totem,desc]=teams[h],{b,u}=houses[h]
@@ -155,7 +184,7 @@ function house(h){
     const jump=building&&i!==17&&ids.includes(i)?
       (producer?'<button class="go-line" data-jump="17">До будмайданчика <span aria-hidden="true">↑</span></button>':
         `<button class="go-line" data-jump="${i}" aria-label="До серії — ${name}">До серії <span aria-hidden="true">↓</span></button>`):''
-    return `<article><button class="portrait" title="Відкрити ілюстрацію та 3D-модель" data-index="${index}"><img loading="lazy" src="${x.img}?v=atlas32" alt="${name}"></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
+    return `<article><button class="portrait" title="Відкрити ілюстрацію та 3D-модель" data-index="${index}"><img loading="lazy" src="${x.img}?v=qhd39" alt="${name}"></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
   }
   function row(i,items){
     const label=({17:'Споруди',3:'Піхота',9:'Авіація',13:'Замовлення',16:'Спецдія'})[i]||'Техніка'
@@ -171,7 +200,7 @@ function house(h){
       <div class="grid">${items.map(x=>card(x,i===17,i===13)).join('')}</div>
     </section>`
   }
-  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
+  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><div class="house-scenes" role="group" aria-label="Ілюстрації Дому"></div></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
   <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2><p class="model-tip">Натисніть картку, щоб роздивитися ілюстрацію та 3D-модель. Перетягуйте модель, щоб повернути її.</p>
   <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
   <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>
@@ -182,6 +211,7 @@ function house(h){
     target.scrollIntoView()
     target.querySelector('.series').focus({preventScroll:true})
   })
+  houseScenes(h)
   pauseCrest=drawCrest(h)
 }
 

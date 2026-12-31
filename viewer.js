@@ -10,7 +10,7 @@ function show(step=0){
   printFrame.querySelector('.title-band')?.remove()
   if(item.poster)printFrame.insertAdjacentHTML('beforeend',posterBand(item))
   window.arrakisView?.(item)
-  photo.src=item.img.startsWith('data:')?item.img:item.img+'?v=atlas32'
+  photo.src=item.img.startsWith('data:')?item.img:item.img+'?v=qhd39'
   photo.alt=item.label||item.title
   $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt+(item.w?'　 '+item.w+' × '+item.h:'')
   wake()
