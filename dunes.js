@@ -25,6 +25,7 @@ function artFocus(src){
  return anchors.gallery[+name]||[50,+name>=20&&+name<=28?28:+name<74?38:50]
 }
 const focusPoint=src=>artFocus(src).map(v=>v+'%').join(' ')
+const fullMobileArtwork=matchMedia('(max-width:760px) and (orientation:portrait), (max-width:1100px) and (max-height:560px) and (orientation:landscape) and (pointer:coarse)')
 // Each scene owns a reveal field. A value is the instant that part of the next
 // picture replaces the previous one. No frame ever fades through the page.
 function desertReel(hero,items){
@@ -185,9 +186,16 @@ function desertReel(hero,items){
   ctx.globalCompositeOperation='copy'
   ctx.drawImage(mask,0,0,w,h)
   ctx.globalCompositeOperation='source-in'
-  const z=max(w/incoming.naturalWidth,h/incoming.naturalHeight)
+  const contain=fullMobileArtwork.matches
+  const z=(contain?min:max)(w/incoming.naturalWidth,h/incoming.naturalHeight)
   const iw=incoming.naturalWidth*z,ih=incoming.naturalHeight*z
-  const [fx,fy]=incoming.anchorPoint
+  const [fx,fy]=contain?[50,50]:incoming.anchorPoint
+  if(contain){
+   // Reveal the new frame's letterbox too, not remnants of the old image.
+   ctx.fillStyle='#090d12'
+   ctx.fillRect(0,0,w,h)
+   ctx.globalCompositeOperation='source-atop'
+  }
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
  }
  function fit(){
