@@ -1,3 +1,28 @@
+// Subject anchors in the source artwork, shared by thumbnails and the panorama.
+const anchors={
+ atreides:[[52,44],[50,34],[52,42],[60,47],[47,49],[50,45]],
+ emperor:[[44,53],[34,59],[53,45],[50,47],[39,53],[30,44]],
+ harkonnen:[[58,41],[52,49],[53,40],[55,45],[46,43],[56,55]],
+ ordos:[[66,53],[51,52],[48,55],[31,49],[65,43],[37,45]],
+ fremen:[[23,36],[50,42],[27,38],[53,49],[48,55],[39,49],[30,36],[35,35],[50,33],[51,56],
+ [50,42],[40,39],[32,53],[69,36],[70,38],[48,64],[67,32],[29,43],[27,62],[46,47],
+ [31,61],[40,58],[60,49],[47,53],[50,37],[48,69],[54,38],[39,47],[35,44],[50,43]],
+ gallery:{74:[16,46],75:[75,40],76:[66,61],77:[66,48],78:[48,45],79:[75,31],80:[62,40],
+ 81:[38,58],82:[33,36],83:[36,43],84:[50,47],85:[51,39],86:[41,46],87:[63,44],88:[52,48],
+ 90:[38,45],91:[64,30],92:[27,50],93:[42,48],94:[62,48],95:[33,47],117:[78,32],
+ 118:[65,29],119:[56,35],123:[28,48],124:[33,45],125:[31,45],126:[29,35],178:[50,46],
+ 180:[66,52],181:[51,71],185:[54,54]}
+}
+function artFocus(src){
+ const file=src.split('?')[0].replace(/(-sm)?\.webp$/,'')
+ const house=file.match(/houses\/(\w+)-(\d+)$/)
+ if(house)return anchors[house[1]]?.[house[2]-1]||[50,50]
+ const name=file.split('/').pop()
+ if(name==='ambush')return [27,40]
+ if(file.includes('fremen/'))return anchors.fremen[name-1]||[50,50]
+ return anchors.gallery[+name]||[50,+name>=20&&+name<=28?28:+name<74?38:50]
+}
+const focusPoint=src=>artFocus(src).map(v=>v+'%').join(' ')
 // Each scene owns a reveal field. A value is the instant that part of the next
 // picture replaces the previous one. No frame ever fades through the page.
 function desertReel(hero,items){
@@ -9,6 +34,7 @@ function desertReel(hero,items){
  if(!ctx)return ()=>{}
  const mask=document.createElement('canvas'),ink=mask.getContext('2d')
  frame.className='panorama'
+ frame.style.transformOrigin=focusPoint(photos[start].img)
  frame.setAttribute('aria-hidden','true')
  hero.prepend(frame)
  const button=document.createElement('button')
@@ -18,7 +44,7 @@ function desertReel(hero,items){
  const motion=matchMedia('(prefers-reduced-motion:reduce)')
  let stopped=motion.matches,visible=false,closed=false,raf,wait,last=0,elapsed=0
  let index=start,next,active,incoming,order,pixels,attempt=0,failures=0
- const hold=5000,span=1950
+ const hold=5000,span=2535
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -111,6 +137,7 @@ function desertReel(hero,items){
    case 83:return r+.48*fold(7*(X-Y))-.34*x
    case 84:return y-.18*C(7*x)-.27*S(4*x+3*y)+.25*X
    case 85:return .22*C(11*a-6*r)+min(X,Y)+.3*r
+   case 86:return H(x+.46,y+.20)+.17*S(8*a+5*r)+.09*C(18*u)
    default:return x*C(i)+y*S(i)+.35*S(r*6+i+3*a)
   }
  }
@@ -138,7 +165,8 @@ function desertReel(hero,items){
   ctx.globalCompositeOperation='source-in'
   const z=max(w/incoming.naturalWidth,h/incoming.naturalHeight)
   const iw=incoming.naturalWidth*z,ih=incoming.naturalHeight*z
-  ctx.drawImage(incoming,(w-iw)/2,(h-ih)/2,iw,ih)
+  const [fx,fy]=incoming.anchorPoint
+  ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
  }
  function fit(){
   const scale=min(devicePixelRatio,2048/max(1,frame.clientWidth),1350/max(1,frame.clientHeight))
@@ -158,6 +186,7 @@ function desertReel(hero,items){
   if(elapsed>=span+hold){
    active?.remove()
    active=incoming
+   frame.style.transformOrigin=active.style.objectPosition
    frame.prepend(active)
    screen.hidden=true
    index=next
@@ -176,6 +205,8 @@ function desertReel(hero,items){
   attempt=1
   next=(index+1+failures)%photos.length
   img.decoding='async'
+  img.anchorPoint=artFocus(photos[next].img)
+  img.style.objectPosition=focusPoint(photos[next].img)
   img.alt=''
   img.src=photos[next].img+(photos[next].img.startsWith('art/fremen/')?'?v=dunes50':'')
   try{await img.decode()}catch{
@@ -216,46 +247,50 @@ function desertReel(hero,items){
  }
 }
 
-// Drift between focal points inside the frame. Only one preview can own the pointer.
+// Use the same relative speed at every size. Start moving on the first frame.
 ;(()=>{
  const quiet=matchMedia('(prefers-reduced-motion: reduce)')
  let card,layer,move
  function release(){
   if(!move)return
-  const start=getComputedStyle(layer).transform
-  move.cancel()
-  card.removeEventListener("pointerleave",release)
-  layer.getAnimations().filter(a=>a.id==="drift-return").forEach(a=>a.cancel())
+  card.removeEventListener('pointerleave',release)
   if(!quiet.matches&&layer.isConnected){
-   const finish=layer.animate([{transform:start},{transform:'none'}],{duration:870,easing:'ease-out'})
-   finish.id='drift-return'
+   const transform=getComputedStyle(layer).transform
+   layer.animate([{transform},{transform:'none'}],{duration:2600,easing:'ease-in-out'}).id='drift-return'
   }
+  move.cancel()
   move=card=layer=null
  }
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
   const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame,.desert)')
   if(!target||target===card)return
-  release()
   const img=target.querySelector('.panorama,img')
   if(!img)return
+  release()
   card=target;layer=img
-  const start=getComputedStyle(img).transform
-  img.getAnimations().filter(a=>a.id==='drift-return').forEach(a=>a.cancel())
-  const bounds=card.getBoundingClientRect()
-  const x=e.clientX<bounds.left+bounds.width/2?1:-1,y=e.clientY<bounds.top+bounds.height/2?1:-1
-  const path=[[0,0,1],[2.4,-1.35,1.085],[.4,3.2,1.145],[-4.8,2.1,1.195],[-2,-2.4,1.12],[4.1,-3.1,1.165],[.7,1.2,1.055],[0,0,1]]
-  const keyframes=path.map(([dx,dy,s],i)=>({
-   transform:'translate('+dx*x+'%,'+dy*y+'%) scale('+s+')',
-   easing:'cubic-bezier(.42,0,.48,1)'
+  if(img.tagName==='IMG')img.style.transformOrigin=focusPoint(img.getAttribute('src'))
+  const returning=img.getAnimations().find(a=>a.id==='drift-return')
+  const start=returning?getComputedStyle(img).transform:'none'
+  returning?.cancel()
+  // Begin with a visible 1% per second, round only the turnarounds.
+  const path=[[0,0,0,1],[4,.28,-.16,1.044],[10,.65,-.24,1.105],
+              [18,0,0,1.16],[26,-.65,.24,1.105],[32,-.28,.16,1.044],[36,0,0,1]]
+  const frames=path.map(([time,x,y,scale],i)=>({
+   offset:time/36,
+   transform:'translate('+x+'%,'+y+'%) scale('+scale+')',
+   easing:i===2?'cubic-bezier(.33,.49,.66,1)':i===3?'cubic-bezier(.33,0,.66,.51)':'linear'
   }))
-  const entering=start!=='none'
-  if(entering){
-   const entrance=img.animate([{transform:start},keyframes[1]],{duration:2200,easing:'ease-in-out'})
-   entrance.id='drift-return'
-  }
-  move=img.animate(keyframes,{duration:56000,iterations:Infinity,delay:entering?2200:0,iterationStart:entering?1/7:0})
+  move=img.animate(frames,{duration:36000,iterations:Infinity})
   move.id='drift'
+  if(start!=='none'){
+   const s=new DOMMatrix(start).a
+   const i=path.slice(0,4).findIndex(k=>k[3]>=s)
+   if(i>0){
+    const [t,,,lo]=path[i-1],[u,,,hi]=path[i]
+    move.currentTime=1000*(t+(u-t)*(s-lo)/(hi-lo))
+   }
+  }
   card.addEventListener('pointerleave',release,{once:true})
  })
  document.addEventListener('click',release,true)

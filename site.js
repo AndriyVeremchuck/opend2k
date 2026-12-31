@@ -350,6 +350,9 @@ gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
 const diagram={id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'}
 const archive=gallery.filter(p=>['026','091'].includes(p.id))
 for(const p of archive)gallery.splice(gallery.indexOf(p),1)
+const ambush=archive.find(p=>p.id==='026')
+if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:640,
+  img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp',unlettered:true})
 gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
@@ -380,12 +383,12 @@ function heroPanel(h){
 }
 function fremenPage(){
   album=[diagram,...Array.from({length:20},(_,i)=>desertArt(i+7)),
-    ...archive.map(p=>({...p,poster:true,label:p.title}))]
+    ...archive.map(p=>({...p,poster:!p.unlettered,label:p.title}))]
   function frame(i){
     const p=album[i]
     return `<button class="sietch-frame ${i===0?'suit-plate':''}" data-index="${i}" aria-label="Збільшити — ${p.title}">
       <img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="${i===0?'96vw':'(max-width:720px) 92vw, 44vw'}">
-      ${p.poster?posterBand(p):i===0?'':'<span>'+p.title+'</span>'}
+      ${p.poster?posterBand(p):i===0||p.unlettered?'':'<span>'+p.title+'</span>'}
     </button>`
   }
   $('main').innerHTML=heroPanel(4)+`<section class="sietch">

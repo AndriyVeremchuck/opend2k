@@ -67,21 +67,18 @@
  function reset(){
    if(!active)return
    active.classList.remove('lean')
-   for(const v of ['--light','--elev','--yaw','--pitch'])active.style.removeProperty(v)
+   for(const v of ['--yaw','--pitch'])active.style.removeProperty(v)
    active=null
  }
  document.addEventListener('pointermove',e=>{
    if(e.pointerType!=='mouse'||reduced.matches)return
-   const el=e.target.closest('.photo,.portrait,.print,.screen')
+   const el=e.target.closest('.screen')
    if(el!==active)reset()
    if(!el)return
    active=el
    const r=el.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height
-   el.style.setProperty('--light',100*x+'%')
-   el.style.setProperty('--elev',100*y+'%')
-   const movie=el.classList.contains('screen')
-   if(movie&&(r.bottom-e.clientY<80||document.fullscreenElement))return reset()
-   const tilt=movie ? .26 : el.classList.contains('print') ? .35 : 1
+   if(r.bottom-e.clientY<80||document.fullscreenElement)return reset()
+   const tilt=.26
    el.style.setProperty('--yaw',(x-.5)*7*tilt+'deg')
    el.style.setProperty('--pitch',(.5-y)*5*tilt+'deg')
    el.classList.add('lean')
