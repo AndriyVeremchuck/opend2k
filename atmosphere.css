@@ -19,7 +19,7 @@ body{padding-bottom:var(--player-space);isolation:isolate}
 .portrait img{object-fit:cover}
 .photo::before,.portrait::before,.print::before{content:"";position:absolute;inset:.3rem;pointer-events:none;z-index:1;background:radial-gradient(ellipse 63% 80% at var(--light,50%) var(--elev,50%),#fff6d828,transparent 85%);opacity:0;transition:opacity .2s}
 @media(hover:hover) and (prefers-reduced-motion:no-preference){
- .lean{transform:perspective(64rem) rotateY(var(--yaw)) rotateX(var(--pitch)) translateZ(.28rem);z-index:2}
+ .lean{z-index:2}
  .lean::before{opacity:1}
 }
 .line .grid{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--gap);--cols:3}
@@ -412,11 +412,11 @@ main > .desert{
 }
 .house-scenes .scene{
   aspect-ratio:16/9;min-width:0;padding:0;border:0;border-radius:.13rem;
-  overflow:visible;isolation:isolate;background:#090b10;
+  overflow:hidden;isolation:isolate;background:#090b10;
   box-shadow:0 0 0 1px var(--patina),0 .3rem 1rem #000a
 }
 .house-scenes .scene::before{
-  opacity:1;inset:-1px;padding:clamp(1px,.11vw,3px);border-radius:inherit;
+  opacity:1;inset:0;padding:clamp(1px,.11vw,3px);border-radius:inherit;
   background:var(--metal);mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
   mask-composite:exclude
 }
@@ -431,7 +431,7 @@ main > .desert{
 }
 @media(prefers-reduced-motion:no-preference){
   .house-scenes .scene:is(:focus-visible,:hover)::after{transition:background-position .83s ease;background-position:0 0}
-  .house-scenes .scene.lean{transform:perspective(45rem) rotateY(var(--yaw)) rotateX(var(--pitch)) scale(1.06)}
+
 }
 @media(min-width:761px){
  .hero.team .lead{width:46%;max-width:51rem}
@@ -538,3 +538,8 @@ main > .desert{
 }
 
 .strip .photo.artwork .poster-face{overflow:hidden}
+
+/* Keep the gold rim, captions and neighbouring tiles outside the moving image. */
+.strip .photo picture,.portrait picture{display:block;overflow:hidden;isolation:isolate;flex:none;width:100%}
+.portrait picture{height:100%}
+.strip .photo picture{aspect-ratio:var(--ratio)}
