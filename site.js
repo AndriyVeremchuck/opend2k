@@ -107,7 +107,6 @@ function reflectFullscreen(){
 document.addEventListener('fullscreenchange',reflectFullscreen)
 function archiveBar(home){
   return `<div class="archive-bar">
-    <h2 class="over">Візуальний архів</h2>
     <div class="filters" role="group" aria-label="Сторінки архіву"></div>
     ${home?'<div class="switch"></div>':''}
   </div>`

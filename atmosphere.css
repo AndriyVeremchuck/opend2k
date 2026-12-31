@@ -589,10 +589,8 @@ dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'
 
 /* Equal side columns keep the page ranges on the centre line even without a switch. */
 .archive-bar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:1rem;margin:0 0 1.6rem}
-.archive-bar h2.over{margin:0;white-space:nowrap;font:700 clamp(.75rem,.98vw,1rem)/1.25 Arial,sans-serif;letter-spacing:.14em}
-.archive-bar .over:before{width:1.6rem}
 .archive-bar .filters,.filters.bottom{gap:.4rem;justify-content:center}
-.archive-bar .filters{padding:0;margin:0;min-width:0}
+.archive-bar .filters{grid-column:2;padding:0;margin:0;min-width:0}
 .archive-bar .filters button,.filters.bottom button{font-size:clamp(.78rem,.86vw,.94rem);padding:.46rem clamp(.52rem,.74vw,.95rem)}
 .archive-bar .switch{justify-self:end;width:auto}
 .archive-bar .switch button{font-size:.82rem;padding:.56rem .68rem;white-space:nowrap}
@@ -602,14 +600,12 @@ dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'
 @media(max-width:1080px){
  .archive-bar{gap:.9rem .5rem}
  .archive-bar .switch{grid-column:1/-1;grid-row:1;justify-self:center}
- .archive-bar .over:before{display:none}
  .archive-bar .filters button,.filters.bottom button{padding:.45rem .49rem}
 }
 @media(max-width:780px){
  .archive-bar{display:flex;flex-direction:column;margin-bottom:1rem}
  .archive-bar .switch{order:-1}
  .archive-bar .switch button{font-size:.78rem;padding:.54rem .36rem}
- .archive-bar h2.over{justify-content:center}
 }
 .hero.desert{background:#090d12}
 .desert .lead p{max-width:48ch}
