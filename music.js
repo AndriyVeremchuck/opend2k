@@ -215,5 +215,145 @@ const tracks=[
   "time": 138,
   "src": "audio/arrakis-mix-6bc924ec5b55c84a.mp3",
   "original": "WAITGAME.AUD"
+ },
+ {
+  "title": "Ковальня бурі",
+  "group": "Арракіс · Метал",
+  "time": 96,
+  "src": "audio/desert-01.mp3",
+  "original": "desert-01.mp3"
+ },
+ {
+  "title": "Чорні крила",
+  "group": "Арракіс · Метал",
+  "time": 96,
+  "src": "audio/desert-02.mp3",
+  "original": "desert-02.mp3"
+ },
+ {
+  "title": "Залізна варта",
+  "group": "Арракіс · Метал",
+  "time": 96,
+  "src": "audio/desert-03.mp3",
+  "original": "desert-03.mp3"
+ },
+ {
+  "title": "Паща пустелі",
+  "group": "Арракіс · Метал",
+  "time": 96,
+  "src": "audio/desert-04.mp3",
+  "original": "desert-04.mp3"
+ },
+ {
+  "title": "Палаючий горизонт",
+  "group": "Арракіс · Метал",
+  "time": 96,
+  "src": "audio/desert-05.mp3",
+  "original": "desert-05.mp3"
+ },
+ {
+  "title": "Пил на броні",
+  "group": "Арракіс · Хардрок",
+  "time": 96,
+  "src": "audio/desert-06.mp3",
+  "original": "desert-06.mp3"
+ },
+ {
+  "title": "Курс на Арракіс",
+  "group": "Арракіс · Хардрок",
+  "time": 96,
+  "src": "audio/desert-07.mp3",
+  "original": "desert-07.mp3"
+ },
+ {
+  "title": "Іскри реактора",
+  "group": "Арракіс · Хардрок",
+  "time": 96,
+  "src": "audio/desert-08.mp3",
+  "original": "desert-08.mp3"
+ },
+ {
+  "title": "Грім над каньйоном",
+  "group": "Арракіс · Хардрок",
+  "time": 96,
+  "src": "audio/desert-09.mp3",
+  "original": "desert-09.mp3"
+ },
+ {
+  "title": "Останній всюдихід",
+  "group": "Арракіс · Хардрок",
+  "time": 96,
+  "src": "audio/desert-10.mp3",
+  "original": "desert-10.mp3"
+ },
+ {
+  "title": "Маяк у дюнах",
+  "group": "Арракіс · Транс",
+  "time": 96,
+  "src": "audio/desert-11.mp3",
+  "original": "desert-11.mp3"
+ },
+ {
+  "title": "Спайсова течія",
+  "group": "Арракіс · Транс",
+  "time": 96,
+  "src": "audio/desert-12.mp3",
+  "original": "desert-12.mp3"
+ },
+ {
+  "title": "Орбіта двох місяців",
+  "group": "Арракіс · Транс",
+  "time": 96,
+  "src": "audio/desert-13.mp3",
+  "original": "desert-13.mp3"
+ },
+ {
+  "title": "Сигнал із січа",
+  "group": "Арракіс · Транс",
+  "time": 96,
+  "src": "audio/desert-14.mp3",
+  "original": "desert-14.mp3"
+ },
+ {
+  "title": "Лінія щита",
+  "group": "Арракіс · Транс",
+  "time": 96,
+  "src": "audio/desert-15.mp3",
+  "original": "desert-15.mp3"
+ },
+ {
+  "title": "Вода під скелею",
+  "group": "Арракіс · Діпвейв",
+  "time": 96,
+  "src": "audio/desert-16.mp3",
+  "original": "desert-16.mp3"
+ },
+ {
+  "title": "Тіні Каладана",
+  "group": "Арракіс · Діпвейв",
+  "time": 96,
+  "src": "audio/desert-17.mp3",
+  "original": "desert-17.mp3"
+ },
+ {
+  "title": "Сни навігатора",
+  "group": "Арракіс · Діпвейв",
+  "time": 96,
+  "src": "audio/desert-18.mp3",
+  "original": "desert-18.mp3"
+ },
+ {
+  "title": "Попіл над палацом",
+  "group": "Арракіс · Діпвейв",
+  "time": 96,
+  "src": "audio/desert-19.mp3",
+  "original": "desert-19.mp3"
+ },
+ {
+  "title": "До першого сонця",
+  "group": "Арракіс · Діпвейв",
+  "time": 96,
+  "src": "audio/desert-20.mp3",
+  "original": "desert-20.mp3"
  }
 ];

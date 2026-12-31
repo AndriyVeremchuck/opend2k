@@ -507,3 +507,18 @@ main > .desert{
 @media(max-height:520px),(max-width:760px){
   .desert .thanks{margin-bottom:0}
 }
+
+#crest[data-house="4"]{--halo:#25c6bf}
+.sietch{padding:clamp(28px,5vw,80px) var(--pad) 110px;text-align:center;background:radial-gradient(ellipse at 50% 0,#16303788,transparent 55%),#090d11}
+.sietch .over{justify-content:center}
+.sietch h2{margin:1.2rem auto 2rem}
+.sietch-grid{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.5vw,26px);max-width:108rem;margin:0 auto 4rem}
+.sietch-frame{position:relative;display:block;width:100%;padding:0;overflow:hidden;border:1px solid #b99d68;border-radius:4px;box-shadow:0 10px 24px #0007;cursor:zoom-in;container-type:inline-size;background:#100e0b}
+.sietch-frame img{display:block;width:100%;height:auto;transition:transform .45s}
+.sietch-frame:is(:hover,:focus-visible){border-color:var(--accent)}
+.sietch-frame:not(.suit-plate):hover img{transform:scale(1.045)}
+.sietch-frame>span{position:absolute;bottom:0;left:0;width:100%;padding:8% 2% 3%;background:linear-gradient(transparent,#080808ed);color:#fff3d5;letter-spacing:.055em;font:600 clamp(1rem,1.5vw,1.7rem) Georgia,serif}
+.suit-plate{max-width:76rem;margin:0 auto 5rem}
+.sietch-grid.archive{grid-template-columns:1fr 3.154fr;align-items:center}
+@media(min-width:861px){header nav{gap:clamp(.6rem,1.55vw,2rem)}header nav a{font-size:clamp(.72rem,1.08vw,.94rem)}}
+@media(max-width:720px){.sietch-grid,.sietch-grid.archive{grid-template-columns:1fr}.archive button:first-child{width:62%;margin:auto}}

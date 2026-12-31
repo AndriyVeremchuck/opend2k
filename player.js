@@ -136,7 +136,7 @@
    for(const type of gestures)document[enable?'addEventListener':'removeEventListener'](type,unlock,true)
  }
  function unlock(e){
-   if(e.target.closest?.('#play,#prevSong,#nextSong,[data-track],.trailer,[href="#video"]'))return
+   if(e.target.closest?.('.stylus,#play,#prevSong,#nextSong,[data-track],.trailer,[href="#video"]'))return
    if(!cinema.hidden||location.hash==='#video')return
    start()
  }

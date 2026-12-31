@@ -11,7 +11,8 @@ const teams=[
  ['ordos','Ордоси','#64e4b0','Смарагдова кобра','Торговці з крижаної Сигми Драконіс купують перемогу за спайс. Ордоси пускають у тил диверсантів, а «Девіатор» на короткий час повертає ворожі машини проти їхніх власників.'],
  ['emperor','Імператор','#ffd371','Золотий лев','Імператор Корріно зіштовхнув Доми в боротьбі за спайс. Тепер на карту поставлено сам трон. Сардаукари тримають лінію, а «Бастіон» прикриває піхоту бронею.']
 ]
-const tabs=[['arrakis','Арракіс'],teams[0],teams[2],teams[1],teams[3],['music','Музика'],['video','Відео']]
+teams.push(['fremen','Фримени','#7be2da','Шай-Хулуд','Фримени бережуть воду в підземних сієчах і ходять піском без ритму. Коли сардаукари входять в ущелину, на гребені вже чекають вершники черва.'])
+const tabs=[['arrakis','Арракіс'],teams[0],teams[2],teams[1],teams[3],teams[4],['music','Музика'],['video','Відео']]
 const names=['Мала плита','Велика плита','Вітрова пастка','Казарми','Стіна','Переробний завод','Гарматна вежа','Радар','Ракетна вежа','Авіазавод','Завод легкої техніки','Сховище','Завод важкої техніки','Космопорт','Ремонтний цех','Дослідницький центр Ікс','Палац','Будмайданчик']
 const info=['Готує фундамент площею 2 × 2 клітинки.','Вкриває бетоном ділянку 3 × 3.','Перетворює вітер пустелі на енергію для бази.','Готують піхоту й фахівців для підтримки загонів.','Перекриває наземний прохід до бази.','Приймає комбайни та перетворює спайс на кредити.','Обстрілює наземні цілі біля периметра.','Відкриває огляд поля бою на мінікарті.','Прикриває підступи до бази та небо над нею.','Забезпечує повітряну підтримку.','Випускає розвідувальні машини та швидке прикриття.','Збільшує запас ресурсів, який може втримати база.','Випускає танки, комбайни й мобільні будмайданчики.','Приймає замовлення на техніку з орбіти. Ціни й запаси змінюються.','Повертає пошкоджену техніку до строю.','Поліпшення відкривають спеціальну техніку та резерви Дому.','Відкриває особливу дію Дому.','Розгортається з МБМ. Виберіть його або натисніть B, щоб відкрити меню споруд.']
 const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
@@ -24,7 +25,7 @@ function render(){
   window.switchRadio(studio)
   if(!cinema.hidden&&!movie)endFilm()
   $('main').hidden=movie
-  const h=teams.findIndex(t=>t[0]===location.hash.slice(1)), team=movie?tabs.at(-1):studio?tabs.at(-2):teams[h]||tabs[0]
+  const h=teams.findIndex(t=>t[0]===(location.hash==='#fremen-suit'?'fremen':location.hash.slice(1))), team=movie?tabs.at(-1):studio?tabs.at(-2):teams[h]||tabs[0]
   document.documentElement.dataset.house=String(h)
   document.documentElement.style.setProperty('--accent',team[2]||'#f5bd71')
   document.title=team[1]+' · OpenD2K'
@@ -39,12 +40,12 @@ function render(){
     if(['#gallery','#house-art'].includes(location.hash)){group=0;category='Усі'}
     home()
   }
+  else if(h===4)fremenPage()
   else house(h)
-  if(location.hash==='#fremen'){
-    group=0; category='Усі'; fill()
-    const i=album.findIndex(p=>p.diagram),btn=$('.photos [data-index="'+i+'"]')
+  if(location.hash==='#fremen-suit'){
+    const btn=$('.suit-plate')
     btn.scrollIntoView({block:'center',behavior:'instant'})
-    openPhoto(i,btn)
+    openPhoto(0,btn)
   }
   else if(location.hash==='#house-art')$('#house-art').scrollIntoView({behavior:'instant'})
   else if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
@@ -146,7 +147,7 @@ function drawRows(){
         [8,29,30,40,50,56,66,86],
         [23,24,33,34,38,41,45,51,57,67,87],
         [15,25,35,36,42,52,54,68,79,88,180]
-      ][i].includes(+p.id)||p.title.startsWith(t[1]+' · '))
+      ][i]?.includes(+p.id)||p.title.startsWith(t[1]+' · '))
       const name=({'002':'Битва за Арракіс','017':'Мінометник на позиції','025':'Сардаукар у бою','027':'Мінометна обслуга','048':'Підйом вантажу','069':'Туман війни','070':'Фронтальна атака','071':'Танк у завісі','074':'Силуети в тумані','075':'Засідка','076':'Межа видимості'})[p.id]||p.title.replace(/^.*? · /,'').replace('Атрідів','Атрейдесів')
       album[p.index].accent=team?.[2]
       album[p.index].label=name
@@ -295,17 +296,57 @@ const scenes = {
   ]
 }
 // The gallery and the six cards on each house page use the same artwork.
+const desertTitles=[
+  "Вершник бурі",
+  "Блакить Ібаду",
+  "Місто під горою",
+  "Пастка для Імператора",
+  "Зелений сон",
+  "На краю затемнення",
+  "Збір роси",
+  "Сходи сієчу",
+  "Хранителька води",
+  "Підземне море",
+  "Майстерня дистикостів",
+  "Ринок прянощів",
+  "Сад Лієта",
+  "Крок без ритму",
+  "Поклик Шай-Хулуда",
+  "Крізь Коріоліс",
+  "Закам’янілий хребет",
+  "Тиша перед ударом",
+  "Зоряний компас",
+  "Білі обладунки",
+  "Засідка на збирач",
+  "Бій над ущелиною",
+  "Сліди облоги",
+  "Крис-ніж",
+  "Пам’ять предків",
+  "Ранок після бурі",
+  "Харконнени · Рука смерті",
+  "Атрейдеси · Удар з неба",
+  "Ордоси · Зелений туман",
+  "Імператор · Десант сардаукарів"
+]
+scenes.fremen=desertTitles.slice(0,6).map(t=>[t,1664,936])
+function desertArt(n){
+  const title=desertTitles[n-1], path='art/fremen/'+n
+  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:640,img:path+'.webp',thumb:path+'-sm.webp'}
+}
 function houseArt(h){
   const [slug,house,accent]=teams[h]
   return scenes[slug].map(([title,w,height],i)=>{
-    const id=slug+'-'+(i+1),path='art/houses/'+id
+    const id=slug+'-'+(i+1),path=h===4?'art/fremen/'+(i+1):'art/houses/'+id
     return {id,house:h,title,label:house+' · '+title,cat:house,accent,w,h:height,
       img:path+'.webp',thumb:path+'-sm.webp',tw:640}
   })
 }
 const artSets=[0,2,1,3].map(houseArt)
 gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
-gallery.splice(Math.floor(gallery.length/2),0,{id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'})
+const diagram={id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'}
+const archive=gallery.filter(p=>['026','091'].includes(p.id))
+for(const p of archive)gallery.splice(gallery.indexOf(p),1)
+gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
   {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}
@@ -329,9 +370,34 @@ function houseScenes(h){
   }
 }
 
+function heroPanel(h){
+  const [,title,,totem,desc]=teams[h]
+  return `<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><div class="house-scenes" role="group" aria-label="Ілюстрації Дому"></div></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>`
+}
+function fremenPage(){
+  album=[diagram,...Array.from({length:20},(_,i)=>desertArt(i+7)),
+    ...archive.map(p=>({...p,poster:true,label:p.title}))]
+  function frame(i){
+    const p=album[i]
+    return `<button class="sietch-frame ${i===0?'suit-plate':''}" data-index="${i}" aria-label="Збільшити — ${p.title}">
+      <img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="${i===0?'96vw':'(max-width:720px) 92vw, 44vw'}">
+      ${p.poster?posterBand(p):i===0?'':'<span>'+p.title+'</span>'}
+    </button>`
+  }
+  $('main').innerHTML=heroPanel(4)+`<section class="sietch">
+    <div class="over">Спорядження фримена</div><h2>Дистикост</h2>
+    ${frame(0)}
+    <div class="over">Галерея</div><h2>Життя серед пісків</h2>
+    <div class="sietch-grid">${album.slice(1,21).map((_,i)=>frame(i+1)).join('')}</div>
+    <h2>З архіву</h2><div class="sietch-grid archive">${archive.map((_,i)=>frame(i+21)).join('')}</div>
+  </section>`
+  houseScenes(4)
+  pauseCrest=drawCrest(4)
+}
+
 function house(h){
   album=[]
-  const [,title,,totem,desc]=teams[h],{b,u}=houses[h]
+  const [,title]=teams[h],{b,u}=houses[h]
   const unique=['Роса','Жар','Марево','Бастіон'][h]
   const power=['На стоянці ремонтує машину поруч.','З пошкодженнями стріляє швидше.','У русі отримує менше шкоди.','Бере на себе частину шкоди піхоті поруч.'][h]
   const ids=[17,3,10,12,9,...(h===3?[]:[16]),13]
@@ -360,7 +426,7 @@ function house(h){
       <div class="grid">${items.map(x=>card(x,i===17,i===13)).join('')}</div>
     </section>`
   }
-  $('main').innerHTML=`<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><div class="house-scenes" role="group" aria-label="Ілюстрації Дому"></div></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>
+  $('main').innerHTML=`${heroPanel(h)}
   <section class="book"><div class="over">Довідник Дому</div><h2>База й війська</h2><p class="model-tip">Натисніть картку, щоб роздивитися ілюстрацію та 3D-модель. Перетягуйте модель, щоб повернути її.</p>
   <p class="note">Базові характеристики на звичайній складності. Огляд і дальність вказано в клітинках, шкоду — до дії броні. Бонуси місії й поліпшення змінюють показники. Доступність залежить від рівня технологій.</p>
   <div class="jump">${ids.map(i=>'<button data-jump="'+i+'">'+names[i]+'</button>').join('')}</div>

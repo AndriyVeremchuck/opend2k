@@ -3,13 +3,14 @@ function drawCrest(h){
  const canvas=document.querySelector('#crest canvas'),image=new Image()
  let measure,stopped=false,frame,release=()=>{},x=0,y=0
  // Centre each sigil on its actual metalwork, independently of the menu columns.
- const [cx,cy,radius]=[[219,368,201],[1036,370,202],[622,374,184],[1450,358,192]][h]
+ const [cx,cy,radius]=[[219,368,201],[1036,370,202],[622,374,184],[1450,358,192],[256,256,206]][h]
  image.onload=()=>{
   if(stopped)return
   const tile=document.createElement('canvas')
   tile.width=tile.height=512
   const ctx=tile.getContext('2d')
-  ctx.drawImage(image,256-cx,256-cy)
+  if(h===4)ctx.drawImage(image,55,55,402,402)
+  else ctx.drawImage(image,256-cx,256-cy)
   // Keep the metal untouched. Tint only the cool nebula in the imperial atlas
   // before sharing the tile between WebGL, the still image and full screen.
   if(h===3){
@@ -35,7 +36,7 @@ function drawCrest(h){
   ctx.globalCompositeOperation='source-over'
   const button=document.querySelector("#crest")
   button.dataset.index=album.length
-  album.push({img:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
+  album.push({img:h===4?image.src:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
   const startZoom=189.2,maxZoom=203.2
   let zoom=startZoom,scale=startZoom/100
   // Only constrain the projected disk when it reaches a layout boundary.
@@ -113,7 +114,8 @@ function drawCrest(h){
     // Lion: mane, face, muzzle, cheekbones and eye sockets.
     [[1450,349,125,143,.047],[1450,325,91,88,.066],[1450,347,48,52,.057],
      [1417,357,39,42,.023],[1483,357,39,42,.023],
-     [1424,311,26,19,-.014],[1476,311,26,19,-.014]]
+     [1424,311,26,19,-.014],[1476,311,26,19,-.014]],
+    [[256,256,51,51,.072],[256,256,130,130,.032]]
   ][h]
   const profile=forms.map(([x,y,rx,ry,z])=>
     `raiseForm(xy,vec2(${x-cx}.,${cy-y}.),vec2(${rx}.,${ry}.),${z},height,slope);`
@@ -256,6 +258,6 @@ function drawCrest(h){
   release=()=>{gl.deleteTexture(texture);gl.deleteProgram(program);gl.getExtension('WEBGL_lose_context')?.loseContext()}
   paint(0)
  }
- image.src=atlas
+ image.src=h===4?'art/fremen/crest.webp':atlas
  return ()=>{stopped=true;measure?.disconnect();cancelAnimationFrame(frame);release()}
 }

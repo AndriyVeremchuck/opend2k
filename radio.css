@@ -29,10 +29,6 @@
 .label:before{inset:6%;border:1px solid #fff8c980}
 .label:after{inset:44%;background:linear-gradient(130deg,#fff,#6b5b42,#fff);box-shadow:0 0 0 .19rem #221b11}
 @keyframes spin-disc{to{transform:rotate(360deg)}}
-.arm{position:absolute;width:11cqh;height:11cqh;right:10%;top:12%;background:radial-gradient(circle,#100f0b 10%,#b79b6f 18%,#362c21 50%,#b89863 53%,#0b0b0a 63%);border-radius:50%;filter:drop-shadow(.25rem .5rem .25rem #000);transform:rotate(4deg);transition:transform .7s}
-.playing .arm{transform:rotate(22deg)}
-.arm i{position:absolute;top:32%;left:36%;height:55cqh;width:28%;background:linear-gradient(90deg,#594730,#ebd7ad,#90754d,#e4c99e);border-radius:.2rem}
-.arm i:after{content:"";position:absolute;bottom:-6cqh;left:-2cqh;width:6cqh;height:11cqh;background:linear-gradient(90deg,#62563e,#d6b37d,#3f3425);transform:rotate(19deg);border-bottom:2cqh solid #a04b21}
 .power{position:absolute;bottom:5%;right:4%;font:600 .62rem monospace;color:#c39b73}
 .power:before{content:"";display:inline-block;width:.45rem;height:.45rem;border-radius:50%;margin-right:.38rem;background:#77502e}
 .playing .power:before{background:#ffb355;box-shadow:0 0 9px #ff8a22}
@@ -67,10 +63,33 @@
  .radio-label b{font-size:1rem}
 }
 @media(prefers-reduced-motion:reduce){.label{animation:none}}
-.playing .arm{transform:rotate(43deg)}
+
 @media(max-width:680px){
  header nav{justify-content:center;flex-wrap:wrap;gap:0 .9rem;overflow:visible}
  header nav a{padding:.38rem 0;font-size:.78rem}
  header nav .github{width:1.45rem;height:1.7rem}
  header nav .github svg{width:1.15rem}
 }
+
+/* Absolute pivot anchored to the record. Shaft, cartridge and ruby tip scale as one. */
+#studio .arm{
+  --radius:0px;--reach:0px;
+  position:absolute;right:auto;left:0;top:0;width:var(--radius);height:var(--reach);
+  transform-origin:0 0;transform:rotate(0);transition:none;background:none;pointer-events:none;
+  filter:drop-shadow(2px 4px 4px #000b)
+}
+#studio .arm::before{content:"";position:absolute;top:0;left:0;translate:-50% -50%;width:22%;aspect-ratio:1;border-radius:50%;
+ background:radial-gradient(circle,#171714 11%,#b39b73 13%,#554634 52%,#b99966 55%,#0b0b0a 64%,#977442 69%,transparent 70%)}
+#studio .arm i{position:absolute;background:linear-gradient(90deg,#594730,#ebd7ad,#90754d,#e4c99e);border-radius:.2rem;top:-2%;left:-3.4%;width:6.8%;height:94%;box-shadow:0 0 2px #0008}
+#studio .arm i:after{display:none}
+#studio .stylus{position:absolute;bottom:0;left:0;width:12%;height:17%;transform-origin:50% 100%;transform:translateX(-50%) rotate(12deg);background:linear-gradient(90deg,#564739,#dac59a,#9d7d4e,#453728);border-radius:8%;box-shadow:inset 0 0 2px #27170b}
+#studio .stylus:after{content:"";position:absolute;bottom:-1%;left:0;width:100%;height:16%;background:#ae511d;border-radius:10%}
+#studio .stylus:before{content:"";position:absolute;left:37%;top:99%;width:26%;aspect-ratio:1;border-radius:50%;background:#ffba74;box-shadow:0 0 3px #ff8318;z-index:1}
+
+#studio .platter{left:50%;height:min(94cqh,66cqw)}
+#studio .stylus{pointer-events:auto;touch-action:none;cursor:grab;outline-offset:4px;min-width:14px;z-index:3}
+#studio .stylus:active{cursor:grabbing}
+#studio .stylus:before{inset:-10px;top:-7px;width:auto;aspect-ratio:auto;border-radius:0;background:none;box-shadow:none}
+#studio .groove-name{position:absolute;bottom:3%;left:3%;max-width:94%;padding:.4rem .75rem;color:#ffdb97;font:bold .88rem monospace;background:#0e0e0df5;border:1px solid #91673f;pointer-events:none;z-index:4}
+#studio .power{right:2%;bottom:3%}
+
