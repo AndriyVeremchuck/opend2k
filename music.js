@@ -1,159 +1,5 @@
 const tracks=[
  {
-  "title": "Штурм Арракіса",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 244,
-  "src": "audio/5beb84195ceefb2c.mp3",
-  "original": "ARAKATAK.AUD"
- },
- {
-  "title": "Засідка в ущелині",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 255,
-  "src": "audio/a79a934e2a773973.mp3",
-  "original": "AMBUSH.AUD"
- },
- {
-  "title": "Повернення орла",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 256,
-  "src": "audio/713417e6309ea356.mp3",
-  "original": "ATREGAIN.AUD"
- },
- {
-  "title": "Голос сестер",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 192,
-  "src": "audio/e64893ef0ca02d4e.mp3",
-  "original": "BennGess2.aud"
- },
- {
-  "title": "Тінь Ордосів",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 314,
-  "src": "audio/49edc332ecb9db62.mp3",
-  "original": "ENTORDOS.AUD"
- },
- {
-  "title": "Проти трону",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 351,
-  "src": "audio/1b989bb8d8d0427e.mp3",
-  "original": "FIGHTPWR.AUD"
- },
- {
-  "title": "Голос сієчу",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 271,
-  "src": "audio/ef9fd99e34fe1283.mp3",
-  "original": "FREMEN.AUD"
- },
- {
-  "title": "Удар барона",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 257,
-  "src": "audio/1b5c8031244a8dea.mp3",
-  "original": "HARK_BAT.AUD"
- },
- {
-  "title": "Сталь Ґ’єді Прайм",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 214,
-  "src": "audio/3eabd1647983df44.mp3",
-  "original": "Harkonnen_(Rock).aud"
- },
- {
-  "title": "Золотий престол",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 517,
-  "src": "audio/aeae366a7a7e16e1.mp3",
-  "original": "HouseCorrino.aud"
- },
- {
-  "title": "Море піску",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 304,
-  "src": "audio/2d9343211ec7ab7c.mp3",
-  "original": "LANDSAND.AUD"
- },
- {
-  "title": "Ритм механізмів",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 278,
-  "src": "audio/7e221d80d67d2813.mp3",
-  "original": "MekanikzTweek.aud"
- },
- {
-  "title": "Ціна зради",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 411,
-  "src": "audio/f97c26355f668f48.mp3",
-  "original": "Misuse.aud"
- },
- {
-  "title": "Перед наказом",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 53,
-  "src": "audio/8f922f019c022a63.mp3",
-  "original": "OPTIONS.AUD"
- },
- {
-  "title": "Змова в палаці",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 273,
-  "src": "audio/4110f1b8d3bdbc76.mp3",
-  "original": "PLOTTING.AUD"
- },
- {
-  "title": "Схід червоного сонця",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 217,
-  "src": "audio/1d932d9870200a79.mp3",
-  "original": "RISEHARK.AUD"
- },
- {
-  "title": "Залізна варта",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 250,
-  "src": "audio/36c67f53c98c3e72.mp3",
-  "original": "ROBOTIX.AUD"
- },
- {
-  "title": "Після битви",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 126,
-  "src": "audio/92c3fbaf3ece2072.mp3",
-  "original": "SCORE.AUD"
- },
- {
-  "title": "Кроки легіону",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 242,
-  "src": "audio/3bcf86bb36358b58.mp3",
-  "original": "SOLDAPPR.AUD"
- },
- {
-  "title": "Розвідники спайсу",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 311,
-  "src": "audio/5575239d52b125ec.mp3",
-  "original": "SPICESCT.AUD"
- },
- {
-  "title": "Перший форпост",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 272,
-  "src": "audio/53a3208ea9ca4541.mp3",
-  "original": "UNDERCON.AUD"
- },
- {
-  "title": "Затишшя перед бурею",
-  "group": "Dune 2000 · Gruntmods",
-  "time": 254,
-  "src": "audio/6bc924ec5b55c84a.mp3",
-  "original": "WAITGAME.AUD"
- },
- {
   "title": "Обрій Арракіса",
   "group": "Dusha Fork · Меню",
   "time": 60,
@@ -215,5 +61,159 @@ const tracks=[
   "time": 103,
   "src": "audio/11368bcbb1a349a9.mp3",
   "original": "02-combat.wav"
+ },
+ {
+  "title": "Штурм Арракіса (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 96,
+  "src": "audio/arrakis-mix-5beb84195ceefb2c.mp3",
+  "original": "ARAKATAK.AUD"
+ },
+ {
+  "title": "Засідка в ущелині (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 90,
+  "src": "audio/arrakis-mix-a79a934e2a773973.mp3",
+  "original": "AMBUSH.AUD"
+ },
+ {
+  "title": "Повернення орла (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 111,
+  "src": "audio/arrakis-mix-713417e6309ea356.mp3",
+  "original": "ATREGAIN.AUD"
+ },
+ {
+  "title": "Голос сестер (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 89,
+  "src": "audio/arrakis-mix-e64893ef0ca02d4e.mp3",
+  "original": "BennGess2.aud"
+ },
+ {
+  "title": "Тінь Ордосів (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 139,
+  "src": "audio/arrakis-mix-49edc332ecb9db62.mp3",
+  "original": "ENTORDOS.AUD"
+ },
+ {
+  "title": "Проти трону (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 87,
+  "src": "audio/arrakis-mix-1b989bb8d8d0427e.mp3",
+  "original": "FIGHTPWR.AUD"
+ },
+ {
+  "title": "Голос сієчу (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 129,
+  "src": "audio/arrakis-mix-ef9fd99e34fe1283.mp3",
+  "original": "FREMEN.AUD"
+ },
+ {
+  "title": "Удар барона (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 144,
+  "src": "audio/arrakis-mix-1b5c8031244a8dea.mp3",
+  "original": "HARK_BAT.AUD"
+ },
+ {
+  "title": "Сталь Ґ’єді Прайм (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 122,
+  "src": "audio/arrakis-mix-3eabd1647983df44.mp3",
+  "original": "Harkonnen_(Rock).aud"
+ },
+ {
+  "title": "Золотий престол (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 129,
+  "src": "audio/arrakis-mix-aeae366a7a7e16e1.mp3",
+  "original": "HouseCorrino.aud"
+ },
+ {
+  "title": "Море піску (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 108,
+  "src": "audio/arrakis-mix-2d9343211ec7ab7c.mp3",
+  "original": "LANDSAND.AUD"
+ },
+ {
+  "title": "Ритм механізмів (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 127,
+  "src": "audio/arrakis-mix-7e221d80d67d2813.mp3",
+  "original": "MekanikzTweek.aud"
+ },
+ {
+  "title": "Ціна зради (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 108,
+  "src": "audio/arrakis-mix-f97c26355f668f48.mp3",
+  "original": "Misuse.aud"
+ },
+ {
+  "title": "Перед наказом (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 93,
+  "src": "audio/arrakis-mix-8f922f019c022a63.mp3",
+  "original": "OPTIONS.AUD"
+ },
+ {
+  "title": "Змова в палаці (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 100,
+  "src": "audio/arrakis-mix-4110f1b8d3bdbc76.mp3",
+  "original": "PLOTTING.AUD"
+ },
+ {
+  "title": "Схід червоного сонця (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 122,
+  "src": "audio/arrakis-mix-1d932d9870200a79.mp3",
+  "original": "RISEHARK.AUD"
+ },
+ {
+  "title": "Залізна варта (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 87,
+  "src": "audio/arrakis-mix-36c67f53c98c3e72.mp3",
+  "original": "ROBOTIX.AUD"
+ },
+ {
+  "title": "Після битви (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 83,
+  "src": "audio/arrakis-mix-92c3fbaf3ece2072.mp3",
+  "original": "SCORE.AUD"
+ },
+ {
+  "title": "Кроки легіону (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 104,
+  "src": "audio/arrakis-mix-3bcf86bb36358b58.mp3",
+  "original": "SOLDAPPR.AUD"
+ },
+ {
+  "title": "Розвідники спайсу (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 92,
+  "src": "audio/arrakis-mix-5575239d52b125ec.mp3",
+  "original": "SPICESCT.AUD"
+ },
+ {
+  "title": "Перший форпост (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 113,
+  "src": "audio/arrakis-mix-53a3208ea9ca4541.mp3",
+  "original": "UNDERCON.AUD"
+ },
+ {
+  "title": "Затишшя перед бурею (Arrakis Mix)",
+  "group": "Арракіс · Ремікси",
+  "time": 138,
+  "src": "audio/arrakis-mix-6bc924ec5b55c84a.mp3",
+  "original": "WAITGAME.AUD"
  }
 ];
