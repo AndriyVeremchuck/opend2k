@@ -216,42 +216,6 @@
 <a id="art"></a>
 ## Галерея Арракіса
 
-[Переглянути всі 24 сцени на сайті](https://andriyveremchuck.github.io/opend2k/#gallery) · На сайті виберіть Дім, щоб побачити його шість ілюстрацій.
-
-### Атрейдеси
-
-<p align="center"><img src="docs/media/houses/atreides-1.webp" width="49%" alt="Атрейдеси · Крізь Браму Бурі"> <img src="docs/media/houses/atreides-2.webp" width="49%" alt="Атрейдеси · Серце іонної станції"></p>
-
-<p align="center"><img src="docs/media/houses/atreides-3.webp" width="49%" alt="Атрейдеси · Звуковий пролом"> <img src="docs/media/houses/atreides-4.webp" width="49%" alt="Атрейдеси · Останній щит"></p>
-
-<p align="center"><img src="docs/media/houses/atreides-5.webp" width="49%" alt="Атрейдеси · Жнива на світанку"> <img src="docs/media/houses/atreides-6.webp" width="49%" alt="Атрейдеси · Пам’ять Каладана"></p>
-
-### Ордоси
-
-<p align="center"><img src="docs/media/houses/ordos-1.webp" width="49%" alt="Ордоси · Зникнення в дюнах"> <img src="docs/media/houses/ordos-2.webp" width="49%" alt="Ордоси · Потаємний Ікс"></p>
-
-<p align="center"><img src="docs/media/houses/ordos-3.webp" width="49%" alt="Ордоси · Лезо каньйону"> <img src="docs/media/houses/ordos-4.webp" width="49%" alt="Ордоси · Сліди під піском"></p>
-
-<p align="center"><img src="docs/media/houses/ordos-5.webp" width="49%" alt="Ордоси · Резонанс змії"> <img src="docs/media/houses/ordos-6.webp" width="49%" alt="Ордоси · Девіатор"></p>
-
-### Харконнени
-
-<p align="center"><img src="docs/media/houses/harkonnen-1.webp" width="49%" alt="Харконнени · Чорна колона"> <img src="docs/media/houses/harkonnen-2.webp" width="49%" alt="Харконнени · Ріки ливарні"></p>
-
-<p align="center"><img src="docs/media/houses/harkonnen-3.webp" width="49%" alt="Харконнени · Рука смерті"> <img src="docs/media/houses/harkonnen-4.webp" width="49%" alt="Харконнени · Надра Ґ’єді Прайм"></p>
-
-<p align="center"><img src="docs/media/houses/harkonnen-5.webp" width="49%" alt="Харконнени · Жар"> <img src="docs/media/houses/harkonnen-6.webp" width="49%" alt="Харконнени · Червоні жнива"></p>
-
-### Імператор
-
-<p align="center"><img src="docs/media/houses/emperor-1.webp" width="49%" alt="Імператор · Золота гвардія"> <img src="docs/media/houses/emperor-2.webp" width="49%" alt="Імператор · Шлях до трону"></p>
-
-<p align="center"><img src="docs/media/houses/emperor-3.webp" width="49%" alt="Імператор · Бастіон"> <img src="docs/media/houses/emperor-4.webp" width="49%" alt="Імператор · Імперський двір"></p>
-
-<p align="center"><img src="docs/media/houses/emperor-5.webp" width="49%" alt="Імператор · Десятина спайсу"> <img src="docs/media/houses/emperor-6.webp" width="49%" alt="Імператор · Сонце над Арракісом"></p>
-
-### Тематичні добірки
-
 Відкрийте добірку, щоб переглянути ілюстрації. У серіях із кількома варіантами одного юніта показано різні художні задуми. Вище описано, як відкрити мінометника, снайпера й особливі машини.
 
 <details>
@@ -374,6 +338,42 @@
 **Місії спільноти.** Оборонний рубіж Коаліції знаті й укріплений майданчик на краю урвища.
 
 <p align="center"><img src="docs/dusha-updates/images/qhd-coalition.webp" width="49%" alt="Війська за стіною в сьомій місії Коаліції знаті"> <img src="docs/dusha-updates/images/qhd-fort.webp" width="49%" alt="База за стінами на скелястому плато"></p>
+
+## Ілюстрації чотирьох Домів
+
+[Переглянути всі 24 сцени на сайті](https://andriyveremchuck.github.io/opend2k/#house-art) · На сайті виберіть Дім, щоб побачити його шість ілюстрацій.
+
+### Атрейдеси
+
+<p align="center"><img src="docs/media/houses/atreides-1.webp" width="49%" alt="Атрейдеси · Крізь Браму Бурі"> <img src="docs/media/houses/atreides-2.webp" width="49%" alt="Атрейдеси · Серце іонної станції"></p>
+
+<p align="center"><img src="docs/media/houses/atreides-3.webp" width="49%" alt="Атрейдеси · Звуковий пролом"> <img src="docs/media/houses/atreides-4.webp" width="49%" alt="Атрейдеси · Останній щит"></p>
+
+<p align="center"><img src="docs/media/houses/atreides-5.webp" width="49%" alt="Атрейдеси · Жнива на світанку"> <img src="docs/media/houses/atreides-6.webp" width="49%" alt="Атрейдеси · Пам’ять Каладана"></p>
+
+### Ордоси
+
+<p align="center"><img src="docs/media/houses/ordos-1.webp" width="49%" alt="Ордоси · Зникнення в дюнах"> <img src="docs/media/houses/ordos-2.webp" width="49%" alt="Ордоси · Потаємний Ікс"></p>
+
+<p align="center"><img src="docs/media/houses/ordos-3.webp" width="49%" alt="Ордоси · Лезо каньйону"> <img src="docs/media/houses/ordos-4.webp" width="49%" alt="Ордоси · Сліди під піском"></p>
+
+<p align="center"><img src="docs/media/houses/ordos-5.webp" width="49%" alt="Ордоси · Резонанс змії"> <img src="docs/media/houses/ordos-6.webp" width="49%" alt="Ордоси · Девіатор"></p>
+
+### Харконнени
+
+<p align="center"><img src="docs/media/houses/harkonnen-1.webp" width="49%" alt="Харконнени · Чорна колона"> <img src="docs/media/houses/harkonnen-2.webp" width="49%" alt="Харконнени · Ріки ливарні"></p>
+
+<p align="center"><img src="docs/media/houses/harkonnen-3.webp" width="49%" alt="Харконнени · Рука смерті"> <img src="docs/media/houses/harkonnen-4.webp" width="49%" alt="Харконнени · Надра Ґ’єді Прайм"></p>
+
+<p align="center"><img src="docs/media/houses/harkonnen-5.webp" width="49%" alt="Харконнени · Жар"> <img src="docs/media/houses/harkonnen-6.webp" width="49%" alt="Харконнени · Червоні жнива"></p>
+
+### Імператор
+
+<p align="center"><img src="docs/media/houses/emperor-1.webp" width="49%" alt="Імператор · Золота гвардія"> <img src="docs/media/houses/emperor-2.webp" width="49%" alt="Імператор · Шлях до трону"></p>
+
+<p align="center"><img src="docs/media/houses/emperor-3.webp" width="49%" alt="Імператор · Бастіон"> <img src="docs/media/houses/emperor-4.webp" width="49%" alt="Імператор · Імперський двір"></p>
+
+<p align="center"><img src="docs/media/houses/emperor-5.webp" width="49%" alt="Імператор · Десятина спайсу"> <img src="docs/media/houses/emperor-6.webp" width="49%" alt="Імператор · Сонце над Арракісом"></p>
 
 <a id="start"></a>
 ## Запуск
