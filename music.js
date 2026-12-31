@@ -84,9 +84,9 @@ const tracks=[
   "original": "ATREGAIN.AUD"
  },
  {
-  "title": "Голос сестер (Arrakis Mix)",
-  "group": "Арракіс · Ремікси",
-  "time": 89,
+  "title": "Голос сестер · Stereo",
+  "group": "Deep trance",
+  "time": 192,
   "src": "audio/arrakis-mix-e64893ef0ca02d4e.mp3",
   "original": "BennGess2.aud"
  },
@@ -133,16 +133,16 @@ const tracks=[
   "original": "HouseCorrino.aud"
  },
  {
-  "title": "Море піску (Arrakis Mix)",
-  "group": "Арракіс · Ремікси",
-  "time": 108,
+  "title": "Море піску · Stereo",
+  "group": "Orchestral",
+  "time": 304,
   "src": "audio/arrakis-mix-2d9343211ec7ab7c.mp3",
   "original": "LANDSAND.AUD"
  },
  {
-  "title": "Ритм механізмів (Arrakis Mix)",
-  "group": "Арракіс · Ремікси",
-  "time": 127,
+  "title": "Ритм механізмів · Stereo",
+  "group": "Industrial metal",
+  "time": 278,
   "src": "audio/arrakis-mix-7e221d80d67d2813.mp3",
   "original": "MekanikzTweek.aud"
  },

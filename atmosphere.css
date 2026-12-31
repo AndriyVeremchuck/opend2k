@@ -436,7 +436,7 @@ main > .desert{
 @media(min-width:761px){
  .hero.team .lead{width:46%;max-width:51rem}
  .hero.team .house-scenes{
-   --scene-width:min(120%,92.4dvh,48vw);
+   --scene-width:min(108%,83.16dvh,43.2vw);
    width:var(--scene-width);max-width:none;
    margin-inline-start:min(0px,calc(50vw - var(--pad) - var(--scene-width)));
    margin-top:clamp(1rem,3.25dvh,2.5rem)
@@ -451,7 +451,7 @@ main > .desert{
 }
 @media(min-width:761px) and (max-height:690px){
  .hero.team .lead p{font-size:.91rem;line-height:1.32}
- .hero.team .house-scenes{margin-top:.8rem;gap:.45rem;--scene-width:min(120%,88dvh,48vw)}
+ .hero.team .house-scenes{margin-top:.8rem;gap:.45rem;--scene-width:min(108%,79.2dvh,43.2vw)}
 }
 @media(max-width:760px){
  .house-scenes{max-width:100%;margin-top:.8rem}
@@ -463,14 +463,14 @@ main > .desert{
  .hero.team .lead p{font-size:.875rem;line-height:1.27;text-wrap:pretty}
   main > .hero.team{padding-bottom:calc(4.4rem + env(safe-area-inset-bottom))}
   .team .space-hint{bottom:calc(49px + env(safe-area-inset-bottom))}
-  .hero.team .house-scenes{width:94vw;max-width:none;margin:.7rem calc(50% - 47vw) 0;gap:6px}
+  .hero.team .house-scenes{width:84.6vw;max-width:none;margin:.7rem calc(50% - 42.3vw) 0;gap:6px}
 }
 @media(max-width:760px) and (min-height:781px) and (orientation:portrait){
   .hero.team .lead{margin-top:-1.45rem}
   .hero.team .house-scenes{margin-top:.9rem}
 }
 @media(min-width:761px) and (max-height:440px){
-  .hero.team .house-scenes{--scene-width:min(120%,81.6dvh,48vw)}
+  .hero.team .house-scenes{--scene-width:min(108%,73.44dvh,43.2vw)}
 }
 /* A tilted print must stay behind the viewer controls. */
 .stage .mount{isolation:isolate}

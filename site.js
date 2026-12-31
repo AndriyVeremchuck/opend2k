@@ -11,7 +11,7 @@ const teams=[
  ['ordos','Ордоси','#64e4b0','Смарагдова кобра','Торговці з крижаної Сигми Драконіс купують перемогу за спайс. Ордоси пускають у тил диверсантів, а «Девіатор» на короткий час повертає ворожі машини проти їхніх власників.'],
  ['emperor','Імператор','#ffd371','Золотий лев','Імператор Корріно зіштовхнув Доми в боротьбі за спайс. Тепер на карту поставлено сам трон. Сардаукари тримають лінію, а «Бастіон» прикриває піхоту бронею.']
 ]
-const tabs=[['arrakis','Арракіс'],teams[0],teams[2],teams[1],teams[3],['video','Відео']]
+const tabs=[['arrakis','Арракіс'],teams[0],teams[2],teams[1],teams[3],['music','Музика'],['video','Відео']]
 const names=['Мала плита','Велика плита','Вітрова пастка','Казарми','Стіна','Переробний завод','Гарматна вежа','Радар','Ракетна вежа','Авіазавод','Завод легкої техніки','Сховище','Завод важкої техніки','Космопорт','Ремонтний цех','Дослідницький центр Ікс','Палац','Будмайданчик']
 const info=['Готує фундамент площею 2 × 2 клітинки.','Вкриває бетоном ділянку 3 × 3.','Перетворює вітер пустелі на енергію для бази.','Готують піхоту й фахівців для підтримки загонів.','Перекриває наземний прохід до бази.','Приймає комбайни та перетворює спайс на кредити.','Обстрілює наземні цілі біля периметра.','Відкриває огляд поля бою на мінікарті.','Прикриває підступи до бази та небо над нею.','Забезпечує повітряну підтримку.','Випускає розвідувальні машини та швидке прикриття.','Збільшує запас ресурсів, який може втримати база.','Випускає танки, комбайни й мобільні будмайданчики.','Приймає замовлення на техніку з орбіти. Ціни й запаси змінюються.','Повертає пошкоджену техніку до строю.','Поліпшення відкривають спеціальну техніку та резерви Дому.','Відкриває особливу дію Дому.','Розгортається з МБМ. Виберіть його або натисніть B, щоб відкрити меню споруд.']
 const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
@@ -20,10 +20,11 @@ let album=[],pauseCrest=()=>{},group=0,category='Усі'
 function render(){
   pauseCrest()
   pauseCrest=()=>{}
-  const movie=location.hash==='#video'
+  const movie=location.hash==='#video',studio=location.hash==='#music'
+  window.switchRadio(studio)
   if(!cinema.hidden&&!movie)endFilm()
   $('main').hidden=movie
-  const h=teams.findIndex(t=>t[0]===location.hash.slice(1)), team=movie?tabs.at(-1):teams[h]||tabs[0]
+  const h=teams.findIndex(t=>t[0]===location.hash.slice(1)), team=movie?tabs.at(-1):studio?tabs.at(-2):teams[h]||tabs[0]
   document.documentElement.dataset.house=String(h)
   document.documentElement.style.setProperty('--accent',team[2]||'#f5bd71')
   document.title=team[1]+' · OpenD2K'
@@ -32,16 +33,23 @@ function render(){
     <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
   </a>`)
   $('nav [aria-current]').scrollIntoView({block:'nearest',inline:'center'})
-  if(movie){$('main').replaceChildren();album=[];watchFilm()}
+  if(studio){album=[]}
+  else if(movie){$('main').replaceChildren();album=[];watchFilm()}
   else if(h<0){
     if(['#gallery','#house-art'].includes(location.hash)){group=0;category='Усі'}
     home()
   }
   else house(h)
-  if(location.hash==='#house-art')$('#house-art').scrollIntoView({behavior:'instant'})
+  if(location.hash==='#fremen'){
+    group=0; category='Усі'; fill()
+    const i=album.findIndex(p=>p.diagram),btn=$('.photos [data-index="'+i+'"]')
+    btn.scrollIntoView({block:'center',behavior:'instant'})
+    openPhoto(i,btn)
+  }
+  else if(location.hash==='#house-art')$('#house-art').scrollIntoView({behavior:'instant'})
   else if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
   else window.scrollTo(0,0)
-  if(!movie){
+  if(!movie&&!studio){
     const hint=document.createElement('span')
     hint.className='space-hint'
     hint.textContent='-= PLEASE PRESS SPACE KEY =-'
@@ -144,7 +152,7 @@ function drawRows(){
       album[p.index].label=name
       const desc=[team?.[1],team?.[1]===p.cat?null:p.cat].filter(Boolean).join(' · ')
       const item=album[p.index]
-      item.poster=group===0 && p.house===undefined
+      item.poster=group===0 && p.house===undefined && !p.diagram
       const picture=`<img src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=item.poster
         ? `<span class="poster-face">${picture}${posterBand(item)}</span>`
@@ -297,6 +305,7 @@ function houseArt(h){
 }
 const artSets=[0,2,1,3].map(houseArt)
 gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
+gallery.splice(Math.floor(gallery.length/2),0,{id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'})
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
   {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}

@@ -3,7 +3,15 @@
  const seek=$('#seek'),vol=$('#volume'),queue=$('.tracklist')
  let index=0,random=false,history=[],bag=[],generation=0
  const failed=new Set()
- const openingSrc='audio/be2375879227a168.mp3'
+ let openingSrc=tracks[Math.floor(Math.random()*tracks.length)].src
+ try{
+   const previous=sessionStorage.getItem('last-opening')
+   if(openingSrc===previous&&tracks.length>1){
+     const other=tracks.filter(t=>t.src!==previous)
+     openingSrc=other[Math.floor(Math.random()*other.length)].src
+   }
+   sessionStorage.setItem('last-opening',openingSrc)
+ }catch{}
  const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
  function total(){
    const minutes=Math.floor(tracks.reduce((n,t)=>n+t.time,0)/60)
@@ -30,6 +38,7 @@
    if(!/^https?:$/.test(location.protocol))return
    const dir=new URL('audio/',document.baseURI)
    const pages=dir.hostname==='andriyveremchuck.github.io'&&dir.pathname==='/opend2k/audio/'
+   if(pages)return // Published audio and playlist ship together.
    const response=await fetch(pages?
      'https://api.github.com/repos/AndriyVeremchuck/opend2k/contents/audio?ref=gh-pages':dir,
      {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(5000)})
@@ -70,6 +79,7 @@
    queue.scrollTop=item.offsetTop-(queue.clientHeight-item.clientHeight)/2
  }
  function expand(open){
+   if(location.hash==="#music")return
    list.hidden=!open
    pl.setAttribute('aria-expanded',open)
    $('.now').setAttribute('aria-expanded',open)
@@ -147,7 +157,8 @@
    queue.children[index].setAttribute('aria-current','true')
    const t=tracks[index]
    $('#song').textContent=t.title;$('#record').textContent=t.group
-   audio.src=t.src;tick()
+   audio.src=t.src+'?v=studio48';tick()
+   window.syncRadio(t,index)
    if(!list.hidden)scroll()
    if(run)start()
  }
