@@ -511,7 +511,7 @@ main > .desert{
 
 html:has(#thanks[open]){overflow:hidden}
 #thanks{
-  box-sizing:border-box;inset:0;margin:auto;padding:0;width:min(1120px,95vw);height:auto;
+  box-sizing:border-box;inset:0;margin:auto;padding:0;width:min(1120px,95vw);height:fit-content;
   max-height:94dvh;overflow:hidden;border:1px solid #dbad6d;border-radius:12px;
   background:radial-gradient(ellipse at top,#233137,#0d161b 66%);color:#f3e8d5;
   box-shadow:0 24px 90px #000d,0 0 44px #ea922521,inset 0 0 0 5px #10181d,inset 0 0 0 6px #e6b26144;
