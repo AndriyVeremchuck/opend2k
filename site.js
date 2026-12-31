@@ -34,11 +34,12 @@ function render(){
   $('nav [aria-current]').scrollIntoView({block:'nearest',inline:'center'})
   if(movie){$('main').replaceChildren();album=[];watchFilm()}
   else if(h<0){
-    if(location.hash==='#gallery'){group=0;category='Усі'}
+    if(['#gallery','#house-art'].includes(location.hash)){group=0;category='Усі'}
     home()
   }
   else house(h)
-  if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
+  if(location.hash==='#house-art')$('#house-art').scrollIntoView({behavior:'instant'})
+  else if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
   else window.scrollTo(0,0)
   if(!movie){
     const hint=document.createElement('span')
@@ -125,7 +126,7 @@ function drawRows(){
       continue
     }
     let row=groups.at(-1)
-    if(!row||row.featured||row.wide!==wide||row.items.length>=limit){
+    if(!row||row.featured||row.items[0].house===undefined&&p.house!==undefined||row.wide!==wide||row.items.length>=limit){
       row={wide,limit,items:[]};groups.push(row)
     }
     row.items.push({...p,index:i})
@@ -151,6 +152,8 @@ function drawRows(){
       return `<button class="photo${item.poster?' artwork':''}" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
+  const firstHouse=album.findIndex(item=>item.house!==undefined)
+  if(firstHouse>=0)$('.photos [data-index="'+firstHouse+'"]').closest('.strip').id='house-art'
 }
 // Each House has six native widescreen scenes, separate from the poster gallery.
 const scenes = {
@@ -293,7 +296,7 @@ function houseArt(h){
   })
 }
 const artSets=[0,2,1,3].map(houseArt)
-gallery.unshift(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
+gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
   {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}
