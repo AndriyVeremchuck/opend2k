@@ -14,7 +14,7 @@ nav{gap:2.3rem}
 nav a{font-size:.91rem;font-weight:560;padding:1.43rem 0;border-bottom:.15rem solid transparent;color:#c3c6ca}
 nav a[aria-current],nav a:hover{color:var(--accent);border-color:currentColor}
 .hero{position:relative;isolation:isolate;display:flex;align-items:center;padding:4rem var(--pad);min-height:32rem;border-bottom:1px solid var(--line);overflow:hidden}
-.desert{background:linear-gradient(90deg,#070b11 3%,#080b11ed 18%,#080b11ac 41%,transparent 74%),linear-gradient(0deg,#090d12,transparent 19%),url("../КАРТИНКИ/117 Перемальовано — Караван на гребені.webp") 68% 7%/cover}
+.desert{background:linear-gradient(90deg,#070b11 3%,#080b11ed 18%,#080b11ac 41%,transparent 74%),linear-gradient(0deg,#090d12,transparent 19%),url("gallery/117.webp") 68% 7%/cover}
 .lead{width:43%;position:relative;z-index:1}
 .over{font:600 .74rem/1.5 system-ui;letter-spacing:.21em;text-transform:uppercase;display:flex;align-items:center;gap:.85rem}
 .over:before{content:"";width:2.3rem;height:.1rem;background:currentColor}
@@ -78,7 +78,7 @@ dialog{background:#020305;position:fixed;inset:0;border:0;max-width:none;max-hei
 :root{--pad:4vw}nav{gap:1.15rem}.lead{width:55%}.grid:not(.photos){grid-template-columns:repeat(2,minmax(0,1fr))}.line{grid-template-columns:30% 1fr;gap:1rem}#crest{right:2%;width:44%}.hero{min-height:26rem}h1{font-size:5rem}}
 @media(max-width:760px){
 header{display:block}.brand{padding:1rem 0 .45rem;justify-content:center}nav{overflow:auto;gap:.55rem;justify-content:space-between;scrollbar-width:none}nav a{font-size:clamp(.66rem,3.05vw,.94rem);white-space:nowrap;padding:1rem 0}
-.hero{padding-top:12rem;padding-bottom:3rem}.desert{background:linear-gradient(0deg,#080b10 2%,#070b11fa 39%,transparent 87%),url("../КАРТИНКИ/117 Перемальовано — Караван на гребені.webp") 65% top/auto 72% no-repeat}
+.hero{padding-top:12rem;padding-bottom:3rem}.desert{background:linear-gradient(0deg,#080b10 2%,#070b11fa 39%,transparent 87%),url("gallery/117.webp") 65% top/auto 72% no-repeat}
 .lead{width:100%}.team{display:flex;flex-direction:column-reverse;padding-top:0}#crest{position:relative;right:auto;width: min(78vw,22rem)}.team h1,h1{font-size:clamp(2rem,11vw,4.2rem)}
 h2{font-size:2.6rem}.lead p{font-size:.96rem}
 .switch{width:100%}.switch button{flex:1;font-size:.82rem;padding:.65rem .22rem;text-align:center}.switch small{margin-left:0}
