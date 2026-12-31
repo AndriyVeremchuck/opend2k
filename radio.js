@@ -165,7 +165,7 @@
   }
   if(location.protocol==='file:'&&!loading){
    loading=document.createElement('script')
-   loading.src='offline-spectrum.js?v=sky55'
+   loading.src='offline-spectrum.js?v=score56'
    document.head.append(loading)
   }
   document.querySelector('main').replaceChildren(player)

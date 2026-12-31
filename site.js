@@ -112,7 +112,7 @@ function home(){
   <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
-  <div class="filters" role="group" aria-label="Сторінки галереї"></div><div class="grid photos"></div></section>`
+  <div class="filters" role="group" aria-label="Сторінки галереї"></div><div class="grid photos"></div><div class="filters bottom" role="group" aria-label="Сторінки галереї внизу"></div></section>`
   if(document.fullscreenEnabled){
     const button=document.createElement('button')
     button.className='site-full'
@@ -127,31 +127,38 @@ function home(){
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
 }
+const homePageSize=20,fremenPageSize=10
 function fill(){
   const data=group?shots:mixedArt
   $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:gallery.length}</small></button>`).join('')
   document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;page=0;fill()})
   album=data
-  if(!group&&location.hash==='#house-art')page=Math.max(0,Math.floor(album.findIndex(p=>p.house!==undefined)/10))
+  if(!group&&location.hash==='#house-art')page=Math.max(0,Math.floor(album.findIndex(p=>p.house!==undefined)/homePageSize))
   selectPage(page)
 }
-function pageBar(total,active,select){
-  const bar=$('.filters')
-  bar.innerHTML=Array.from({length:Math.ceil(total/10)},(_,j)=>{
-    const first=10*j+1,last=Math.min(10*j+10,total)
+function pageBar(total,active,select,size){
+  const bars=document.querySelectorAll('main .filters')
+  const buttons=Array.from({length:Math.ceil(total/size)},(_,j)=>{
+    const first=size*j+1,last=Math.min(size*(j+1),total)
     return `<button aria-pressed="${active===j}" data-page="${j}">${first===last?first:first+'–'+last}</button>`
   }).join('')
-  bar.onclick=e=>{
-    const button=e.target.closest('[data-page]')
-    if(!button)return
-    const n=Number(button.dataset.page)
-    select(n)
-    bar.children[n].focus({preventScroll:true})
+  for(const bar of bars){
+    bar.innerHTML=buttons
+    bar.onclick=e=>{
+      const button=e.target.closest('[data-page]')
+      if(!button)return
+      const n=Number(button.dataset.page)
+      select(n)
+      if(!document.querySelector('dialog[open]')){
+        bars[0].children[n].focus({preventScroll:true})
+        if(bar!==bars[0])bars[0].scrollIntoView({block:'start',behavior:'instant'})
+      }
+    }
   }
 }
 function selectPage(n){
-  page=Math.max(0,Math.min(n,Math.ceil(album.length/10)-1))
-  pageBar(album.length,page,selectPage)
+  page=Math.max(0,Math.min(n,Math.ceil(album.length/homePageSize)-1))
+  pageBar(album.length,page,selectPage,homePageSize)
   drawRows()
 }
 const narrow=matchMedia('(max-width:760px)'), compact=matchMedia('(max-width:1100px)')
@@ -160,7 +167,7 @@ function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:
 function artRows(items,offset){
   const layout=[[2,3,2,3],[3,4,3],[4,2,4],[3,2,3,2]]
   const rhythm=narrow.matches?[1]:compact.matches?[2,3,3,2]:
-    page===2?[3,1,4,2]:page===8?[2,4,1,3]:layout[page%layout.length]
+    page===1?[3,1,4,2,3,4,3]:page===4?[2,4,1,3,2,3,2,3]:layout[page%layout.length]
   const rows=[]
   for(let i=0;i<items.length;){
     const left=items.length-i
@@ -175,9 +182,9 @@ function cardCaption(group,title){
   return `<span class="art-caption"><small>${group}</small><strong>${title}</strong></span>`
 }
 function drawRows(){
-  const offset=page*10
-  const groups=group?[]:artRows(album.slice(offset,offset+10),offset)
-  if(group)for(let i=offset;i<Math.min(album.length,offset+10);i++){
+  const offset=page*homePageSize
+  const groups=group?[]:artRows(album.slice(offset,offset+homePageSize),offset)
+  if(group)for(let i=offset;i<Math.min(album.length,offset+homePageSize);i++){
     const p=album[i],wide=p.w>p.h,limit=(wide?2:4)/(narrow.matches?2:1)
     if(group && p.id==='128'){
       groups.push({wide,limit:1,featured:true,items:[{...p,index:i}]})
@@ -208,7 +215,7 @@ function drawRows(){
       return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
-  const firstHouse=album.findIndex((item,i)=>i>=offset&&i<offset+10&&item.house!==undefined)
+  const firstHouse=album.findIndex((item,i)=>i>=offset&&i<offset+homePageSize&&item.house!==undefined)
   if(firstHouse>=0)$('.photos [data-index="'+firstHouse+'"]').closest('.strip').id='house-art'
 }
 // Each House has six native widescreen scenes, separate from the poster gallery.
@@ -450,12 +457,12 @@ function fremenPage(){
     ${frame(0)}
     <div class="over">Галерея</div><h2>Життя серед пісків</h2>
     <div class="filters" role="group" aria-label="Сторінки галереї фрименів"></div>
-    <div class="sietch-grid archive"></div>
+    <div class="sietch-grid archive"></div><div class="filters bottom" role="group" aria-label="Сторінки галереї фрименів внизу"></div>
   </section>`
   function selectFremen(n){
-    const start=1+n*10
-    pageBar(album.length-1,n,selectFremen)
-    $('.sietch-grid').innerHTML=album.slice(start,start+10).map((_,i)=>frame(start+i)).join('')
+    const start=1+n*fremenPageSize
+    pageBar(album.length-1,n,selectFremen,fremenPageSize)
+    $('.sietch-grid').innerHTML=album.slice(start,start+fremenPageSize).map((_,i)=>frame(start+i)).join('')
   }
   selectFremen(0)
   houseScenes(4)

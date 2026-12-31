@@ -5,12 +5,12 @@ let enteredFromFullscreen=false
 let sequence=[],current=0,caller,startX,moveTime=0,hideTimer
 function show(step=0){
   current=(current+step+sequence.length)%sequence.length
-  if(sequence===album&&$('.photos')&&Math.floor(current/10)!==page){
-    selectPage(Math.floor(current/10))
+  if(sequence===album&&$('.photos')&&Math.floor(current/homePageSize)!==page){
+    selectPage(Math.floor(current/homePageSize))
     caller=$('.photo[data-index="'+current+'"]')
   }
   if(sequence===album&&$('.sietch-grid')){
-    if(current&&!$('.sietch-grid [data-index="'+current+'"]'))$('.filters').children[Math.floor((current-1)/10)].click()
+    if(current&&!$('.sietch-grid [data-index="'+current+'"]'))$('.filters').children[Math.floor((current-1)/fremenPageSize)].click()
     if(!caller?.isConnected)caller=$('.sietch-frame[data-index="'+current+'"]')
   }
   const item=sequence[current]

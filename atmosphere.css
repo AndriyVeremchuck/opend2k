@@ -582,3 +582,7 @@ dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'
 @keyframes beacon{0%,100%{opacity:.62}50%{opacity:1;box-shadow:0 0 1rem #ffbe615e}}
 @media(prefers-reduced-motion:no-preference){.desert .site-full[aria-pressed=false]{animation:beacon 2.1s ease-in-out infinite}}
 @media(max-width:760px){.desert .site-full{left:3vw;top:.6rem}}
+
+.filters{scroll-margin-top:var(--nav-height,5rem)}
+.filters.bottom{padding-block:1.75rem .6rem}
+.sietch .sietch-grid.archive{margin-bottom:0}
