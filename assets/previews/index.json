@@ -1,0 +1,423 @@
+{
+  "format": 1,
+  "scene_version": 3,
+  "engine_version": "0.0.8",
+  "language": "en",
+  "map_hash": "e8f91ba9cfb13fb9",
+  "terrain_assets": true,
+  "packs": {
+    "opend2k-redesign": {
+      "fingerprint": "1a4b09849d8dea3a",
+      "version": "",
+      "content_sha256": "64173576ff7a998b32a4070ea47381892a16479713d25deb17ea18ee7c077799"
+    }
+  },
+  "pictures": [
+    {
+      "file": "preview-54c987b0339cd27d.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "Original: Graphics mode = Enhanced",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-73ef679bcc39b9d8.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "Original: Graphics mode = 3D",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d1sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-d7265e059a3e0df7.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced (terrain)",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-d7265d059a3e0c44.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Terrain = Designed",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t2d2"
+    },
+    {
+      "file": "preview-10a6b014b157be8e.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced (battle)",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-6508bd0ea5030eb3.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Effects = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx0sh1hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-7b0d25e9c197c063.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced (base)",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-35ac178d9e891937.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Time of day = Day",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod0li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-85076ccb86a0e68c.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Time of day = Dawn",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod1li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-4f9d5ae3cfa9f56d.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Time of day = Dusk",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod2li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-608688ebebd54f92.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Time of day = Night",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod3li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-bc8cc0f76651137a.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Lighting = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li0hdr1|t2d3"
+    },
+    {
+      "file": "preview-54dfb9ac4c1a1670.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "Enhanced: Quality = Low",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr0|t2d3"
+    },
+    {
+      "file": "preview-9ca3bf240fe181ce.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: HDR rendering = Off",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr0|t2d3"
+    },
+    {
+      "file": "preview-d7819765721d808a.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "Enhanced: Shroud = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh0hb0pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-07e66cd4bd05f9fb.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Health bars = Buildings",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb1pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-c56ae34a2f0d7fe8.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Health bars = Damaged",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb2pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-c287d8d9d51a1aad.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Health bars = Always",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb3pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-565837ab5c72506a.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "Enhanced: Health bars = Selected + hover",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|enhanced|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb4pt0tod4li1hdr1|t2d3"
+    },
+    {
+      "file": "preview-413f9bb32c0b8735.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-42b248d79e24957f.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "3D (terrain)",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-a0da1a563e949834.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D: Art = Original",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|original|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-817690a57ecd3cdc.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D: Art = Upscaled",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|upscaled|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-6e56b254d21a9ada.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D (battle)",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-768310ad06f12d33.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Effects = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx0sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-ef34d4ccc10dfa4b.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D (base)",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-dae3565d16f4a86f.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Time of day = Day",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod0li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-2d4ca8a8ce744614.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Time of day = Dawn",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod1li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-a0f956f563c55201.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Time of day = Dusk",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod2li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-a5647c5b61ed4046.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Time of day = Night",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod3li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-bd77d6f1ee01ed36.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Lighting = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li0hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-0583e31d2d72ae35.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D: Quality = Low",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr0|t3d2sh1m1a1|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-6861635422575bdc.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D: Quality = Medium",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m2a4|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-c5a7ed801b1e2842.png",
+      "watermark": false,
+      "shot": "base",
+      "w": 480,
+      "h": 400,
+      "label": "3D: HDR rendering = Off",
+      "key": "s3|map:e8f91ba9cfb13fb9|base|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr0|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-f203c03b6702c40f.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Anti-aliasing (3D) = Off",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m1a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-fbcce30b5fef7c18.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Anti-aliasing (3D) = 2x",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m2a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-83348dec581dbc9b.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Texture filtering (3D) = Off",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a1|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-036d6a291778b1e4.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Texture filtering (3D) = 4x",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh1m4a4|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-f2ffbd780cf6f72a.png",
+      "watermark": false,
+      "shot": "overview",
+      "w": 640,
+      "h": 400,
+      "label": "3D: Shroud = Classic",
+      "key": "s3|map:e8f91ba9cfb13fb9|overview|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh0hb0pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-eff171cb25fbaefb.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Health bars = Buildings",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb1pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-3093749ab6b3f254.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Health bars = Damaged",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb2pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-4eb0a43d6635365d.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Health bars = Always",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb3pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-6ecb79ee16062786.png",
+      "watermark": false,
+      "shot": "battle",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Health bars = Selected + hover",
+      "key": "s3|map:e8f91ba9cfb13fb9|battle|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb4pt0tod4li1hdr1|t3d2sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-ade6961685dabaa6.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "3D: 3D terrain = Designed",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d1sh1m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    },
+    {
+      "file": "preview-43d9e505ba7144c2.png",
+      "watermark": false,
+      "shot": "terrain",
+      "w": 480,
+      "h": 400,
+      "label": "3D: Sun shadows = Off",
+      "key": "s3|map:e8f91ba9cfb13fb9|terrain|3d|pack:opend2k-redesign@1a4b09849d8dea3a|fx1sh1hb0pt0tod4li1hdr1|t3d2sh0m4a16|models:pack:opend2k-redesign@1a4b09849d8dea3a"
+    }
+  ],
+  "total_bytes": 6729526
+}
