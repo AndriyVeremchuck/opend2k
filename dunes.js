@@ -54,16 +54,11 @@ function desertReel(hero,items){
  let stopped=motion.matches,visible=false,closed=false,raf,wait,last=0,elapsed=0
  let index=start,next,active=first,incoming,order,pixels,attempt=0,failures=0
  let manual=false,queued=false
- const hold=5000,span=3042,grow=.05
- // The picture grows slowly while it is shown and settles back while the next one
- // comes in. One scale and one centre for the picture and for the canvas: the
- // change of the picture never jerks and never steps.
+ const hold=5000,span=3042,grow=.03
+ // The picture grows slowly while it is shown and keeps that size during the
+ // change. The next picture comes in at its own size, so nothing ever shrinks.
  const smooth=x=>x*x*(3-2*x)
- function sceneScale(){
-  if(elapsed<hold)return 1+grow*smooth(elapsed/hold)
-  if(elapsed<hold+span)return 1+grow*(1-smooth((elapsed-hold)/span))
-  return 1
- }
+ let shown=1
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -206,15 +201,8 @@ function desertReel(hero,items){
    ctx.fillRect(0,0,w,h)
    ctx.globalCompositeOperation='source-atop'
   }
-  // The picture and the canvas share one scale and one centre: no step on the change.
-  ctx.save()
-  const s=sceneScale()
-  if(!contain&&s!==1){
-   const ox=w/2,oy=h/2
-   ctx.translate(ox,oy);ctx.scale(s,s);ctx.translate(-ox,-oy)
-  }
+  // The next picture comes in at its own size: nothing shrinks during the change.
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
-  ctx.restore()
  }
  function fit(){
   const scale=min(devicePixelRatio,2048/max(1,frame.clientWidth),1350/max(1,frame.clientHeight))
@@ -239,13 +227,13 @@ function desertReel(hero,items){
    screen.hidden=true
    index=next
    manual=queued;queued=false
-   elapsed=manual?hold:0;order=incoming=null;last=0
+   elapsed=manual?hold:0;order=incoming=null;last=0;shown=1
    frame.dataset.slide=String(index)
    preload()
    return
   }
-  const s=sceneScale()
-  if(active)active.style.transform=s===1?'none':'scale('+s+')'
+  if(elapsed<hold)shown=1+grow*smooth(elapsed/hold)
+  if(active)active.style.transform=shown===1?'none':'scale('+shown+')'
   if(elapsed>=hold){
    if(!order){prepare();fit();screen.hidden=false}
    paint((elapsed-hold)/span)
