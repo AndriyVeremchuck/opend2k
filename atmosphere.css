@@ -614,3 +614,14 @@ dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'
  .desert .lead p{max-width:47ch}
 }
 @media(min-width:761px) and (max-height:559px){.desert .lead p{max-width:64ch}}
+
+/* On phones show the complete artwork before the introduction. The canvas
+   and static image use the same fit; desktop panoramic composition is unchanged. */
+@media (max-width:760px) and (orientation:portrait), (max-width:1100px) and (max-height:560px) and (orientation:landscape) and (pointer:coarse){
+ main > .desert:has(.panorama){grid-template-rows:auto 1fr auto;padding-top:0;align-items:start}
+ .desert:has(.panorama) .panorama{position:relative;inset:auto;width:100%;height:min(56.25vw,65dvh);grid-row:1;align-self:start}
+ .desert .panorama img{object-fit:contain;object-position:center!important;transform:none!important}
+ .desert .panorama:after{background:linear-gradient(0deg,#090d12 0%,transparent 13%)}
+ .desert:has(.panorama) .lead{grid-row:2;width:100%;min-width:0}
+ .desert:has(.panorama) .greeting{grid-row:3;max-width:100%;margin-right:0}
+}
