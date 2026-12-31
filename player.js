@@ -117,7 +117,7 @@
    queue.children[index].setAttribute('aria-current','true')
    const t=tracks[index]
    $('#song').textContent=t.title;$('#record').textContent=t.group
-   audio.src=t.src+'?v=score56';tick()
+   audio.src=t.src+'?v=sietch57';tick()
    window.syncRadio(t,index)
    if(!list.hidden)scroll()
    if(run)start()

@@ -10,7 +10,7 @@ function show(step=0){
     caller=$('.photo[data-index="'+current+'"]')
   }
   if(sequence===album&&$('.sietch-grid')){
-    if(current&&!$('.sietch-grid [data-index="'+current+'"]'))$('.filters').children[Math.floor((current-1)/fremenPageSize)].click()
+    if(!$('.sietch-grid [data-index="'+current+'"]'))$('.filters').children[Math.floor(current/fremenPageSize)].click()
     if(!caller?.isConnected)caller=$('.sietch-frame[data-index="'+current+'"]')
   }
   const item=sequence[current]

@@ -18,6 +18,8 @@ function artFocus(src){
  const house=file.match(/houses\/(\w+)-(\d+)$/)
  if(house)return anchors[house[1]]?.[house[2]-1]||[50,50]
  const name=file.split('/').pop()
+ if(name.startsWith('sietch-'))return [[27,45],[39,40],[72,36],[49,60],[45,42],[52,60],[42,51],[48,52],[57,51],[54,38],[50,44],[50,51],[40,61],[50,42],[51,50],[31,42],[55,44],[55,55],[50,48],[51,55],[24,32],[31,36],[43,45],[53,49],[29,49],[50,53],[58,50],[45,42],[49,55],[45,54],[62,45],[49,50],[50,42],[44,50],[49,56],[51,47],[56,49]][Number(name.slice(7))-1]||[50,50]
+ if(name==='choice')return [47,39]
  if(name==='ambush')return [27,40]
  if(file.includes('fremen/'))return anchors.fremen[name-1]||[50,50]
  return anchors.gallery[+name]||[50,+name>=20&&+name<=28?28:+name<74?38:50]
@@ -27,15 +29,20 @@ const focusPoint=src=>artFocus(src).map(v=>v+'%').join(' ')
 // picture replaces the previous one. No frame ever fades through the page.
 function desertReel(hero,items){
  const photos=[...new Map(items.filter(p=>p.w>p.h).map(p=>[p.img,p])).values()]
- const start=photos.findIndex(p=>p.id==='117')
- if(start<0||photos.length<2)return ()=>{}
+ const start=0
+ if(photos.length<2)return ()=>{}
  const frame=document.createElement('div'),screen=document.createElement('canvas')
  const ctx=screen.getContext('2d')
  if(!ctx)return ()=>{}
  const mask=document.createElement('canvas'),ink=mask.getContext('2d')
  frame.className='panorama'
- frame.style.transformOrigin=focusPoint(photos[start].img)
  frame.setAttribute('aria-hidden','true')
+ const first=new Image()
+ first.alt=''
+ first.fetchPriority='high'
+ first.style.objectPosition=focusPoint(photos[start].img)
+ first.src=photos[start].img
+ frame.prepend(first)
  hero.prepend(frame)
  const button=document.createElement('button')
  button.className='reel-toggle'
@@ -43,7 +50,7 @@ function desertReel(hero,items){
  hero.append(button)
  const motion=matchMedia('(prefers-reduced-motion:reduce)')
  let stopped=motion.matches,visible=false,closed=false,raf,wait,last=0,elapsed=0
- let index=start,next,active,incoming,order,pixels,attempt=0,failures=0
+ let index=start,next,active=first,incoming,order,pixels,attempt=0,failures=0
  let manual=false,queued=false
  const hold=5000,span=3042
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
@@ -201,8 +208,8 @@ function desertReel(hero,items){
   if(elapsed>=span+hold){
    active?.remove()
    active=incoming
-   frame.style.transformOrigin=active.style.objectPosition
    frame.prepend(active)
+   hero.dispatchEvent(new Event('scenechange',{bubbles:true}))
    screen.hidden=true
    index=next
    manual=queued;queued=false
@@ -296,28 +303,33 @@ function desertReel(hero,items){
   move.cancel()
   move=card=layer=null
  }
+ // Only the outgoing picture is zoomed. The reveal canvas always stays at 1:1.
+ document.addEventListener('scenechange',e=>{
+  if(card===e.target)zoom(card)
+ })
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
   const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame,.desert)')
   if(!target||target===card)return
-  const img=target.querySelector('.panorama,img')
+  zoom(target)
+ })
+ function zoom(target){
+  const img=target.querySelector('img')
   if(!img)return
   release()
   card=target;layer=img
-  if(img.tagName==='IMG')img.style.transformOrigin=focusPoint(img.getAttribute('src'))
+  img.style.transformOrigin=focusPoint(img.getAttribute('src'))
   const returning=img.getAnimations().find(a=>a.id==='drift-return')
-  const start=returning?getComputedStyle(img).transform:'none'
   returning?.cancel()
   // Keep the subject fixed. The zoom slows towards the detail limit, never reverses.
-  const initial=start==='none'?1:Math.max(1,new DOMMatrix(start).a)
   const frames=Array.from({length:301},(_,i)=>({
-   transform:'scale('+(initial+(2.1-initial)*(1-Math.exp(-i/50)))+')'
+   transform:'scale('+(1+1.1*(1-Math.exp(-i/50)))+')'
   }))
   move=img.animate(frames,{duration:600000,fill:'forwards'})
   move.id='drift'
   card.addEventListener('pointerleave',release,{once:true})
- })
- document.addEventListener('click',e=>{if(!e.target.closest('.desert')||e.target.closest('button'))release()},true)
+ }
+ document.addEventListener('click',e=>{if(!e.target.closest('.desert'))release()},true)
  window.addEventListener('hashchange',release)
  quiet.addEventListener('change',release)
 })()

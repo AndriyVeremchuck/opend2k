@@ -46,9 +46,11 @@ function render(){
   else if(h===4)fremenPage()
   else house(h)
   if(location.hash==='#fremen-suit'){
-    const btn=$('.suit-plate')
+    const i=album.indexOf(diagram)
+    $('.filters').children[Math.floor(i/fremenPageSize)].click()
+    const btn=$('.sietch-frame[data-index="'+i+'"]')
     btn.scrollIntoView({block:'center',behavior:'instant'})
-    openPhoto(0,btn)
+    openPhoto(i,btn)
   }
   else if(location.hash==='#house-art')($('#house-art')||$('#gallery')).scrollIntoView({behavior:'instant'})
   else if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
@@ -103,7 +105,16 @@ function reflectFullscreen(){
   button.setAttribute('aria-label',button.title)
 }
 document.addEventListener('fullscreenchange',reflectFullscreen)
+function archiveBar(home){
+  return `<div class="archive-bar">
+    <h2 class="over">Візуальний архів</h2>
+    <div class="filters" role="group" aria-label="Сторінки архіву"></div>
+    ${home?'<div class="switch"></div>':''}
+  </div>`
+}
 function home(){
+  mixedArt=[...freshOrder(gallery,'art'),choice]
+  page=0
   $('main').innerHTML=`<section class="hero desert"><div class="lead"><button class="thanks" aria-haspopup="dialog" aria-controls="thanks">Спершу подяка</button><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
   <p>У цій стратегії в реальному часі ви обираєте Дім, будуєте базу на скелях і ведете війська в бій за пустелю.</p>
@@ -111,8 +122,7 @@ function home(){
   <button class="trailer"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/><path d="M16 12v16l13-8z"/></svg>Вступний ролик</button></div></div>
   <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   </section>
-  <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
-  <div class="filters" role="group" aria-label="Сторінки галереї"></div><div class="grid photos"></div><div class="filters bottom" role="group" aria-label="Сторінки галереї внизу"></div></section>`
+  <section id="gallery">${archiveBar(true)}<div class="grid photos"></div><div class="filters bottom" role="group" aria-label="Сторінки архіву внизу"></div></section>`
   if(document.fullscreenEnabled){
     const button=document.createElement('button')
     button.className='site-full'
@@ -122,7 +132,7 @@ function home(){
     $('.desert').append(button)
     reflectFullscreen()
   }
-  stopReel=desertReel($('.hero.desert'),[...gallery,...houseArt(4),...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive])
+  stopReel=desertReel($('.hero.desert'),[...freshOrder([...gallery,...houseArt(4),...fremenArt,choice],'panorama')])
   $('.thanks').onclick=()=>{thanksPanel.showModal();thanksPanel.querySelector('.credits').scrollTop=0}
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
@@ -130,7 +140,7 @@ function home(){
 const homePageSize=20,fremenPageSize=10
 function fill(){
   const data=group?shots:mixedArt
-  $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:gallery.length}</small></button>`).join('')
+  $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:mixedArt.length}</small></button>`).join('')
   document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;page=0;fill()})
   album=data
   if(!group&&location.hash==='#house-art')page=Math.max(0,Math.floor(album.findIndex(p=>p.house!==undefined)/homePageSize))
@@ -165,6 +175,10 @@ const narrow=matchMedia('(max-width:760px)'), compact=matchMedia('(max-width:110
 for(const breakpoint of [narrow,compact])breakpoint.addEventListener('change',()=>{if($('.photos'))drawRows()})
 function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:760px) 50vw, 25vw'}
 function artRows(items,offset){
+  if(items.at(-1)===choice){
+    const last=items.length-1
+    return [...artRows(items.slice(0,last),offset),{limit:1,focus:true,items:[{...choice,index:offset+last}]}]
+  }
   const layout=[[2,3,2,3],[3,4,3],[4,2,4],[3,2,3,2]]
   const rhythm=narrow.matches?[1]:compact.matches?[2,3,3,2]:
     page===1?[3,1,4,2,3,4,3]:page===4?[2,4,1,3,2,3,2,3]:layout[page%layout.length]
@@ -181,6 +195,12 @@ function artRows(items,offset){
 function cardCaption(group,title){
   return `<span class="art-caption"><small>${group}</small><strong>${title}</strong></span>`
 }
+function artTeam(p){return teams[p.house]||teams.find((t,i)=>[
+        [10,13,14,31,32,39,46,47,49,55,65,81,85],
+        [8,29,30,40,50,56,66,86],
+        [23,24,33,34,38,41,45,51,57,67,87],
+        [15,25,35,36,42,52,54,68,79,88,180]
+      ][i]?.includes(+p.id)||p.title.startsWith(t[1]+' · '))}
 function drawRows(){
   const offset=page*homePageSize
   const groups=group?[]:artRows(album.slice(offset,offset+homePageSize),offset)
@@ -198,12 +218,7 @@ function drawRows(){
   }
   $('.photos').innerHTML=groups.map(({items,limit,featured,focus})=>{
     return `<div class="strip${featured?' featured':focus?' solo':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
-      const team=teams[p.house]||teams.find((t,i)=>[
-        [10,13,14,31,32,39,46,47,49,55,65,81,85],
-        [8,29,30,40,50,56,66,86],
-        [23,24,33,34,38,41,45,51,57,67,87],
-        [15,25,35,36,42,52,54,68,79,88,180]
-      ][i]?.includes(+p.id)||p.title.startsWith(t[1]+' · '))
+      const team=artTeam(p)
       const name=({'002':'Битва за Арракіс','017':'Мінометник на позиції','025':'Сардаукар у бою','027':'Мінометна обслуга','048':'Підйом вантажу','069':'Туман війни','070':'Фронтальна атака','071':'Танк у завісі','074':'Силуети в тумані','075':'Засідка','076':'Межа видимості'})[p.id]||p.title.replace(/^.*? · /,'').replace('Атрідів','Атрейдесів')
       album[p.index].accent=team?.[2]
       album[p.index].label=name
@@ -408,19 +423,90 @@ const ambush=archive.find(p=>p.id==='026')
 if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:640,
   img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp'})
 gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
-// Shuffle once per visit. Pages and the viewer share the same stable order.
-const mixedArt=gallery.slice()
-for(let i=mixedArt.length-1;i>0;i--){
-  const j=Math.floor(Math.random()*(i+1))
-  ;[mixedArt[i],mixedArt[j]]=[mixedArt[j],mixedArt[i]]
+// Only a new gallery visit starts a new sequence. Keep page and lightbox indices stable.
+function shuffled(items){
+  const result=items.slice()
+  for(let i=result.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1))
+    ;[result[i],result[j]]=[result[j],result[i]]
+  }
+  return result
 }
-
+const choice={id:'choice',title:'Зроби свій вибір',cat:'Арракіс',img:'choice.webp',thumb:'choice-sm.webp',w:1664,h:936,tw:960}
+function freshOrder(items,section){
+  const list=shuffled(items)
+  try{
+    const key='first-scene-'+section
+    if(list.length>1&&list[0].img===sessionStorage.getItem(key)){
+      const i=1+Math.floor(Math.random()*(list.length-1))
+      ;[list[i],list[0]]=[list[0],list[i]]
+    }
+    sessionStorage.setItem(key,list[0].img)
+  }catch{}
+  return list
+}
+let mixedArt=[]
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
   {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}
 )
+const sietchStories=[
+ "Вогники на Арракінській рівнині",
+ "Порятунок біля виходу на скелі",
+ "Стилгар виходить із тіні",
+ "Виклик Джаміса",
+ "Сльози за полеглим",
+ "Кільця води",
+ "Ім’я пустельної миші",
+ "Двері Табру",
+ "Випробування Превелебної Матері",
+ "Спільне видіння",
+ "Глибини Каната",
+ "Таємні посадки Кайнса",
+ "Приманка в пісках",
+ "Перша їзда верхи",
+ "Збір племен",
+ "Федайкіни в засідці",
+ "Трофейний орнітоптер",
+ "Удар по видобутку спайсу",
+ "Пролом у Щитовій стіні",
+ "Під прикриттям бурі",
+ "Битва за Арракін",
+ "Зелена мрія пустелі",
+ "Скеля вітрів",
+ "Лабіринт проходів",
+ "Варта над Ергом",
+ "Печера голосів",
+ "Сліди без ритму",
+ "Майстерня дистикостів",
+ "Тінь над караваном",
+ "Холодна ніч у Регу",
+ "Сіль на світанку",
+ "Глечики пам’яті",
+ "Спайсовий викид",
+ "Піски після битви",
+ "Насіння майбутнього",
+ "Схованка під водоспадом",
+ "Нова зоря над Сієчем"
+].map((title,i)=>{
+  const id='sietch-'+(i+1)
+  return {id,title,label:title,cat:'Фримени',img:'sietch/'+id+'.webp',thumb:'sietch/'+id+'-sm.webp',w:800,h:450,tw:480}
+})
+const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories]
+function sampleHouse(h){
+  const key='last-gallery-'+teams[h][0]
+  const pool=shuffled(h===4?fremenArt:gallery.filter(p=>artTeam(p)===teams[h]))
+  const previous=new Set()
+  try{
+    const last=JSON.parse(sessionStorage.getItem(key))
+    if(Array.isArray(last))last.forEach(x=>previous.add(x))
+  }catch{}
+  const next=pool.filter(p=>!previous.has(p.img)).concat(pool.filter(p=>previous.has(p.img))).slice(0,6)
+  try{sessionStorage.setItem(key,JSON.stringify(next.map(p=>p.img)))}catch{}
+  return next.map(p=>({...p,accent:teams[h][2],label:p.label||p.title}))
+}
 function houseScenes(h){
-  const items=houseArt(h)
+  const items=sampleHouse(h)
   const deck=document.querySelector('.house-scenes')
   for(const [i,item] of items.entries()){
     const card=document.createElement('button')
@@ -443,25 +529,21 @@ function heroPanel(h){
   return `<section class="hero team"><div class="lead"><div class="over">${totem}</div><h1>${title}</h1><p>${desc}</p><div class="house-scenes" role="group" aria-label="Ілюстрації Дому"></div></div><button id="crest" data-house="${h}" aria-label="Відкрити герб"><span class="halo" aria-hidden="true"></span><canvas aria-label="${totem}"></canvas></button></section>`
 }
 function fremenPage(){
-  album=[diagram,...Array.from({length:20},(_,i)=>desertArt(i+7)),
-    ...archive.map(p=>({...p,label:p.title}))]
+  album=freshOrder([...fremenArt,diagram],'fremen')
   function frame(i){
     const p=album[i]
-    return `<button class="sietch-frame ${i===0?'suit-plate':''}" data-index="${i}" aria-label="Збільшити — ${p.title}">
-      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="${i===0?'96vw':'(max-width:720px) 92vw, 44vw'}">
+    return `<button class="sietch-frame" data-index="${i}" aria-label="Збільшити — ${p.title}">
+      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="(max-width:720px) 92vw, 44vw">
       </picture>${cardCaption('Фримени',p.title)}
     </button>`
   }
   $('main').innerHTML=heroPanel(4)+`<section class="sietch">
-    <div class="over">Спорядження фримена</div><h2>Дистикост</h2>
-    ${frame(0)}
-    <div class="over">Галерея</div><h2>Життя серед пісків</h2>
-    <div class="filters" role="group" aria-label="Сторінки галереї фрименів"></div>
-    <div class="sietch-grid archive"></div><div class="filters bottom" role="group" aria-label="Сторінки галереї фрименів внизу"></div>
+    ${archiveBar(false)}
+    <div class="sietch-grid archive"></div><div class="filters bottom" role="group" aria-label="Сторінки архіву фрименів внизу"></div>
   </section>`
   function selectFremen(n){
-    const start=1+n*fremenPageSize
-    pageBar(album.length-1,n,selectFremen,fremenPageSize)
+    const start=n*fremenPageSize
+    pageBar(album.length,n,selectFremen,fremenPageSize)
     $('.sietch-grid').innerHTML=album.slice(start,start+fremenPageSize).map((_,i)=>frame(start+i)).join('')
   }
   selectFremen(0)
