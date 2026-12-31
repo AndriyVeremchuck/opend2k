@@ -25,9 +25,6 @@ function artFocus(src){
  return anchors.gallery[+name]||[50,+name>=20&&+name<=28?28:+name<74?38:50]
 }
 const focusPoint=src=>artFocus(src).map(v=>v+'%').join(' ')
-// The hero picture drifts on one scale that the reveal canvas shares as well.
-// One scale for the picture and for the canvas keeps the change of the picture smooth.
-const drift={scale:1,fx:50,fy:50,img:null,from:1,start:0,back:0}
 const fullMobileArtwork=matchMedia('(max-width:760px) and (orientation:portrait), (max-width:1100px) and (max-height:560px) and (orientation:landscape) and (pointer:coarse)')
 // Each scene owns a reveal field. A value is the instant that part of the next
 // picture replaces the previous one. No frame ever fades through the page.
@@ -199,14 +196,7 @@ function desertReel(hero,items){
    ctx.fillRect(0,0,w,h)
    ctx.globalCompositeOperation='source-atop'
   }
-  // The drifting picture and the canvas share one scale: no jump on the change.
-  ctx.save()
-  if(!contain&&drift.scale!==1){
-   const ox=drift.fx/100*w,oy=drift.fy/100*h
-   ctx.translate(ox,oy);ctx.scale(drift.scale,drift.scale);ctx.translate(-ox,-oy)
-  }
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
-  ctx.restore()
  }
  function fit(){
   const scale=min(devicePixelRatio,2048/max(1,frame.clientWidth),1350/max(1,frame.clientHeight))
@@ -310,73 +300,26 @@ function desertReel(hero,items){
 // Use the same relative speed at every size. Start moving on the first frame.
 ;(()=>{
  const quiet=matchMedia('(prefers-reduced-motion: reduce)')
- let card,layer,move,driftRaf
- // The hero picture drifts on the scale that the reveal canvas shares. One
- // scale for both keeps the change of the picture smooth.
- function driftStep(now){
-  const d=drift
-  let done=false
-  if(d.back){
-   const k=Math.min(1,(now-d.back)/2600)
-   d.scale=1+(d.from-1)*(1-k*k*(3-2*k))
-   done=k>=1
-   if(done){d.scale=1;d.back=0}
-  }else d.scale=1+1.1*(1-Math.exp(-(now-d.start)/100000))
-  if(d.img)d.img.style.transform=d.scale===1?'none':'scale('+d.scale+')'
-  if(done){driftRaf=0;return}
-  driftRaf=requestAnimationFrame(driftStep)
- }
- function driftStart(img){
-  drift.img=img
-  const [fx,fy]=artFocus(img.getAttribute('src'))
-  drift.fx=fx;drift.fy=fy
-  img.style.transformOrigin=drift.fx+'% '+drift.fy+'%'
-  // Continue from the current size, so a new hover never jumps.
-  const s=Math.min(1.099,Math.max(1,drift.scale))
-  drift.start=performance.now()+100000*Math.log(1-(s-1)/1.1)
-  drift.back=0
-  if(!driftRaf)driftRaf=requestAnimationFrame(driftStep)
- }
+ let card,layer,move
  function release(){
-  if(!move&&!drift.img)return
-  if(card){
-   card.removeEventListener('pointerleave',release)
-   if(card.classList.contains('desert')){
-    // Return the hero picture to its size without a jump.
-    drift.from=drift.scale
-    drift.back=performance.now()
-    move=null
-    card=null
-    return
-   }
-  }
-  if(layer&&layer.isConnected&&!quiet.matches){
+  if(!move)return
+  card.removeEventListener('pointerleave',release)
+  if(!quiet.matches&&layer.isConnected){
    const transform=getComputedStyle(layer).transform
    layer.animate([{transform},{transform:'none'}],{duration:2600,easing:'ease-in-out'}).id='drift-return'
   }
-  if(move)move.cancel()
+  move.cancel()
   move=card=layer=null
-  drift.img=null
  }
  // Only the outgoing picture is zoomed. The reveal canvas always stays at 1:1.
  document.addEventListener('scenechange',e=>{
-  if(card!==e.target)return
-  if(card.classList.contains('desert')){
-   // The new picture takes the same scale and centre: the change does not jerk.
-   const img=card.querySelector('.panorama img')
-   if(img){
-    layer=img
-    drift.img=img
-    img.style.transformOrigin=drift.fx+'% '+drift.fy+'%'
-    img.style.transform=drift.scale===1?'none':'scale('+drift.scale+')'
-   }
-   return
-  }
-  zoom(card)
+  if(card===e.target)zoom(card)
  })
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
-  const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame,.desert)')
+  // The hero picture changes every few seconds. It keeps its size, so the
+  // change of the picture never jumps.
+  const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame)')
   if(!target||target===card)return
   zoom(target)
  })
@@ -384,23 +327,16 @@ function desertReel(hero,items){
   const img=target.querySelector('img')
   if(!img)return
   release()
-  card=target
-  if(target.classList.contains('desert')){
-   // The hero picture shares one drift scale with the reveal canvas.
-   layer=img
-   driftStart(img)
-  }else{
-   layer=img
-   img.style.transformOrigin=focusPoint(img.getAttribute('src'))
-   const returning=img.getAnimations().find(a=>a.id==='drift-return')
-   returning?.cancel()
-   // Keep the subject fixed. The zoom slows towards the detail limit, never reverses.
-   const frames=Array.from({length:301},(_,i)=>({
-    transform:'scale('+(1+1.1*(1-Math.exp(-i/50)))+')'
-   }))
-   move=img.animate(frames,{duration:600000,fill:'forwards'})
-   move.id='drift'
-  }
+  card=target;layer=img
+  img.style.transformOrigin=focusPoint(img.getAttribute('src'))
+  const returning=img.getAnimations().find(a=>a.id==='drift-return')
+  returning?.cancel()
+  // Keep the subject fixed. The zoom slows towards the detail limit, never reverses.
+  const frames=Array.from({length:301},(_,i)=>({
+   transform:'scale('+(1+1.1*(1-Math.exp(-i/50)))+')'
+  }))
+  move=img.animate(frames,{duration:600000,fill:'forwards'})
+  move.id='drift'
   card.addEventListener('pointerleave',release,{once:true})
  }
  document.addEventListener('click',e=>{if(!e.target.closest('.desert'))release()},true)

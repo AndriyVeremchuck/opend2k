@@ -339,19 +339,19 @@ main > .desert{
 .desert .greeting{
  justify-self:end;align-self:end;text-align:right;
  margin-right:calc(max(1.35vw,12px,env(safe-area-inset-right)) - var(--pad));
- font:400 2.2644rem/1.15 'Marck Script',cursive;letter-spacing:.015em;
+ font:400 3.2rem/1.15 'Marck Script',cursive;letter-spacing:.015em;
  color:#ffdf99;text-shadow:0 .04em .065em #120703,0 .08em .35em #1d0a03,0 0 .8em #efa13340;
  text-wrap:balance
 }
 @media(max-width:1120px){
- .desert .greeting{font-size:min(2.2644rem,3.315vw)}
+ .desert .greeting{font-size:min(3.2rem,4.68vw)}
 }
 @media(max-width:760px) and (orientation:portrait){
  main > .desert{padding-top:clamp(1rem,calc(100dvh - var(--nav-height,9rem) - 31rem),9rem)}
- .desert .greeting{font-size:min(2.2644rem,6.12vw);line-height:1.1}
+ .desert .greeting{font-size:min(3.2rem,8.63vw);line-height:1.1}
 }
 @media(max-height:480px) and (orientation:landscape){
- .desert .greeting{font-size:min(3.145vw,5.95dvh)}
+ .desert .greeting{font-size:min(4.44vw,8.4dvh)}
 }
 #crest canvas,#crest img{scale:var(--edge-fit,1);transition:scale .18s ease-out}
 
