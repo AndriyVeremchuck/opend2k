@@ -140,29 +140,154 @@ function drawRows(){
     }).join('')+'</div>'
   }).join('')
 }
-// Ordered as in teams. Focal points keep the subject in the preview and
-// exclude the typography printed near the bottom of vertical posters.
-const scenes = [
-  [[47,30],[85,50],[39,41],[81,50],[65,46],[10,27]],
-  [[40,38],[86,50],[8,32],[56,42],[30,43],[66,45]],
-  [[38,38],[87,50],[45,42],[67,47],[57,40],[41,45]],
-  [[42,37],[88,50],[36,43],[180,50],[68,42],[52,34]]
-]
+// Each House has six native widescreen scenes, separate from the poster gallery.
+const scenes = {
+  "atreides": [
+    [
+      "Крізь Браму Бурі",
+      1664,
+      936
+    ],
+    [
+      "Серце іонної станції",
+      1664,
+      936
+    ],
+    [
+      "Звуковий пролом",
+      1664,
+      936
+    ],
+    [
+      "Останній щит",
+      1664,
+      936
+    ],
+    [
+      "Жнива на світанку",
+      1664,
+      936
+    ],
+    [
+      "Пам’ять Каладана",
+      1664,
+      936
+    ]
+  ],
+  "harkonnen": [
+    [
+      "Чорна колона",
+      1664,
+      936
+    ],
+    [
+      "Ріки ливарні",
+      1664,
+      936
+    ],
+    [
+      "Рука смерті",
+      1664,
+      936
+    ],
+    [
+      "Надра Ґ’єді Прайм",
+      1664,
+      936
+    ],
+    [
+      "Жар",
+      1664,
+      936
+    ],
+    [
+      "Червоні жнива",
+      1664,
+      936
+    ]
+  ],
+  "ordos": [
+    [
+      "Зникнення в дюнах",
+      1664,
+      936
+    ],
+    [
+      "Потаємний Ікс",
+      1664,
+      936
+    ],
+    [
+      "Лезо каньйону",
+      1664,
+      936
+    ],
+    [
+      "Сліди під піском",
+      1664,
+      936
+    ],
+    [
+      "Резонанс змії",
+      1664,
+      936
+    ],
+    [
+      "Девіатор",
+      1664,
+      936
+    ]
+  ],
+  "emperor": [
+    [
+      "Золота гвардія",
+      1664,
+      936
+    ],
+    [
+      "Шлях до трону",
+      1664,
+      936
+    ],
+    [
+      "Бастіон",
+      1664,
+      936
+    ],
+    [
+      "Імперський двір",
+      1664,
+      936
+    ],
+    [
+      "Десятина спайсу",
+      1664,
+      936
+    ],
+    [
+      "Сонце над Арракісом",
+      1664,
+      936
+    ]
+  ]
+}
 function houseScenes(h){
-  const items = scenes[h].map(([id,focus])=>{
-    const art = gallery.find(p=>Number(p.id)===id)
-    return {...art,focus,poster:true,accent:teams[h][2],label:art.title.replace('Атрідів','Атрейдесів')}
+  const [slug,house,accent]=teams[h]
+  const items=scenes[slug].map(([title,w,h],i)=>{
+    const path='art/houses/'+slug+'-'+(i+1)
+    return {title,label:house+' · '+title,accent,w,h,img:path+'.webp',thumb:path+'-sm.webp'}
   })
-  const deck = document.querySelector('.house-scenes')
+  const deck=document.querySelector('.house-scenes')
   for(const [i,item] of items.entries()){
-    const card = document.createElement('button')
+    const card=document.createElement('button')
     card.className='photo scene'
     card.setAttribute('aria-label','Збільшити — '+item.label)
-    card.style.setProperty('--focus',item.focus+'%')
     const img=new Image()
     img.alt=item.label
-    img.src=item.thumb
+    img.width=640
+    img.height=360
     img.decoding='async'
+    img.src=item.thumb
     card.append(img)
     card.onclick=()=>openPhoto(i,card,items)
     deck.append(card)
