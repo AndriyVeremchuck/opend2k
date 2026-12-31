@@ -22,7 +22,7 @@
    queue.replaceChildren(...tracks.map((t,i)=>{
      const row=document.createElement('button')
      row.dataset.track=i
-     row.title=t.original
+     row.title=t.original||t.title
      row.innerHTML='<small></small><span></span><time></time>'
      row.firstChild.textContent=String(i+1).padStart(2,'0')
      const group=document.createElement('small')
@@ -33,47 +33,7 @@
      return row
    }))
  }
- // Static file previews use music.js. HTTP servers can also expose the actual directory.
- async function discover(){
-   if(!/^https?:$/.test(location.protocol))return
-   const dir=new URL('audio/',document.baseURI)
-   const pages=dir.hostname==='andriyveremchuck.github.io'&&dir.pathname==='/opend2k/audio/'
-   if(pages)return // Published audio and playlist ship together.
-   const response=await fetch(pages?
-     'https://api.github.com/repos/AndriyVeremchuck/opend2k/contents/audio?ref=gh-pages':dir,
-     {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(5000)})
-   if(!response.ok)return
-   let names
-   if(pages){
-     const entries=await response.json()
-     if(!Array.isArray(entries)||entries.length>=1000)return
-     names=entries.filter(e=>e.type==='file').map(e=>e.name)
-   }else{
-     const template=document.createElement('template')
-     template.innerHTML=await response.text()
-     names=Array.from(template.content.querySelectorAll('a[href]'),link=>{
-       const url=new URL(link.getAttribute('href'),dir)
-       if(url.origin!==dir.origin||!url.pathname.startsWith(dir.pathname))return ''
-       return decodeURIComponent(url.pathname.slice(dir.pathname.length))
-     })
-   }
-   const files=new Set(names.filter(n=>/^[^/\\]+\.(mp3|ogg|oga|opus|flac|m4a|aac|wav|webm|weba)$/i.test(n)))
-   if(!files.size)return
-   const next=tracks.filter(t=>files.delete(decodeURIComponent(t.src.slice('audio/'.length))))
-   for(const name of [...files].sort((a,b)=>a.localeCompare(b,'uk',{numeric:true}))){
-     next.push({src:'audio/'+encodeURIComponent(name),original:name,time:0,
-       title:name.replace(/\.[^.]+$/,'').replaceAll('_',' '),group:'Арракіс'})
-   }
-   const current=tracks[index]
-   const resume=!audio.paused||waiting||failed.size===tracks.length
-   if(next.length===tracks.length&&next.every((t,i)=>t===tracks[i]))return
-   tracks.splice(0,tracks.length,...next)
-   bag=[];history=[]
-   index=Math.max(0,tracks.indexOf(current))
-   render()
-   if(tracks[index]!==current)load(Math.max(0,tracks.findIndex(t=>t.src===openingSrc)),resume)
-   else if(!list.hidden)scroll()
- }
+
  function scroll(){
    const item=queue.children[index]
    queue.scrollTop=item.offsetTop-(queue.clientHeight-item.clientHeight)/2
@@ -157,7 +117,7 @@
    queue.children[index].setAttribute('aria-current','true')
    const t=tracks[index]
    $('#song').textContent=t.title;$('#record').textContent=t.group
-   audio.src=t.src+'?v=studio48';tick()
+   audio.src=t.src+'?v=sky55';tick()
    window.syncRadio(t,index)
    if(!list.hidden)scroll()
    if(run)start()
@@ -211,5 +171,5 @@
  render()
  const opening=tracks.findIndex(t=>t.src===openingSrc)
  volume();load(Math.max(0,opening),false);start()
- discover().catch(()=>{}) // Keep the bundled playlist offline or if directory listing is disabled.
+
 })()

@@ -17,7 +17,7 @@ const names=['Мала плита','Велика плита','Вітрова п�
 const info=['Готує фундамент площею 2 × 2 клітинки.','Вкриває бетоном ділянку 3 × 3.','Перетворює вітер пустелі на енергію для бази.','Готують піхоту й фахівців для підтримки загонів.','Перекриває наземний прохід до бази.','Приймає комбайни та перетворює спайс на кредити.','Обстрілює наземні цілі біля периметра.','Відкриває огляд поля бою на мінікарті.','Прикриває підступи до бази та небо над нею.','Забезпечує повітряну підтримку.','Випускає розвідувальні машини та швидке прикриття.','Збільшує запас ресурсів, який може втримати база.','Випускає танки, комбайни й мобільні будмайданчики.','Приймає замовлення на техніку з орбіти. Ціни й запаси змінюються.','Повертає пошкоджену техніку до строю.','Поліпшення відкривають спеціальну техніку та резерви Дому.','Відкриває особливу дію Дому.','Розгортається з МБМ. Виберіть його або натисніть B, щоб відкрити меню споруд.']
 const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
 const roles=['Стрілець для охорони бази й супроводу колон.','Б’є ракетами по броньованих цілях.','Захоплює ворожі споруди та лікує свою піхоту.','Веде навісний вогонь з-за першої лінії.','Стріляє здалеку. У кампанії доступний один на Дім.','Елітний боєць Імператорської гвардії.','Кидає гранати у скупчення ворогів.','Боєць пустелі, якого викликають із палацу.','Проникає у ворожу будівлю й підриває її.','','Швидко розвідує місцевість.','Заходить у тил і переслідує відступаючих.','Супроводжує колони та полює на техніку.','Збирає спайс і відвозить його на переробку.','Розгортається в будмайданчик на скелі.','Утримує передню лінію під вогнем.','Завдає ракетних ударів здалеку.','Обстрілює укріплення з дистанції.','Тимчасово підпорядковує ворожу техніку.','Пускає звукову хвилю вздовж лінії вогню.','Важка машина для прориву оборони.','Переносить техніку над пустелею.','Авіаудар Атрейдесів. Викликається на ціль.','Ракетний удар із палацу Харконненів.','Підходить до цілі під маскуванням.']
-let album=[],pauseCrest=()=>{},group=0,category='Усі'
+let album=[],pauseCrest=()=>{},group=0,page=0
 let stopReel=()=>{}
 function render(){
   stopReel()
@@ -40,7 +40,7 @@ function render(){
   if(studio){album=[]}
   else if(movie){$('main').replaceChildren();album=[];watchFilm()}
   else if(h<0){
-    if(['#gallery','#house-art'].includes(location.hash)){group=0;category='Усі'}
+    if(['#gallery','#house-art'].includes(location.hash)){group=0;page=0}
     home()
   }
   else if(h===4)fremenPage()
@@ -50,7 +50,7 @@ function render(){
     btn.scrollIntoView({block:'center',behavior:'instant'})
     openPhoto(0,btn)
   }
-  else if(location.hash==='#house-art')$('#house-art').scrollIntoView({behavior:'instant'})
+  else if(location.hash==='#house-art')($('#house-art')||$('#gallery')).scrollIntoView({behavior:'instant'})
   else if(location.hash==='#gallery')$('#gallery').scrollIntoView({behavior:'instant'})
   else window.scrollTo(0,0)
   if(!movie&&!studio){
@@ -94,6 +94,15 @@ thanksPanel.addEventListener('click',e=>{
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)thanksPanel.close()
 })
 window.addEventListener('hashchange',()=>{if(thanksPanel.open)thanksPanel.close()})
+function reflectFullscreen(){
+  const button=$('.site-full')
+  if(!button)return
+  const active=!!document.fullscreenElement
+  button.setAttribute('aria-pressed',String(active))
+  button.title=active?'Вийти з повноекранного режиму':'Відкрити сайт на весь екран'
+  button.setAttribute('aria-label',button.title)
+}
+document.addEventListener('fullscreenchange',reflectFullscreen)
 function home(){
   $('main').innerHTML=`<section class="hero desert"><div class="lead"><button class="thanks" aria-haspopup="dialog" aria-controls="thanks">Спершу подяка</button><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
@@ -103,36 +112,72 @@ function home(){
   <div class="greeting">З&nbsp;НОВИМ НАСТУПАЮЧИМ РОКОМ ДРУЗІ</div>
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
-  <div class="filters"></div><div class="grid photos"></div></section>`
+  <div class="filters" role="group" aria-label="Сторінки галереї"></div><div class="grid photos"></div></section>`
+  if(document.fullscreenEnabled){
+    const button=document.createElement('button')
+    button.className='site-full'
+    button.type='button'
+    button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/></svg>'
+    button.onclick=fullscreen
+    $('.desert').append(button)
+    reflectFullscreen()
+  }
   stopReel=desertReel($('.hero.desert'),[...gallery,...houseArt(4),...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive])
-  $('.thanks').onclick=()=>$('#thanks').showModal()
+  $('.thanks').onclick=()=>{thanksPanel.showModal();thanksPanel.querySelector('.credits').scrollTop=0}
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
 }
 function fill(){
-  const data=group?shots:gallery
+  const data=group?shots:mixedArt
   $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:gallery.length}</small></button>`).join('')
-  document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;category='Усі';fill()})
-  const cats=['Усі',...new Set(data.map(p=>p.cat).filter(c=>c!=='Битви'))]
-  $('.filters').innerHTML=cats.map(c=>`<button aria-pressed="${c===category}">${c}</button>`).join('')
-  document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>{category=b.textContent;fill()})
-  album=data.filter(p=>category==='Усі'||p.cat===category)
+  document.querySelectorAll('.switch button').forEach((b,i)=>b.onclick=()=>{group=i;page=0;fill()})
+  album=data
+  if(!group&&location.hash==='#house-art')page=Math.max(0,Math.floor(album.findIndex(p=>p.house!==undefined)/10))
+  selectPage(page)
+}
+function pageBar(total,active,select){
+  const bar=$('.filters')
+  bar.innerHTML=Array.from({length:Math.ceil(total/10)},(_,j)=>{
+    const first=10*j+1,last=Math.min(10*j+10,total)
+    return `<button aria-pressed="${active===j}" data-page="${j}">${first===last?first:first+'–'+last}</button>`
+  }).join('')
+  bar.onclick=e=>{
+    const button=e.target.closest('[data-page]')
+    if(!button)return
+    const n=Number(button.dataset.page)
+    select(n)
+    bar.children[n].focus({preventScroll:true})
+  }
+}
+function selectPage(n){
+  page=Math.max(0,Math.min(n,Math.ceil(album.length/10)-1))
+  pageBar(album.length,page,selectPage)
   drawRows()
 }
-const narrow=matchMedia('(max-width:760px)')
-narrow.addEventListener('change',()=>{if($('.photos'))drawRows()})
+const narrow=matchMedia('(max-width:760px)'), compact=matchMedia('(max-width:1100px)')
+for(const breakpoint of [narrow,compact])breakpoint.addEventListener('change',()=>{if($('.photos'))drawRows()})
 function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:760px) 50vw, 25vw'}
-// Some prints include old lettering. Cover just that band without resizing the illustration.
-function posterBand(item){
-  if(!item.poster)return ''
-  const id=Number(item.id),wide=item.w>item.h
-  const edge=id===2||[50,51,52].includes(id)?74:id===17||id>=29&&id<=36?76:80
-  const layout=wide?' landscape'+(id>=74&&id<=76?' imprinted':''):''
-  return `<i class="title-band${layout}" style="--fade:${edge}%" aria-hidden="true"><strong>${item.label}</strong><small>${item.cat}</small></i>`
+function artRows(items,offset){
+  const layout=[[2,3,2,3],[3,4,3],[4,2,4],[3,2,3,2]]
+  const rhythm=narrow.matches?[1]:compact.matches?[2,3,3,2]:
+    page===2?[3,1,4,2]:page===8?[2,4,1,3]:layout[page%layout.length]
+  const rows=[]
+  for(let i=0;i<items.length;){
+    const left=items.length-i
+    let count=Math.min(left,rhythm[rows.length%rhythm.length])
+    if(left-count===1&&count>1)count=count===2?3:count-1
+    rows.push({limit:count,focus:count===1,items:items.slice(i,i+count).map((p,n)=>({...p,index:offset+i+n}))})
+    i+=count
+  }
+  return rows
+}
+function cardCaption(group,title){
+  return `<span class="art-caption"><small>${group}</small><strong>${title}</strong></span>`
 }
 function drawRows(){
-  const groups=[]
-  for(let i=0;i<album.length;i++){
+  const offset=page*10
+  const groups=group?[]:artRows(album.slice(offset,offset+10),offset)
+  if(group)for(let i=offset;i<Math.min(album.length,offset+10);i++){
     const p=album[i],wide=p.w>p.h,limit=(wide?2:4)/(narrow.matches?2:1)
     if(group && p.id==='128'){
       groups.push({wide,limit:1,featured:true,items:[{...p,index:i}]})
@@ -144,8 +189,8 @@ function drawRows(){
     }
     row.items.push({...p,index:i})
   }
-  $('.photos').innerHTML=groups.map(({items,limit,featured})=>{
-    return `<div class="strip${featured?' featured':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
+  $('.photos').innerHTML=groups.map(({items,limit,featured,focus})=>{
+    return `<div class="strip${featured?' featured':focus?' solo':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
       const team=teams[p.house]||teams.find((t,i)=>[
         [10,13,14,31,32,39,46,47,49,55,65,81,85],
         [8,29,30,40,50,56,66,86],
@@ -157,15 +202,13 @@ function drawRows(){
       album[p.index].label=name
       const desc=[team?.[1],team?.[1]===p.cat?null:p.cat].filter(Boolean).join(' · ')
       const item=album[p.index]
-      item.poster=group===0 && p.house===undefined && !p.diagram
-      const picture=`<img src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':wideSize(p)}" alt="${name}" loading="lazy">`
-      const content=item.poster
-        ? `<span class="poster-face">${picture}${posterBand(item)}</span>`
-        : `<picture>${picture}</picture><span><small>${desc}</small><strong>${name}</strong></span>`
-      return `<button class="photo${item.poster?' artwork':''}" style="--ratio:${p.w/p.h};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
+      const crop=group||focus?'':(' style="object-position:'+focusPoint(p.img)+'"')
+      const picture=`<img${crop} src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':focus?'(max-width:760px) 100vw, 66vw':wideSize(p)}" alt="${name}" loading="lazy">`
+      const content=`<picture>${picture}</picture>${cardCaption(group?desc:team?.[1]||p.cat,name)}`
+      return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
-  const firstHouse=album.findIndex(item=>item.house!==undefined)
+  const firstHouse=album.findIndex((item,i)=>i>=offset&&i<offset+10&&item.house!==undefined)
   if(firstHouse>=0)$('.photos [data-index="'+firstHouse+'"]').closest('.strip').id='house-art'
 }
 // Each House has six native widescreen scenes, separate from the poster gallery.
@@ -348,12 +391,23 @@ function houseArt(h){
 const artSets=[0,2,1,3].map(houseArt)
 gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
 const diagram={id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'}
+const panoramicIds=new Set('002 004 005 006 007 008 010 013 014 015 016 017 020 021 023 024 025 027 028 029 030 031 032 033 034 035 036 037 038 039 040 041 042 043 044 045 046 047 048 049 050 051 052 053 054 055 056 057 058 059 060 061 062 063 064 065 066 067 068 069 070 071 074 075 076'.split(' '))
+for(const p of gallery)if(panoramicIds.has(p.id)){
+  Object.assign(p,{w:800,h:450,tw:480,img:'wide/'+p.id+'.webp',thumb:'wide/'+p.id+'-sm.webp'})
+}
 const archive=gallery.filter(p=>['026','091'].includes(p.id))
 for(const p of archive)gallery.splice(gallery.indexOf(p),1)
 const ambush=archive.find(p=>p.id==='026')
 if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:640,
-  img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp',unlettered:true})
+  img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp'})
 gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
+// Shuffle once per visit. Pages and the viewer share the same stable order.
+const mixedArt=gallery.slice()
+for(let i=mixedArt.length-1;i>0;i--){
+  const j=Math.floor(Math.random()*(i+1))
+  ;[mixedArt[i],mixedArt[j]]=[mixedArt[j],mixedArt[i]]
+}
+
 shots.push(
   {title:'Вибір сектору наступу',cat:'Карта кампанії',img:'art/qhd-ordos-map.webp',thumb:'art/qhd-ordos-map-sm.webp',tw:840,w:2560,h:1440},
   {title:'Авіаудар над дюнами',cat:'Атрейдеси',img:'art/qhd-raid-marker.webp',thumb:'art/qhd-raid-marker-sm.webp',tw:840,w:2560,h:1440}
@@ -383,21 +437,27 @@ function heroPanel(h){
 }
 function fremenPage(){
   album=[diagram,...Array.from({length:20},(_,i)=>desertArt(i+7)),
-    ...archive.map(p=>({...p,poster:!p.unlettered,label:p.title}))]
+    ...archive.map(p=>({...p,label:p.title}))]
   function frame(i){
     const p=album[i]
     return `<button class="sietch-frame ${i===0?'suit-plate':''}" data-index="${i}" aria-label="Збільшити — ${p.title}">
-      <img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="${i===0?'96vw':'(max-width:720px) 92vw, 44vw'}">
-      ${p.poster?posterBand(p):i===0||p.unlettered?'':'<span>'+p.title+'</span>'}
+      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="${i===0?'96vw':'(max-width:720px) 92vw, 44vw'}">
+      </picture>${cardCaption('Фримени',p.title)}
     </button>`
   }
   $('main').innerHTML=heroPanel(4)+`<section class="sietch">
     <div class="over">Спорядження фримена</div><h2>Дистикост</h2>
     ${frame(0)}
     <div class="over">Галерея</div><h2>Життя серед пісків</h2>
-    <div class="sietch-grid">${album.slice(1,21).map((_,i)=>frame(i+1)).join('')}</div>
-    <h2>З архіву</h2><div class="sietch-grid archive">${archive.map((_,i)=>frame(i+21)).join('')}</div>
+    <div class="filters" role="group" aria-label="Сторінки галереї фрименів"></div>
+    <div class="sietch-grid archive"></div>
   </section>`
+  function selectFremen(n){
+    const start=1+n*10
+    pageBar(album.length-1,n,selectFremen)
+    $('.sietch-grid').innerHTML=album.slice(start,start+10).map((_,i)=>frame(start+i)).join('')
+  }
+  selectFremen(0)
   houseScenes(4)
   pauseCrest=drawCrest(4)
 }

@@ -1,18 +1,25 @@
 const dialog=$('dialog'), photo=$('.stage img')
 const printFrame=$('.print')
 photo.onload=()=>printFrame.style.setProperty('--ratio',photo.naturalWidth/photo.naturalHeight)
+let enteredFromFullscreen=false
 let sequence=[],current=0,caller,startX,moveTime=0,hideTimer
 function show(step=0){
   current=(current+step+sequence.length)%sequence.length
+  if(sequence===album&&$('.photos')&&Math.floor(current/10)!==page){
+    selectPage(Math.floor(current/10))
+    caller=$('.photo[data-index="'+current+'"]')
+  }
+  if(sequence===album&&$('.sietch-grid')){
+    if(current&&!$('.sietch-grid [data-index="'+current+'"]'))$('.filters').children[Math.floor((current-1)/10)].click()
+    if(!caller?.isConnected)caller=$('.sietch-frame[data-index="'+current+'"]')
+  }
   const item=sequence[current]
   printFrame.style.setProperty('--accent',item.accent||'inherit')
   printFrame.style.setProperty('--ratio',item.w?item.w/item.h:1)
-  printFrame.querySelector('.title-band')?.remove()
-  if(item.poster)printFrame.insertAdjacentHTML('beforeend',posterBand(item))
   window.arrakisView?.(item)
   photo.src=item.img.startsWith('data:')?item.img:item.img+(item.img.startsWith('art/fremen/')?'?v=dunes50':'?v=qhd39')
   photo.alt=item.label||item.title
-  $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt+(item.w?'　 '+item.w+' × '+item.h:'')
+  $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt+(item.cat&&!photo.alt.includes(item.cat)?'　 ·　'+item.cat:'')
   wake()
 }
 function wake(){
@@ -21,6 +28,7 @@ function wake(){
   hideTimer=setTimeout(()=>dialog.classList.add('hide'),2700)
 }
 function openPhoto(index,button,items=album){
+  enteredFromFullscreen=!!document.fullscreenElement
   sequence=items
   caller=button
   current=index
@@ -29,7 +37,7 @@ function openPhoto(index,button,items=album){
   dialog.showModal()
 }
 function closePhoto(){
-  if(document.fullscreenElement===document.documentElement)document.exitFullscreen().catch(()=>{})
+  if(!enteredFromFullscreen&&document.fullscreenElement===document.documentElement)document.exitFullscreen().catch(()=>{})
   window.arrakisView?.(null)
   dialog.close()
   document.body.append($('#player'))
@@ -45,6 +53,18 @@ $('#full').onclick=fullscreen
 $('#close').onclick=closePhoto
 $('#back').onclick=()=>show(-1)
 $('#next').onclick=()=>show(1)
+// A drag off a picture, the 3D view or a player control isn't a backdrop click.
+const outsidePicture=el=>!el.closest('.print,.hologram,#player,button,a,input,select,textarea,[role="button"]')
+let backdropStart=null
+dialog.addEventListener('pointerdown',e=>{
+  backdropStart=e.isPrimary&&e.button===0&&outsidePicture(e.target)?[e.clientX,e.clientY]:null
+},true)
+dialog.addEventListener('pointercancel',()=>{backdropStart=null})
+dialog.addEventListener('click',e=>{
+  const start=backdropStart
+  backdropStart=null
+  if(start&&outsidePicture(e.target)&&Math.hypot(e.clientX-start[0],e.clientY-start[1])<8)closePhoto()
+})
 dialog.oncancel=e=>{e.preventDefault();closePhoto()}
 dialog.addEventListener('mousemove',wake)
 dialog.addEventListener('keydown',e=>{

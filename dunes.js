@@ -7,7 +7,7 @@ const anchors={
  fremen:[[23,36],[50,42],[27,38],[53,49],[48,55],[39,49],[30,36],[35,35],[50,33],[51,56],
  [50,42],[40,39],[32,53],[69,36],[70,38],[48,64],[67,32],[29,43],[27,62],[46,47],
  [31,61],[40,58],[60,49],[47,53],[50,37],[48,69],[54,38],[39,47],[35,44],[50,43]],
- gallery:{74:[16,46],75:[75,40],76:[66,61],77:[66,48],78:[48,45],79:[75,31],80:[62,40],
+ gallery:{2:[39, 34],4:[46, 33],5:[56, 54],6:[56, 43],7:[57, 56],8:[52, 52],10:[53, 29],13:[42, 34],14:[58, 30],15:[42, 34],16:[50, 52],17:[34, 49],20:[37, 36],21:[47, 31],23:[51, 32],24:[39, 36],25:[54, 38],27:[42, 38],28:[67, 42],29:[49, 37],30:[52, 51],31:[48, 37],32:[46, 58],33:[41, 52],34:[54, 56],35:[52, 41],36:[54, 57],37:[56, 41],38:[49, 55],39:[50, 44],40:[58, 56],41:[54, 55],42:[56, 50],43:[48, 50],44:[40, 50],45:[55, 48],46:[45, 45],47:[51, 49],48:[52, 31],49:[47, 51],50:[54, 45],51:[52, 45],52:[53, 49],53:[48, 56],54:[53, 43],55:[46, 47],56:[52, 57],57:[48, 49],58:[53, 58],59:[49, 55],60:[52, 39],61:[50, 37],62:[54, 54],63:[48, 49],64:[51, 51],65:[53, 54],66:[55, 49],67:[49, 59],68:[50, 50],69:[37, 42],70:[48, 47],71:[49, 50],74:[16,46],75:[75,40],76:[66,61],77:[66,48],78:[48,45],79:[75,31],80:[62,40],
  81:[38,58],82:[33,36],83:[36,43],84:[50,47],85:[51,39],86:[41,46],87:[63,44],88:[52,48],
  90:[38,45],91:[64,30],92:[27,50],93:[42,48],94:[62,48],95:[33,47],117:[78,32],
  118:[65,29],119:[56,35],123:[28,48],124:[33,45],125:[31,45],126:[29,35],178:[50,46],
@@ -44,7 +44,8 @@ function desertReel(hero,items){
  const motion=matchMedia('(prefers-reduced-motion:reduce)')
  let stopped=motion.matches,visible=false,closed=false,raf,wait,last=0,elapsed=0
  let index=start,next,active,incoming,order,pixels,attempt=0,failures=0
- const hold=5000,span=2535
+ let manual=false,queued=false
+ const hold=5000,span=3042
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -138,7 +139,21 @@ function desertReel(hero,items){
    case 84:return y-.18*C(7*x)-.27*S(4*x+3*y)+.25*X
    case 85:return .22*C(11*a-6*r)+min(X,Y)+.3*r
    case 86:return H(x+.46,y+.20)+.17*S(8*a+5*r)+.09*C(18*u)
-   default:return x*C(i)+y*S(i)+.35*S(r*6+i+3*a)
+   default:{
+    // New wide art: each gets its own angle, frequency and spatial wave.
+    const t=i-87,b=t*2.39996323,p=x*C(b)-y*S(b),q=x*S(b)+y*C(b)
+    const k=3+t%7,h=H(p-.28*C(t),q+.38*S(t)),w=T(q,p)
+    switch(t%8){
+     case 0:return p+.21*S(k*q+b)+.09*C(11*q+2*p)
+     case 1:return h+.15*S(w*k+b+3*r)+p*.3
+     case 2:return .62*A(q)+.28*p+.25*fold(k*p+q)
+     case 3:return -h+.32*S(k*p)*C(k*q+b)
+     case 4:return p+.48*noise(F(q*15),F(p*k))
+     case 5:return q+.38*C(k*h+b)+.1*S(k*p)
+     case 6:return A(p+.31*S(k*q))+.42*q
+     default:return x*C(i)+y*S(i)+.35*S(r*6+i+3*a)
+    }
+   }
   }
  }
  function prepare(){
@@ -150,14 +165,14 @@ function desertReel(hero,items){
    const n=field(next,2*(j%w)/w-1,2*F(j/w)/h-1)
    lo=min(lo,n);hi=max(hi,n);order[j]=n
   }
-  for(let j=0;j<order.length;j++)order[j]=(order[j]-lo)/(hi-lo)+.035*(noise(j,17+next)-.5)
+  for(let j=0;j<order.length;j++)order[j]=(order[j]-lo)/(hi-lo)*.976+.012+.023*(noise(j,17+next)-.5)
  }
  function paint(t){
   const w=screen.width,h=screen.height
-  const blend=.13,edge=t*(1+2*blend)-blend
+  const phase=t*t*(3-2*t),blend=.30,edge=phase*(1+blend)-blend*.5
   for(let j=0,k=3;j<order.length;j++,k+=4){
    const f=max(0,min(1,(edge-order[j])/blend+.5))
-   pixels.data[k]=255*f*f*(3-2*f)
+   pixels.data[k]=255*(phase*.26+.74*f*f*(3-2*f))
   }
   ink.putImageData(pixels,0,0)
   ctx.globalCompositeOperation='copy'
@@ -176,7 +191,7 @@ function desertReel(hero,items){
  }
  function schedule(){
   clearTimeout(wait);cancelAnimationFrame(raf)
-  if(!visible||closed||stopped||document.hidden||!incoming)return
+  if(!visible||closed||(stopped&&!manual)||document.hidden||!incoming)return
   if(elapsed<hold)wait=setTimeout(()=>{last=0;elapsed=hold;raf=requestAnimationFrame(tick)},hold-elapsed)
   else raf=requestAnimationFrame(tick)
  }
@@ -190,7 +205,8 @@ function desertReel(hero,items){
    frame.prepend(active)
    screen.hidden=true
    index=next
-   elapsed=0;order=incoming=null
+   manual=queued;queued=false
+   elapsed=manual?hold:0;order=incoming=null;last=0
    frame.dataset.slide=String(index)
    preload()
    return
@@ -200,7 +216,7 @@ function desertReel(hero,items){
   raf=requestAnimationFrame(tick)
  }
  async function preload(){
-  if(closed||stopped||!visible||incoming||attempt)return
+  if(closed||(stopped&&!manual)||!visible||incoming||attempt)return
   const img=new Image()
   attempt=1
   next=(index+1+failures)%photos.length
@@ -229,8 +245,26 @@ function desertReel(hero,items){
   schedule()
   if(!document.hidden)preload()
  }
- function prefer(){stopped=motion.matches;refresh()}
- button.onclick=()=>{stopped=!stopped;refresh()}
+ function prefer(){manual=queued=false;stopped=motion.matches;refresh()}
+ button.onclick=()=>{manual=queued=false;stopped=!stopped;refresh()}
+ const advance=()=>{
+  if(elapsed>hold&&!stopped){queued=true;return}
+  manual=true
+  elapsed=motion.matches?hold+span:Math.max(hold,elapsed)
+  last=0;preload();schedule()
+ }
+ function clickScene(e){
+  if(e.target.closest('button,a,#player,dialog')||window.getSelection()?.toString())return
+  advance()
+ }
+ hero.addEventListener('click',clickScene)
+ const skip=document.createElement('button')
+ skip.className='skip-scene'
+ skip.type='button'
+ skip.setAttribute('aria-label','Наступна картина')
+ skip.textContent='›'
+ skip.onclick=advance
+ hero.append(skip)
  screen.hidden=true
  frame.append(screen)
  frame.dataset.slide=String(index)
@@ -241,6 +275,7 @@ function desertReel(hero,items){
  motion.addEventListener('change',prefer)
  refresh()
  return ()=>{
+  hero.removeEventListener("click",clickScene);skip.remove()
   closed=true;schedule();observer.disconnect();size.disconnect()
   document.removeEventListener('visibilitychange',refresh)
   motion.removeEventListener('change',prefer)
@@ -273,27 +308,16 @@ function desertReel(hero,items){
   const returning=img.getAnimations().find(a=>a.id==='drift-return')
   const start=returning?getComputedStyle(img).transform:'none'
   returning?.cancel()
-  // Begin with a visible 1% per second, round only the turnarounds.
-  const path=[[0,0,0,1],[4,.28,-.16,1.044],[10,.65,-.24,1.105],
-              [18,0,0,1.16],[26,-.65,.24,1.105],[32,-.28,.16,1.044],[36,0,0,1]]
-  const frames=path.map(([time,x,y,scale],i)=>({
-   offset:time/36,
-   transform:'translate('+x+'%,'+y+'%) scale('+scale+')',
-   easing:i===2?'cubic-bezier(.33,.49,.66,1)':i===3?'cubic-bezier(.33,0,.66,.51)':'linear'
+  // Keep the subject fixed. The zoom slows towards the detail limit, never reverses.
+  const initial=start==='none'?1:Math.max(1,new DOMMatrix(start).a)
+  const frames=Array.from({length:301},(_,i)=>({
+   transform:'scale('+(initial+(2.1-initial)*(1-Math.exp(-i/50)))+')'
   }))
-  move=img.animate(frames,{duration:36000,iterations:Infinity})
+  move=img.animate(frames,{duration:600000,fill:'forwards'})
   move.id='drift'
-  if(start!=='none'){
-   const s=new DOMMatrix(start).a
-   const i=path.slice(0,4).findIndex(k=>k[3]>=s)
-   if(i>0){
-    const [t,,,lo]=path[i-1],[u,,,hi]=path[i]
-    move.currentTime=1000*(t+(u-t)*(s-lo)/(hi-lo))
-   }
-  }
   card.addEventListener('pointerleave',release,{once:true})
  })
- document.addEventListener('click',release,true)
+ document.addEventListener('click',e=>{if(!e.target.closest('.desert')||e.target.closest('button'))release()},true)
  window.addEventListener('hashchange',release)
  quiet.addEventListener('change',release)
 })()
