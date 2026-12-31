@@ -516,9 +516,25 @@ main > .desert{
 .sietch-frame{position:relative;display:block;width:100%;padding:0;overflow:hidden;border:1px solid #b99d68;border-radius:4px;box-shadow:0 10px 24px #0007;cursor:zoom-in;container-type:inline-size;background:#100e0b}
 .sietch-frame img{display:block;width:100%;height:auto;transition:transform .45s}
 .sietch-frame:is(:hover,:focus-visible){border-color:var(--accent)}
-.sietch-frame:not(.suit-plate):hover img{transform:scale(1.045)}
+
 .sietch-frame>span{position:absolute;bottom:0;left:0;width:100%;padding:8% 2% 3%;background:linear-gradient(transparent,#080808ed);color:#fff3d5;letter-spacing:.055em;font:600 clamp(1rem,1.5vw,1.7rem) Georgia,serif}
 .suit-plate{max-width:76rem;margin:0 auto 5rem}
 .sietch-grid.archive{grid-template-columns:1fr 3.154fr;align-items:center}
 @media(min-width:861px){header nav{gap:clamp(.6rem,1.55vw,2rem)}header nav a{font-size:clamp(.72rem,1.08vw,.94rem)}}
 @media(max-width:720px){.sietch-grid,.sietch-grid.archive{grid-template-columns:1fr}.archive button:first-child{width:62%;margin:auto}}
+
+.desert:has(.panorama){background:#090d12}
+.desert .panorama{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:url('gallery/117.webp?v=caravan44') 68% 7%/cover no-repeat}
+.panorama img,.panorama canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.panorama:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#070b11 2%,#080b11ed 16%,#080b11af 40%,transparent 74%),linear-gradient(0deg,#090d12db,transparent 27%)}
+.desert .reel-toggle{position:absolute;top:1.15rem;right:1.4vw;z-index:2;display:grid;place-items:center;width:2.4rem;height:2.4rem;padding:0;border-radius:50%;border:1px solid #edc78199;background:#090b0f99;color:#ffe0a4;cursor:pointer;transition:background .2s}
+.desert .reel-toggle:is(:hover,:focus-visible){background:#090b0ff5;border-color:currentColor}
+.reel-toggle:before{content:"";height:.86rem;width:.32rem;box-sizing:content-box;border-inline:.17rem solid}
+.reel-toggle[data-paused=true]:before{height:0;width:0;margin-left:.14rem;border:.48rem solid transparent;border-right:0;border-left:.72rem solid}
+@media(max-width:760px) and (orientation:portrait){
+ .desert .panorama{bottom:25%;background-position:65% top}
+ .panorama:after{background:linear-gradient(0deg,#090d12 2%,#090d12ed 27%,#090d1277 51%,transparent 85%)}
+ .desert .reel-toggle{right:3vw;top:.6rem}
+}
+
+.strip .photo.artwork .poster-face{overflow:hidden}

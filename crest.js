@@ -35,8 +35,9 @@ function drawCrest(h){
   ctx.fillRect(0,0,512,512)
   ctx.globalCompositeOperation='source-over'
   const button=document.querySelector("#crest")
-  button.dataset.index=album.length
-  album.push({img:h===4?image.src:tile.toDataURL(),title:canvas.getAttribute("aria-label")})
+  const portrait={img:h===4?image.src:tile.toDataURL(),title:canvas.getAttribute("aria-label")}
+  const openCrest=()=>openPhoto(0,button,[portrait])
+  button.onclick=openCrest
   const startZoom=189.2,maxZoom=203.2
   let zoom=startZoom,scale=startZoom/100
   // Only constrain the projected disk when it reaches a layout boundary.
@@ -223,7 +224,7 @@ function drawCrest(h){
   }
   button.onpointercancel=()=>{drag=null;reset()}
   button.onpointerleave=()=>{if(!drag)reset()}
-  button.onclick=e=>{if(moved&&e.detail){e.stopPropagation();moved=false}}
+  button.onclick=e=>{if(moved&&e.detail){e.stopPropagation();moved=false;return}openCrest()}
   button.onkeydown=e=>{
     if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return
     e.preventDefault()

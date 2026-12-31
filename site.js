@@ -18,7 +18,10 @@ const info=['Готує фундамент площею 2 × 2 клітинки.
 const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
 const roles=['Стрілець для охорони бази й супроводу колон.','Б’є ракетами по броньованих цілях.','Захоплює ворожі споруди та лікує свою піхоту.','Веде навісний вогонь з-за першої лінії.','Стріляє здалеку. У кампанії доступний один на Дім.','Елітний боєць Імператорської гвардії.','Кидає гранати у скупчення ворогів.','Боєць пустелі, якого викликають із палацу.','Проникає у ворожу будівлю й підриває її.','','Швидко розвідує місцевість.','Заходить у тил і переслідує відступаючих.','Супроводжує колони та полює на техніку.','Збирає спайс і відвозить його на переробку.','Розгортається в будмайданчик на скелі.','Утримує передню лінію під вогнем.','Завдає ракетних ударів здалеку.','Обстрілює укріплення з дистанції.','Тимчасово підпорядковує ворожу техніку.','Пускає звукову хвилю вздовж лінії вогню.','Важка машина для прориву оборони.','Переносить техніку над пустелею.','Авіаудар Атрейдесів. Викликається на ціль.','Ракетний удар із палацу Харконненів.','Підходить до цілі під маскуванням.']
 let album=[],pauseCrest=()=>{},group=0,category='Усі'
+let stopReel=()=>{}
 function render(){
+  stopReel()
+  stopReel=()=>{}
   pauseCrest()
   pauseCrest=()=>{}
   const movie=location.hash==='#video',studio=location.hash==='#music'
@@ -101,6 +104,7 @@ function home(){
   </section>
   <section id="gallery"><div class="over">Візуальний архів</div><div class="heading"><h2>Галерея</h2><div class="switch"></div></div>
   <div class="filters"></div><div class="grid photos"></div></section>`
+  stopReel=desertReel($('.hero.desert'),[...gallery,...houseArt(4),...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive])
   $('.thanks').onclick=()=>$('#thanks').showModal()
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
@@ -331,14 +335,14 @@ const desertTitles=[
 scenes.fremen=desertTitles.slice(0,6).map(t=>[t,1664,936])
 function desertArt(n){
   const title=desertTitles[n-1], path='art/fremen/'+n
-  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:640,img:path+'.webp',thumb:path+'-sm.webp'}
+  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:640,img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':'')}
 }
 function houseArt(h){
   const [slug,house,accent]=teams[h]
   return scenes[slug].map(([title,w,height],i)=>{
     const id=slug+'-'+(i+1),path=h===4?'art/fremen/'+(i+1):'art/houses/'+id
     return {id,house:h,title,label:house+' · '+title,cat:house,accent,w,h:height,
-      img:path+'.webp',thumb:path+'-sm.webp',tw:640}
+      img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':''),tw:640}
   })
 }
 const artSets=[0,2,1,3].map(houseArt)
