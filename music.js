@@ -503,5 +503,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-75.mp3",
   "original": "desert-75.mp3"
+ },
+ {
+  "title": "Марш крізь пил",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-76.mp3",
+  "original": "desert-76.mp3"
+ },
+ {
+  "title": "Серце реактора",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-77.mp3",
+  "original": "desert-77.mp3"
+ },
+ {
+  "title": "Танець блискавок",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-78.mp3",
+  "original": "desert-78.mp3"
+ },
+ {
+  "title": "Північна орбіта",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-79.mp3",
+  "original": "desert-79.mp3"
+ },
+ {
+  "title": "Великий бар’єр",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-80.mp3",
+  "original": "desert-80.mp3"
  }
 ];
