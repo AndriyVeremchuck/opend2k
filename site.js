@@ -107,6 +107,7 @@ function reflectFullscreen(){
 document.addEventListener('fullscreenchange',reflectFullscreen)
 function archiveBar(home){
   return `<div class="archive-bar">
+    <a class="archive-sources" href="gallery-sources.html" target="_blank" rel="noopener">Джерела ілюстрацій</a>
     <div class="filters" role="group" aria-label="Сторінки архіву"></div>
     ${home?'<div class="switch"></div>':''}
   </div>`
@@ -136,7 +137,7 @@ function home(){
   $('.trailer').onclick=()=>{location.hash='video'}
   fill()
 }
-const homePageSize=20,fremenPageSize=10
+const homePageSize=20,fremenPageSize=20
 function fill(){
   const data=group?shots:mixedArt
   $('.switch').innerHTML=['Художні роботи','Скріншоти гри'].map((v,i)=>`<button aria-pressed="${i===group}">${v} <small>${i?shots.length:mixedArt.length}</small></button>`).join('')
@@ -422,6 +423,7 @@ const ambush=archive.find(p=>p.id==='026')
 if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:640,
   img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp'})
 gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
+gallery.push(...webMainArt)
 // Only a new gallery visit starts a new sequence. Keep page and lightbox indices stable.
 function shuffled(items){
   const result=items.slice()
@@ -491,7 +493,7 @@ const sietchStories=[
   const id='sietch-'+(i+1)
   return {id,title,label:title,cat:'Фримени',img:'sietch/'+id+'.webp',thumb:'sietch/'+id+'-sm.webp',w:800,h:450,tw:480}
 })
-const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories]
+const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories,...webFremenArt]
 function sampleHouse(h){
   const key='last-gallery-'+teams[h][0]
   const pool=shuffled(h===4?fremenArt:gallery.filter(p=>artTeam(p)===teams[h]))
@@ -529,10 +531,22 @@ function heroPanel(h){
 }
 function fremenPage(){
   album=freshOrder([...fremenArt,diagram],'fremen')
-  function frame(i){
+  const layouts=new Map()
+  function randomLayout(total){
+    const rows=total>=9?shuffled([2,3,4]):[]
+    let left=total-rows.reduce((sum,n)=>sum+n,0)
+    while(left>0){
+      if(left===1&&rows.length){rows[rows.indexOf(Math.min(...rows))]++;break}
+      const options=[2,3,4].filter(n=>n<=left&&left-n!==1)
+      const count=options.length?options[Math.floor(Math.random()*options.length)]:left
+      rows.push(count);left-=count
+    }
+    return shuffled(rows)
+  }
+  function frame(i,count){
     const p=album[i]
     return `<button class="sietch-frame" data-index="${i}" aria-label="Збільшити — ${p.title}">
-      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="(max-width:720px) 92vw, 44vw">
+      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="(max-width:760px) 92vw, ${Math.ceil(92/count)}vw">
       </picture>${cardCaption('Фримени',p.title)}
     </button>`
   }
@@ -543,7 +557,18 @@ function fremenPage(){
   function selectFremen(n){
     const start=n*fremenPageSize
     pageBar(album.length,n,selectFremen,fremenPageSize)
-    $('.sietch-grid').innerHTML=album.slice(start,start+fremenPageSize).map((_,i)=>frame(start+i)).join('')
+    if(!layouts.has(n)){
+      const count=Math.min(fremenPageSize,album.length-start)
+      let rows=randomLayout(count)
+      try{
+        const key='fremen-layout-'+n,previous=sessionStorage.getItem(key)
+        if(rows.join(',')===previous&&new Set(rows).size>1)rows.push(rows.shift())
+        sessionStorage.setItem(key,rows.join(','))
+      }catch{}
+      layouts.set(n,rows)
+    }
+    let index=start
+    $('.sietch-grid').innerHTML=layouts.get(n).map(count=>`<div class="sietch-row" style="--columns:${count}">${Array.from({length:count},()=>frame(index++,count)).join('')}</div>`).join('')
   }
   selectFremen(0)
   houseScenes(4)
