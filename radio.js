@@ -165,7 +165,7 @@
   }
   if(location.protocol==='file:'&&!loading){
    loading=document.createElement('script')
-   loading.src='offline-spectrum.js?v=sietch57'
+   loading.src='offline-spectrum.js?v=full70'
    document.head.append(loading)
   }
   document.querySelector('main').replaceChildren(player)
