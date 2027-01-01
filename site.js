@@ -404,9 +404,9 @@ function desertArt(n){
 function houseArt(h){
   const [slug,house,accent]=teams[h]
   return scenes[slug].map(([title,w,height],i)=>{
-    const id=slug+'-'+(i+1),path=h===4?'art/fremen/'+(i+1):'art/houses/'+id
+    const id=slug+'-'+(i+1),path=h===4?'art/fremen/'+(i+1):'art/houses/'+(id==='harkonnen-1'?id+'-aligned':id)
     return {id,house:h,title,label:house+' · '+title,cat:house,accent,w,h:height,
-      img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':''),tw:640}
+      img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':''),tw:id==='harkonnen-1'?800:640,native:id==='harkonnen-1'}
   })
 }
 const artSets=[0,2,1,3].map(houseArt)
