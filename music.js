@@ -468,5 +468,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-70.mp3",
   "original": "desert-70.mp3"
+ },
+ {
+  "title": "Магнітний обрій",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-71.mp3",
+  "original": "desert-71.mp3"
+ },
+ {
+  "title": "Піднесення пісків",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-72.mp3",
+  "original": "desert-72.mp3"
+ },
+ {
+  "title": "Вектор бурі",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-73.mp3",
+  "original": "desert-73.mp3"
+ },
+ {
+  "title": "Залізний світанок",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-74.mp3",
+  "original": "desert-74.mp3"
+ },
+ {
+  "title": "Орнітоптери в тумані",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-75.mp3",
+  "original": "desert-75.mp3"
  }
 ];
