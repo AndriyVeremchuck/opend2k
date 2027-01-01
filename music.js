@@ -163,7 +163,8 @@ const tracks=[
   "title": "Ворота бурі",
   "group": "Кіберпанк · Хардкор",
   "src": "audio/desert-21.mp3",
-  "time": 221
+  "time": 180,
+  "rev": "fa6f1e121253"
  },
  {
   "title": "Штурмовий коридор",
@@ -175,13 +176,15 @@ const tracks=[
   "title": "Тиск у шлюзі",
   "group": "Кіберпанк · Хардкор",
   "src": "audio/desert-23.mp3",
-  "time": 226
+  "time": 180,
+  "rev": "0f9f489d1864"
  },
  {
   "title": "Чорний десант",
   "group": "Хардкор",
   "src": "audio/desert-24.mp3",
-  "time": 215
+  "time": 180,
+  "rev": "a1e0005f2df3"
  },
  {
   "title": "Після спалаху",
@@ -199,13 +202,15 @@ const tracks=[
   "title": "Бархан у вогні",
   "group": "Метал",
   "src": "audio/desert-27.mp3",
-  "time": 215
+  "time": 180,
+  "rev": "dd41a05e783d"
  },
  {
   "title": "Лезо світанку",
   "group": "Метал",
   "src": "audio/desert-28.mp3",
-  "time": 211
+  "time": 180,
+  "rev": "37725db65192"
  },
  {
   "title": "Розлом орбіти",
@@ -217,7 +222,8 @@ const tracks=[
   "title": "Прапор над скелями",
   "group": "Метал",
   "src": "audio/desert-30.mp3",
-  "time": 219
+  "time": 180,
+  "rev": "6027a2f6dbfd"
  },
  {
   "title": "Вартові Полюса",

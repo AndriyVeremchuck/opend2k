@@ -418,9 +418,11 @@ for(const p of gallery)if(panoramicIds.has(p.id)){
 }
 const archive=gallery.filter(p=>['026','091'].includes(p.id))
 for(const p of archive)gallery.splice(gallery.indexOf(p),1)
+const knife=archive.find(p=>p.id==='091')
+if(knife)Object.assign(knife,{img:'gallery/091-spice-blue.webp',thumb:'gallery/091-spice-blue-sm.webp',w:1664,h:936,tw:800})
 const ambush=archive.find(p=>p.id==='026')
-if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:640,
-  img:'art/fremen/ambush.webp',thumb:'art/fremen/ambush-sm.webp'})
+if(ambush)Object.assign(ambush,{title:'Засідка біля збирача',w:1664,h:936,tw:800,
+  img:'art/fremen/ambush-spice-blue.webp',thumb:'art/fremen/ambush-spice-blue-sm.webp'})
 gallery.splice(Math.floor(gallery.length/2),0,...[27,28,29,30].map(desertArt))
 gallery.push(...webMainArt)
 // Only a new gallery visit starts a new sequence. Keep page and lightbox indices stable.
@@ -499,7 +501,7 @@ const sietchStories=[
  "Зоряний орієнтир"
 ].map((title,i)=>{
   const id='sietch-'+(i+1)
-  const fixed=id==='sietch-6',blue=[5,8].includes(i+1),path='sietch/'+id+(fixed?'-aligned':blue?'-spice-blue':'')
+  const fixed=id==='sietch-6',blue=[5,8,9,10,16].includes(i+1),path='sietch/'+id+(fixed?'-aligned':blue?'-spice-blue':'')
   return {id,title,label:title,cat:'Фримени',img:path+'.webp',thumb:path+'-sm.webp',w:fixed||blue||i===45?1664:800,h:fixed||blue||i===45?936:450,tw:fixed||blue||i===45?800:480}
 })
 const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories,...webFremenArt]
