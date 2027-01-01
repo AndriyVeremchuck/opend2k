@@ -557,7 +557,7 @@ html:has(#thanks[open]){overflow:hidden}
 .filters{justify-content:center}
 .filters button{font-variant-numeric:tabular-nums;font-weight:400}
 .filters [aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,#080b0f)}
-.strip.solo{width:65%}
+.strip.solo,.sietch-row.solo{width:50%;margin-inline:auto}
 .strip .photo.artwork{flex:var(--ratio) 1 0}
 .strip .photo.artwork picture img{object-fit:cover;aspect-ratio:var(--ratio)}
 .sietch-frame picture{display:block;overflow:hidden;isolation:isolate}
@@ -577,7 +577,7 @@ html:has(#thanks[open]){overflow:hidden}
  -webkit-text-fill-color:transparent;text-wrap:balance;letter-spacing:.015em
 }
 dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'Times New Roman',serif;letter-spacing:.02em;color:#f8dfb5;text-wrap:balance}
-@media(max-width:760px){.strip.solo{width:100%}.filters button{padding:.4rem .68rem}}
+@media(max-width:760px){.strip.solo,.sietch-row.solo{width:100%}.filters button{padding:.4rem .68rem}}
 @media(max-height:480px){dialog .stage #caption{font-size:14px}.stage{gap:.18rem}}
 
 .desert .site-full{left:1.4vw;right:auto}

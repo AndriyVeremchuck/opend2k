@@ -174,23 +174,34 @@ function selectPage(n){
 const narrow=matchMedia('(max-width:760px)'), compact=matchMedia('(max-width:1100px)')
 for(const breakpoint of [narrow,compact])breakpoint.addEventListener('change',()=>{if($('.photos'))drawRows()})
 function wideSize(p){return p.w>p.h?'(max-width:760px) 100vw, 50vw':'(max-width:760px) 50vw, 25vw'}
-function artRows(items,offset){
-  if(items.at(-1)===choice){
-    const last=items.length-1
-    return [...artRows(items.slice(0,last),offset),{limit:1,focus:true,items:[{...choice,index:offset+last}]}]
-  }
-  const layout=[[2,3,2,3],[3,1,3],[3,2,3],[3,2,3,2]]
-  const rhythm=narrow.matches?[1]:compact.matches?[2,3,3,2]:
-    page===1?[3,1,3,2,3,2,3]:page===4?[2,3,1,3,2,3,2,3]:layout[page%layout.length]
+function rowCounts(total,pick,lastMultiple=false){
   const rows=[]
-  for(let i=0;i<items.length;){
-    const left=items.length-i
-    let count=Math.min(left,rhythm[rows.length%rhythm.length])
-    if(left-count===1&&count>1)count=count===2?3:count-1
-    rows.push({limit:count,focus:count===1,items:items.slice(i,i+count).map((p,n)=>({...p,index:offset+i+n}))})
-    i+=count
+  let left=total
+  while(left){
+    const preferred=pick(rows.length)
+    const count=[preferred,3,2,1].find(n=>n<=left&&
+      (n!==1||rows.at(-1)!==1)&&
+      !(left===n&&n===1&&lastMultiple)&&
+      !(left-n===1&&(n===1||lastMultiple)))||left
+    rows.push(count)
+    left-=count
   }
   return rows
+}
+function artRows(items,offset){
+  const hasChoice=items.at(-1)===choice
+  const total=items.length-(hasChoice?1:0)
+  const layout=[[2,3,2,3],[3,1,3],[3,2,3],[3,2,3,2]]
+  const rhythm=compact.matches?[2,3,3,2]:
+    page===1?[3,1,3,2,3,2,3]:page===4?[2,3,1,3,2,3,2,3]:layout[page%layout.length]
+  const counts=narrow.matches?Array(total).fill(1):rowCounts(total,i=>rhythm[i%rhythm.length],hasChoice)
+  if(hasChoice)counts.push(1)
+  let i=0
+  return counts.map(count=>{
+    const row={limit:count,focus:count===1,items:items.slice(i,i+count).map((p,n)=>({...p,index:offset+i+n}))}
+    i+=count
+    return row
+  })
 }
 function cardCaption(group,title){
   return `<span class="art-caption"><small>${group}</small><strong>${title}</strong></span>`
@@ -203,21 +214,9 @@ function artTeam(p){return teams[p.house]||teams.find((t,i)=>[
       ][i]?.includes(+p.id)||p.title.startsWith(t[1]+' · '))}
 function drawRows(){
   const offset=page*homePageSize
-  const groups=group?[]:artRows(album.slice(offset,offset+homePageSize),offset)
-  if(group)for(let i=offset;i<Math.min(album.length,offset+homePageSize);i++){
-    const p=album[i],wide=p.w>p.h,limit=narrow.matches?(wide?1:2):(wide?2:3)
-    if(group && p.id==='128'){
-      groups.push({wide,limit:1,featured:true,items:[{...p,index:i}]})
-      continue
-    }
-    let row=groups.at(-1)
-    if(!row||row.featured||row.items[0].house===undefined&&p.house!==undefined||row.wide!==wide||row.items.length>=limit){
-      row={wide,limit,items:[]};groups.push(row)
-    }
-    row.items.push({...p,index:i})
-  }
-  $('.photos').innerHTML=groups.map(({items,limit,featured,focus})=>{
-    return `<div class="strip${featured?' featured':focus?' solo':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
+  const groups=artRows(album.slice(offset,offset+homePageSize),offset)
+  $('.photos').innerHTML=groups.map(({items,limit,focus})=>{
+    return `<div class="strip${focus?' solo':''}" style="--limit:${limit};--count:${items.length}">`+items.map(p=>{
       const team=artTeam(p)
       const name=({'002':'Битва за Арракіс','017':'Мінометник на позиції','025':'Сардаукар у бою','027':'Мінометна обслуга','048':'Підйом вантажу','069':'Туман війни','070':'Фронтальна атака','071':'Танк у завісі','074':'Силуети в тумані','075':'Засідка','076':'Межа видимості'})[p.id]||p.title.replace(/^.*? · /,'').replace('Атрідів','Атрейдесів')
       album[p.index].accent=team?.[2]
@@ -225,7 +224,7 @@ function drawRows(){
       const desc=[team?.[1],team?.[1]===p.cat?null:p.cat].filter(Boolean).join(' · ')
       const item=album[p.index]
       const crop=group||focus?'':(' style="object-position:'+focusPoint(p.img)+'"')
-      const picture=`<img${crop} src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':focus?'(max-width:760px) 100vw, 66vw':wideSize(p)}" alt="${name}" loading="lazy">`
+      const picture=`<img${crop} src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${focus?'(max-width:760px) 100vw, 50vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=`<picture>${picture}</picture>${cardCaption(group?desc:team?.[1]||p.cat,name)}`
       return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus||p.img.startsWith('web-art/redraw/')?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
@@ -533,18 +532,13 @@ function fremenPage(){
   album=freshOrder([...fremenArt,diagram],'fremen')
   const layouts=new Map()
   function randomLayout(total){
-    const rows=total>=6?shuffled([1,2,3]):[]
-    let left=total-rows.reduce((sum,n)=>sum+n,0)
-    while(left>0){
-      const count=1+Math.floor(Math.random()*Math.min(3,left))
-      rows.push(count);left-=count
-    }
-    return shuffled(rows)
+    const opening=total>=6?shuffled([1,2,3]):[]
+    return rowCounts(total,i=>opening[i]||1+Math.floor(Math.random()*3))
   }
   function frame(i,count){
     const p=album[i]
     return `<button class="sietch-frame" data-index="${i}" aria-label="Збільшити — ${p.title}">
-      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="(max-width:760px) 92vw, ${Math.ceil(92/count)}vw">
+      <picture><img loading="lazy" width="${p.w}" height="${p.h}" alt="${p.title}" src="${p.thumb}" srcset="${p.thumb} ${p.tw}w, ${p.img} ${p.w}w" sizes="(max-width:760px) 92vw, ${count===1?46:Math.ceil(92/count)}vw">
       </picture>${cardCaption('Фримени',p.title)}
     </button>`
   }
@@ -560,13 +554,13 @@ function fremenPage(){
       let rows=randomLayout(count)
       try{
         const key='fremen-layout-'+n,previous=sessionStorage.getItem(key)
-        if(rows.join(',')===previous&&new Set(rows).size>1)rows.push(rows.shift())
+        if(rows.join(',')===previous)rows=randomLayout(count)
         sessionStorage.setItem(key,rows.join(','))
       }catch{}
       layouts.set(n,rows)
     }
     let index=start
-    $('.sietch-grid').innerHTML=layouts.get(n).map(count=>`<div class="sietch-row" style="--columns:${count}">${Array.from({length:count},()=>frame(index++,count)).join('')}</div>`).join('')
+    $('.sietch-grid').innerHTML=layouts.get(n).map(count=>`<div class="sietch-row${count===1?' solo':''}" style="--columns:${count}">${Array.from({length:count},()=>frame(index++,count)).join('')}</div>`).join('')
   }
   selectFremen(0)
   houseScenes(4)
