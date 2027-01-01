@@ -86,9 +86,10 @@ const tracks=[
  {
   "title": "Орбіта двох місяців",
   "group": "Арракіс · Транс",
-  "time": 213,
+  "time": 180,
   "src": "audio/desert-13.mp3",
-  "original": "desert-13.mp3"
+  "original": "desert-13.mp3",
+  "rev": "e29107a41b24"
  },
  {
   "title": "Сигнал із січа",
@@ -643,5 +644,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-95.mp3",
   "original": "desert-95.mp3"
+ },
+ {
+  "title": "Течія часу",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-96.mp3",
+  "original": "desert-96.mp3"
+ },
+ {
+  "title": "Сяйво над ареною",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-97.mp3",
+  "original": "desert-97.mp3"
+ },
+ {
+  "title": "Ритм пустелі",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-98.mp3",
+  "original": "desert-98.mp3"
+ },
+ {
+  "title": "Енергія зорі",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-99.mp3",
+  "original": "desert-99.mp3"
+ },
+ {
+  "title": "За останнім небокраєм",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-100.mp3",
+  "original": "desert-100.mp3"
  }
 ];
