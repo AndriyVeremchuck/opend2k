@@ -229,19 +229,22 @@ const tracks=[
   "title": "Вартові Полюса",
   "group": "Кіберпанк · Транс",
   "src": "audio/desert-31.mp3",
-  "time": 220
+  "time": 180,
+  "rev": "41d831fb256f"
  },
  {
   "title": "Стрибок крізь час",
   "group": "Кіберпанк · Транс",
   "src": "audio/desert-32.mp3",
-  "time": 222
+  "time": 180,
+  "rev": "29111f9e58bc"
  },
  {
   "title": "Далекі маяки",
   "group": "Кіберпанк · Транс",
   "src": "audio/desert-33.mp3",
-  "time": 214
+  "time": 180,
+  "rev": "b22641b60d52"
  },
  {
   "title": "За межею світла",
@@ -259,59 +262,68 @@ const tracks=[
   "title": "Тіні резервуара",
   "group": "Кіберпанк · Діпвейв",
   "src": "audio/desert-36.mp3",
-  "time": 220
+  "time": 180,
+  "rev": "aff0f7e90bf7"
  },
  {
   "title": "Відлуння печер",
   "group": "Діпвейв",
   "src": "audio/desert-37.mp3",
-  "time": 223
+  "time": 180,
+  "rev": "f1990b91d8ac"
  },
  {
   "title": "Під двома місяцями",
   "group": "Кіберпанк · Діпвейв",
   "src": "audio/desert-38.mp3",
-  "time": 217
+  "time": 180,
+  "rev": "ca08f5be41c5"
  },
  {
   "title": "Пам’ять води",
   "group": "Діпвейв",
   "src": "audio/desert-39.mp3",
-  "time": 225
+  "time": 180,
+  "rev": "43231e4bc690"
  },
  {
   "title": "Зоряна тиша",
   "group": "Діпвейв",
   "src": "audio/desert-40.mp3",
-  "time": 216
+  "time": 180,
+  "rev": "d553f77b14e6"
  },
  {
   "title": "Сталевий приплив",
   "group": "Арракіс · Метал",
-  "time": 221,
+  "time": 180,
   "src": "audio/desert-41.mp3",
-  "original": "desert-41.mp3"
+  "original": "desert-41.mp3",
+  "rev": "c47a52da8bfe"
  },
  {
   "title": "Пульс фортеці",
   "group": "Арракіс · Хардкор",
-  "time": 218,
+  "time": 180,
   "src": "audio/desert-42.mp3",
-  "original": "desert-42.mp3"
+  "original": "desert-42.mp3",
+  "rev": "4187447ba707"
  },
  {
   "title": "Дихання орбіти",
   "group": "Арракіс · Транс",
-  "time": 220,
+  "time": 180,
   "src": "audio/desert-43.mp3",
-  "original": "desert-43.mp3"
+  "original": "desert-43.mp3",
+  "rev": "eece3cd32481"
  },
  {
   "title": "Нічний водозбір",
   "group": "Арракіс · Діпвейв",
-  "time": 225,
+  "time": 180,
   "src": "audio/desert-44.mp3",
-  "original": "desert-44.mp3"
+  "original": "desert-44.mp3",
+  "rev": "78dc52daa936"
  },
  {
   "title": "Підпільний вузол",
@@ -323,9 +335,10 @@ const tracks=[
  {
   "title": "Грім ущелин",
   "group": "Арракіс · Метал",
-  "time": 221,
+  "time": 180,
   "src": "audio/desert-46.mp3",
-  "original": "desert-46.mp3"
+  "original": "desert-46.mp3",
+  "rev": "6805c5eecbf4"
  },
  {
   "title": "Розлом щита",
@@ -337,16 +350,18 @@ const tracks=[
  {
   "title": "Ріка спецій",
   "group": "Арракіс · Транс",
-  "time": 218,
+  "time": 180,
   "src": "audio/desert-48.mp3",
-  "original": "desert-48.mp3"
+  "original": "desert-48.mp3",
+  "rev": "5c0b2d815740"
  },
  {
   "title": "Синя тиша",
   "group": "Арракіс · Діпвейв",
-  "time": 222,
+  "time": 180,
   "src": "audio/desert-49.mp3",
-  "original": "desert-49.mp3"
+  "original": "desert-49.mp3",
+  "rev": "6be6839e67b5"
  },
  {
   "title": "Нульова зона",
@@ -358,30 +373,34 @@ const tracks=[
  {
   "title": "Важкий десант",
   "group": "Арракіс · Метал",
-  "time": 219,
+  "time": 180,
   "src": "audio/desert-51.mp3",
-  "original": "desert-51.mp3"
+  "original": "desert-51.mp3",
+  "rev": "fbadc1282c99"
  },
  {
   "title": "Останній рубіж",
   "group": "Арракіс · Хардкор",
-  "time": 215,
+  "time": 180,
   "src": "audio/desert-52.mp3",
-  "original": "desert-52.mp3"
+  "original": "desert-52.mp3",
+  "rev": "c9e1a26c9556"
  },
  {
   "title": "Сонячна дуга",
   "group": "Арракіс · Транс",
-  "time": 223,
+  "time": 180,
   "src": "audio/desert-53.mp3",
-  "original": "desert-53.mp3"
+  "original": "desert-53.mp3",
+  "rev": "736b7abedf2d"
  },
  {
   "title": "Після буревію",
   "group": "Арракіс · Діпвейв",
-  "time": 222,
+  "time": 180,
   "src": "audio/desert-54.mp3",
-  "original": "desert-54.mp3"
+  "original": "desert-54.mp3",
+  "rev": "6e5f72684977"
  },
  {
   "title": "Пам’ять машини",
@@ -393,30 +412,34 @@ const tracks=[
  {
   "title": "Піщана кузня",
   "group": "Арракіс · Метал",
-  "time": 217,
+  "time": 180,
   "src": "audio/desert-56.mp3",
-  "original": "desert-56.mp3"
+  "original": "desert-56.mp3",
+  "rev": "d5291aa23434"
  },
  {
   "title": "Граничний тиск",
   "group": "Арракіс · Хардкор",
-  "time": 217,
+  "time": 180,
   "src": "audio/desert-57.mp3",
-  "original": "desert-57.mp3"
+  "original": "desert-57.mp3",
+  "rev": "361855085fcd"
  },
  {
   "title": "Зоряний караван",
   "group": "Арракіс · Транс",
-  "time": 222,
+  "time": 180,
   "src": "audio/desert-58.mp3",
-  "original": "desert-58.mp3"
+  "original": "desert-58.mp3",
+  "rev": "0505a8e49535"
  },
  {
   "title": "Вогні під скелею",
   "group": "Арракіс · Діпвейв",
-  "time": 214,
+  "time": 180,
   "src": "audio/desert-59.mp3",
-  "original": "desert-59.mp3"
+  "original": "desert-59.mp3",
+  "rev": "cc57c0ad0ca7"
  },
  {
   "title": "За межею сигналу",
