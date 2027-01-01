@@ -538,5 +538,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-80.mp3",
   "original": "desert-80.mp3"
+ },
+ {
+  "title": "Зоряна течія",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-81.mp3",
+  "original": "desert-81.mp3"
+ },
+ {
+  "title": "Світло іонів",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-82.mp3",
+  "original": "desert-82.mp3"
+ },
+ {
+  "title": "Край пустелі",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-83.mp3",
+  "original": "desert-83.mp3"
+ },
+ {
+  "title": "Сигнал фортеці",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-84.mp3",
+  "original": "desert-84.mp3"
+ },
+ {
+  "title": "Розпечені крила",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-85.mp3",
+  "original": "desert-85.mp3"
  }
 ];
