@@ -3,14 +3,18 @@
  const seek=$('#seek'),vol=$('#volume'),queue=$('.tracklist')
  let index=0,random=false,history=[],bag=[],generation=0
  const failed=new Set()
- let openingSrc=tracks[Math.floor(Math.random()*tracks.length)].src
+ // Shuffle the entire queue once per document load. All player controls share this order.
+ for(let i=tracks.length-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1))
+   ;[tracks[i],tracks[j]]=[tracks[j],tracks[i]]
+ }
  try{
    const previous=sessionStorage.getItem('last-opening')
-   if(openingSrc===previous&&tracks.length>1){
-     const other=tracks.filter(t=>t.src!==previous)
-     openingSrc=other[Math.floor(Math.random()*other.length)].src
+   if(tracks[0].src===previous&&tracks.length>1){
+     const j=1+Math.floor(Math.random()*(tracks.length-1))
+     ;[tracks[0],tracks[j]]=[tracks[j],tracks[0]]
    }
-   sessionStorage.setItem('last-opening',openingSrc)
+   sessionStorage.setItem('last-opening',tracks[0].src)
  }catch{}
  const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
  function total(){
@@ -169,7 +173,6 @@
  audio.onerror=()=>{if(audio.error)error()}
  seek.oninput=()=>{if(audio.duration){audio.currentTime=audio.duration*seek.value/1000;tick()}}
  render()
- const opening=tracks.findIndex(t=>t.src===openingSrc)
- volume();load(Math.max(0,opening),false);start()
+ volume();load(0,false);start()
 
 })()
