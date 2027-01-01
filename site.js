@@ -398,8 +398,8 @@ const desertTitles=[
 ]
 scenes.fremen=desertTitles.slice(0,6).map(t=>[t,1664,936])
 function desertArt(n){
-  const title=desertTitles[n-1], path='art/fremen/'+(n===29?'29-aligned':n)
-  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:n===29?800:640,native:n===29,img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':'')}
+  const title=desertTitles[n-1], path='art/fremen/'+(n===29?'29-aligned':[7,8,12].includes(n)?n+'-spice-blue':n)
+  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:n===29||[7,8,12].includes(n)?800:640,native:n===29||[7,8,12].includes(n),img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':'')}
 }
 function houseArt(h){
   const [slug,house,accent]=teams[h]
@@ -499,8 +499,8 @@ const sietchStories=[
  "Зоряний орієнтир"
 ].map((title,i)=>{
   const id='sietch-'+(i+1)
-  const fixed=id==='sietch-6',path='sietch/'+id+(fixed?'-aligned':'')
-  return {id,title,label:title,cat:'Фримени',img:path+'.webp',thumb:path+'-sm.webp',w:fixed||i===45?1664:800,h:fixed||i===45?936:450,tw:fixed||i===45?800:480}
+  const fixed=id==='sietch-6',blue=[5,8].includes(i+1),path='sietch/'+id+(fixed?'-aligned':blue?'-spice-blue':'')
+  return {id,title,label:title,cat:'Фримени',img:path+'.webp',thumb:path+'-sm.webp',w:fixed||blue||i===45?1664:800,h:fixed||blue||i===45?936:450,tw:fixed||blue||i===45?800:480}
 })
 const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories,...webFremenArt]
 function sampleHouse(h){

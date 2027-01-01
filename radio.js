@@ -165,7 +165,7 @@
   }
   if(location.protocol==='file:'&&!loading){
    loading=document.createElement('script')
-   loading.src='offline-spectrum.js?v=remade016'
+   loading.src='offline-spectrum.js?v=remade020water'
    document.head.append(loading)
   }
   document.querySelector('main').replaceChildren(player)

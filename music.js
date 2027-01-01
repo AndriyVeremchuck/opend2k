@@ -125,35 +125,39 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-16.mp3",
   "original": "desert-16.mp3",
-  "rev": "9ca88b973e42"
+  "rev": "c717663f0966"
  },
  {
   "title": "Тіні Каладана",
   "group": "Арракіс · Діпвейв",
-  "time": 215,
+  "time": 180,
   "src": "audio/desert-17.mp3",
-  "original": "desert-17.mp3"
+  "original": "desert-17.mp3",
+  "rev": "49466acd08cf"
  },
  {
   "title": "Сни навігатора",
   "group": "Арракіс · Діпвейв",
-  "time": 217,
+  "time": 180,
   "src": "audio/desert-18.mp3",
-  "original": "desert-18.mp3"
+  "original": "desert-18.mp3",
+  "rev": "068f0c6b0838"
  },
  {
   "title": "Попіл над палацом",
   "group": "Арракіс · Діпвейв",
-  "time": 218,
+  "time": 180,
   "src": "audio/desert-19.mp3",
-  "original": "desert-19.mp3"
+  "original": "desert-19.mp3",
+  "rev": "a85791382a25"
  },
  {
   "title": "До першого сонця",
   "group": "Арракіс · Діпвейв",
-  "time": 214,
+  "time": 180,
   "src": "audio/desert-20.mp3",
-  "original": "desert-20.mp3"
+  "original": "desert-20.mp3",
+  "rev": "96cb4ce2fe48"
  },
  {
   "title": "Ворота бурі",
