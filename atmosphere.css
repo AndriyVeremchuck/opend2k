@@ -491,6 +491,7 @@ main > .desert{
 .desert:has(.panorama){background:#090d12}
 .desert .panorama{transition:transform-origin 2s ease;position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:#090d12}
 .panorama img,.panorama canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.panorama img{transform:none!important}
 .panorama:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#070b11 2%,#080b11ed 16%,#080b11af 40%,transparent 74%),linear-gradient(0deg,#090d12db,transparent 27%)}
 .desert :is(.reel-toggle,.site-full){position:absolute;top:1.15rem;right:1.4vw;z-index:2;display:grid;place-items:center;width:2.4rem;height:2.4rem;padding:0;border-radius:50%;border:1px solid #edc78199;background:#090b0f99;color:#ffe0a4;cursor:pointer;transition:background .2s}
 .desert .reel-toggle:is(:hover,:focus-visible){background:#090b0ff5;border-color:currentColor}

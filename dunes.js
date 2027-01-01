@@ -54,10 +54,6 @@ function desertReel(hero,items){
  let index=start,next,active=first,incoming,order,pixels,attempt=0,failures=0
  let manual=false,queued=false
  const hold=5000,span=3042
- let activeAge=0
- // Each picture starts growing only after its reveal is complete.
- const zoomAt=age=>1+.05*(1-Math.exp(-age/16000))
- function setZoom(img,age){img.style.transform=`scale(${zoomAt(age)})`}
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -216,18 +212,11 @@ function desertReel(hero,items){
  }
  function tick(now){
   const delta=last?min(80,now-last):0
-  // Keep the visible picture moving even while the next file is decoding.
   elapsed=incoming?min(hold+span,elapsed+delta):max(elapsed,min(hold,elapsed+delta))
   last=now
-  if(!motion.matches){
-   activeAge+=delta
-   setZoom(active,activeAge)
-  }
   if(incoming&&elapsed>=span+hold){
    active?.remove()
    active=incoming
-   activeAge=0
-   setZoom(active,activeAge)
    frame.prepend(active)
    hero.dispatchEvent(new Event('scenechange',{bubbles:true}))
    screen.hidden=true
