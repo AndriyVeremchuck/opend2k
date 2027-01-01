@@ -641,3 +641,14 @@ dialog .stage #caption{opacity:1;font:400 clamp(15px,1.52vw,26px)/1.15 Georgia,'
  .desert:has(.panorama) .lead{grid-row:2;width:100%;min-width:0}
  .desert:has(.panorama) .greeting{grid-row:3;max-width:100%;margin-right:0}
 }
+
+/* The same desert atmosphere is visible through every section. */
+:root, :root[data-house="3"] {
+ background:linear-gradient(180deg,#090d12c9,#090d12b5),url("gallery/117.webp") center/cover fixed;
+}
+.hero.team, :root[data-house="3"] .team {
+ background:radial-gradient(ellipse at 73% 48%,color-mix(in srgb,var(--accent) 17%,transparent),transparent 64%),linear-gradient(115deg,#10161e6b,#03050942);
+}
+.music-page body main {
+ background:linear-gradient(90deg,#0e0b0a70,#110c0940,#100d0b70);
+}
