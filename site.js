@@ -227,7 +227,7 @@ function drawRows(){
       const crop=group||focus?'':(' style="object-position:'+focusPoint(p.img)+'"')
       const picture=`<img${crop} src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${p.id==='128'?'(max-width:760px) 100vw, 70vw':focus?'(max-width:760px) 100vw, 66vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=`<picture>${picture}</picture>${cardCaption(group?desc:team?.[1]||p.cat,name)}`
-      return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
+      return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus||p.img.startsWith('web-art/redraw/')?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
   const firstHouse=album.findIndex((item,i)=>i>=offset&&i<offset+homePageSize&&item.house!==undefined)
