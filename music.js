@@ -608,5 +608,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-90.mp3",
   "original": "desert-90.mp3"
+ },
+ {
+  "title": "Брама горизонту",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-91.mp3",
+  "original": "desert-91.mp3"
+ },
+ {
+  "title": "Гравітаційний вихор",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-92.mp3",
+  "original": "desert-92.mp3"
+ },
+ {
+  "title": "Промені над дюнами",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-93.mp3",
+  "original": "desert-93.mp3"
+ },
+ {
+  "title": "Холодна сталь",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-94.mp3",
+  "original": "desert-94.mp3"
+ },
+ {
+  "title": "Вогняне кільце",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-95.mp3",
+  "original": "desert-95.mp3"
  }
 ];
