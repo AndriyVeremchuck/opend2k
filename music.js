@@ -216,7 +216,8 @@ const tracks=[
   "title": "Розлом орбіти",
   "group": "Метал",
   "src": "audio/desert-29.mp3",
-  "time": 218
+  "time": 180,
+  "rev": "16e75528617c"
  },
  {
   "title": "Прапор над скелями",
@@ -256,7 +257,8 @@ const tracks=[
   "title": "Екліптика",
   "group": "Транс",
   "src": "audio/desert-35.mp3",
-  "time": 220
+  "time": 180,
+  "rev": "57048bd78d3d"
  },
  {
   "title": "Тіні резервуара",
@@ -328,9 +330,10 @@ const tracks=[
  {
   "title": "Підпільний вузол",
   "group": "Арракіс · Кіберпанк",
-  "time": 214,
+  "time": 180,
   "src": "audio/desert-45.mp3",
-  "original": "desert-45.mp3"
+  "original": "desert-45.mp3",
+  "rev": "4bc9fd62ab4c"
  },
  {
   "title": "Грім ущелин",
@@ -343,9 +346,10 @@ const tracks=[
  {
   "title": "Розлом щита",
   "group": "Арракіс · Хардкор",
-  "time": 220,
+  "time": 180,
   "src": "audio/desert-47.mp3",
-  "original": "desert-47.mp3"
+  "original": "desert-47.mp3",
+  "rev": "9cf4bf31752a"
  },
  {
   "title": "Ріка спецій",
@@ -444,9 +448,10 @@ const tracks=[
  {
   "title": "За межею сигналу",
   "group": "Арракіс · Кіберпанк",
-  "time": 219,
+  "time": 180,
   "src": "audio/desert-60.mp3",
-  "original": "desert-60.mp3"
+  "original": "desert-60.mp3",
+  "rev": "bbada9953c59"
  },
  {
   "title": "Сталевий горизонт",
