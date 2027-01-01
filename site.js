@@ -179,9 +179,9 @@ function artRows(items,offset){
     const last=items.length-1
     return [...artRows(items.slice(0,last),offset),{limit:1,focus:true,items:[{...choice,index:offset+last}]}]
   }
-  const layout=[[2,3,2,3],[3,4,3],[4,2,4],[3,2,3,2]]
+  const layout=[[2,3,2,3],[3,1,3],[3,2,3],[3,2,3,2]]
   const rhythm=narrow.matches?[1]:compact.matches?[2,3,3,2]:
-    page===1?[3,1,4,2,3,4,3]:page===4?[2,4,1,3,2,3,2,3]:layout[page%layout.length]
+    page===1?[3,1,3,2,3,2,3]:page===4?[2,3,1,3,2,3,2,3]:layout[page%layout.length]
   const rows=[]
   for(let i=0;i<items.length;){
     const left=items.length-i
@@ -205,7 +205,7 @@ function drawRows(){
   const offset=page*homePageSize
   const groups=group?[]:artRows(album.slice(offset,offset+homePageSize),offset)
   if(group)for(let i=offset;i<Math.min(album.length,offset+homePageSize);i++){
-    const p=album[i],wide=p.w>p.h,limit=(wide?2:4)/(narrow.matches?2:1)
+    const p=album[i],wide=p.w>p.h,limit=narrow.matches?(wide?1:2):(wide?2:3)
     if(group && p.id==='128'){
       groups.push({wide,limit:1,featured:true,items:[{...p,index:i}]})
       continue
@@ -533,12 +533,10 @@ function fremenPage(){
   album=freshOrder([...fremenArt,diagram],'fremen')
   const layouts=new Map()
   function randomLayout(total){
-    const rows=total>=9?shuffled([2,3,4]):[]
+    const rows=total>=6?shuffled([1,2,3]):[]
     let left=total-rows.reduce((sum,n)=>sum+n,0)
     while(left>0){
-      if(left===1&&rows.length){rows[rows.indexOf(Math.min(...rows))]++;break}
-      const options=[2,3,4].filter(n=>n<=left&&left-n!==1)
-      const count=options.length?options[Math.floor(Math.random()*options.length)]:left
+      const count=1+Math.floor(Math.random()*Math.min(3,left))
       rows.push(count);left-=count
     }
     return shuffled(rows)
