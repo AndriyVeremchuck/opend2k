@@ -21,7 +21,7 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-03.mp3",
   "original": "desert-03.mp3",
-  "rev": "17444fee9ff3"
+  "rev": "a2f4e9ffc6d2"
  },
  {
   "title": "Паща пустелі",
@@ -389,7 +389,7 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-52.mp3",
   "original": "desert-52.mp3",
-  "rev": "c9e1a26c9556"
+  "rev": "0620ae107321"
  },
  {
   "title": "Сонячна дуга",
