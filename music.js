@@ -433,5 +433,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-65.mp3",
   "original": "desert-65.mp3"
+ },
+ {
+  "title": "Крила грози",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-66.mp3",
+  "original": "desert-66.mp3"
+ },
+ {
+  "title": "Синє полум’я",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-67.mp3",
+  "original": "desert-67.mp3"
+ },
+ {
+  "title": "Станція на краю світу",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-68.mp3",
+  "original": "desert-68.mp3"
+ },
+ {
+  "title": "Дзвін кристалів",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-69.mp3",
+  "original": "desert-69.mp3"
+ },
+ {
+  "title": "Дорога крізь каньйон",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-70.mp3",
+  "original": "desert-70.mp3"
  }
 ];
