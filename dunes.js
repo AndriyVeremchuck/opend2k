@@ -42,7 +42,6 @@ function desertReel(hero,items){
  first.alt=''
  first.fetchPriority='high'
  first.style.objectPosition=focusPoint(photos[start].img)
- first.style.transformOrigin='50% 50%'
  first.src=photos[start].img
  frame.prepend(first)
  hero.prepend(frame)
@@ -54,11 +53,7 @@ function desertReel(hero,items){
  let stopped=motion.matches,visible=false,closed=false,raf,wait,last=0,elapsed=0
  let index=start,next,active=first,incoming,order,pixels,attempt=0,failures=0
  let manual=false,queued=false
- const hold=5000,span=3042,grow=.03
- // The picture grows slowly while it is shown and keeps that size during the
- // change. The next picture comes in at its own size, so nothing ever shrinks.
- const smooth=x=>x*x*(3-2*x)
- let shown=1
+ const hold=5000,span=3042
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -201,7 +196,7 @@ function desertReel(hero,items){
    ctx.fillRect(0,0,w,h)
    ctx.globalCompositeOperation='source-atop'
   }
-  // The next picture comes in at its own size: nothing shrinks during the change.
+  // Match the stationary image geometry during the reveal.
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
  }
  function fit(){
@@ -213,7 +208,6 @@ function desertReel(hero,items){
  function schedule(){
   clearTimeout(wait);cancelAnimationFrame(raf)
   if(!visible||closed||(stopped&&!manual)||document.hidden||!incoming)return
-  // The picture grows while it is shown, so the loop runs through the hold.
   raf=requestAnimationFrame(tick)
  }
  function tick(now){
@@ -227,13 +221,11 @@ function desertReel(hero,items){
    screen.hidden=true
    index=next
    manual=queued;queued=false
-   elapsed=manual?hold:0;order=incoming=null;last=0;shown=1
+   elapsed=manual?hold:0;order=incoming=null;last=0
    frame.dataset.slide=String(index)
    preload()
    return
   }
-  if(elapsed<hold)shown=1+grow*smooth(elapsed/hold)
-  if(active)active.style.transform=shown===1?'none':'scale('+shown+')'
   if(elapsed>=hold){
    if(!order){prepare();fit();screen.hidden=false}
    paint((elapsed-hold)/span)
@@ -248,7 +240,6 @@ function desertReel(hero,items){
   img.decoding='async'
   img.anchorPoint=artFocus(photos[next].img)
   img.style.objectPosition=focusPoint(photos[next].img)
-  img.style.transformOrigin='50% 50%'
   img.alt=''
   img.src=photos[next].img+(photos[next].img.startsWith('art/fremen/')?'?v=dunes50':'')
   try{await img.decode()}catch{
@@ -322,13 +313,13 @@ function desertReel(hero,items){
   move.cancel()
   move=card=layer=null
  }
- // Only the outgoing picture is zoomed. The reveal canvas always stays at 1:1.
+ // Gallery thumbnails retain their independent hover zoom.
  document.addEventListener('scenechange',e=>{
   if(card===e.target)zoom(card)
  })
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
-  // The hero picture grows on its own between the changes.
+  // The panorama is stationary; only gallery cards use hover zoom.
   const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame)')
   if(!target||target===card)return
   zoom(target)
