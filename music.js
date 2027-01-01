@@ -573,5 +573,40 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-85.mp3",
   "original": "desert-85.mp3"
+ },
+ {
+  "title": "Тіні каравану",
+  "group": "Арракіс · Хардкор",
+  "time": 180,
+  "src": "audio/desert-86.mp3",
+  "original": "desert-86.mp3"
+ },
+ {
+  "title": "Спектр піщаних хвиль",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-87.mp3",
+  "original": "desert-87.mp3"
+ },
+ {
+  "title": "Траєкторія комети",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-88.mp3",
+  "original": "desert-88.mp3"
+ },
+ {
+  "title": "Бій серед скель",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-89.mp3",
+  "original": "desert-89.mp3"
+ },
+ {
+  "title": "Вогні далекої бази",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-90.mp3",
+  "original": "desert-90.mp3"
  }
 ];
