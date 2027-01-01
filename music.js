@@ -398,5 +398,26 @@ const tracks=[
   "time": 219,
   "src": "audio/desert-60.mp3",
   "original": "desert-60.mp3"
+ },
+ {
+  "title": "Сталевий горизонт",
+  "group": "Арракіс · Метал",
+  "time": 180,
+  "src": "audio/desert-61.mp3",
+  "original": "desert-61.mp3"
+ },
+ {
+  "title": "Пульс піщаної бурі",
+  "group": "Арракіс · Транс",
+  "time": 180,
+  "src": "audio/desert-62.mp3",
+  "original": "desert-62.mp3"
+ },
+ {
+  "title": "Срібний пил",
+  "group": "Арракіс · Діпвейв",
+  "time": 180,
+  "src": "audio/desert-63.mp3",
+  "original": "desert-63.mp3"
  }
 ];

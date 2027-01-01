@@ -226,7 +226,7 @@ function drawRows(){
       const crop=group||focus?'':(' style="object-position:'+focusPoint(p.img)+'"')
       const picture=`<img${crop} src="${p.thumb}?v=qhd39" srcset="${p.thumb}?v=qhd39 ${p.tw}w, ${encodeURI(p.img)}?v=qhd39 ${p.w}w" sizes="${focus?'(max-width:760px) 100vw, 50vw':wideSize(p)}" alt="${name}" loading="lazy">`
       const content=`<picture>${picture}</picture>${cardCaption(group?desc:team?.[1]||p.cat,name)}`
-      return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus||p.img.startsWith('web-art/redraw/')?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
+      return `<button class="photo${group?'':' artwork'}" style="--ratio:${group||focus||p.native||p.img.startsWith('web-art/redraw/')?p.w/p.h:[0,0,1.68,1.32,1.04][limit]};--accent:${team?.[2]||'#f5bd71'}" data-index="${p.index}">${content}</button>`
     }).join('')+'</div>'
   }).join('')
   const firstHouse=album.findIndex((item,i)=>i>=offset&&i<offset+homePageSize&&item.house!==undefined)
@@ -412,7 +412,7 @@ function houseArt(h){
 const artSets=[0,2,1,3].map(houseArt)
 gallery.push(...artSets[0].flatMap((_,i)=>artSets.map(set=>set[i])))
 const diagram={id:'fremen',title:'Дистикост і спорядження фримена',cat:'Піхота',diagram:true,w:3344,h:1882,tw:1000,img:'art/fremen-suit.webp',thumb:'art/fremen-suit-sm.webp'}
-const panoramicIds=new Set('002 004 005 006 007 008 010 013 014 015 016 017 020 021 023 024 025 027 028 029 030 031 032 033 034 035 036 037 039 040 041 042 043 044 045 046 047 048 049 050 051 052 053 054 055 056 057 058 059 060 061 062 063 064 065 066 067 068 069 070 071 074 075 076'.split(' '))
+const panoramicIds=new Set('002 004 005 006 007 008 010 013 014 015 016 017 020 021 024 025 027 028 030 031 032 033 034 035 036 037 039 040 041 042 043 045 046 047 048 049 050 051 052 053 054 055 056 057 058 059 060 061 062 063 064 065 066 067 068 069 070 071 074 075 076'.split(' '))
 for(const p of gallery)if(panoramicIds.has(p.id)){
   Object.assign(p,{w:800,h:450,tw:480,img:'wide/'+p.id+'.webp',thumb:'wide/'+p.id+'-sm.webp'})
 }

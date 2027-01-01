@@ -19,17 +19,7 @@ function show(step=0){
   window.arrakisView?.(item)
   photo.src=item.img.startsWith('data:')?item.img:item.img+(item.img.startsWith('art/fremen/')?'?v=dunes50':'?v=qhd39')
   photo.alt=item.label||item.title
-  $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt+(item.cat&&!photo.alt.includes(item.cat)?'　 ·　'+item.cat:'')
-  if(item.source&&item.credit){
-    const source=document.createElement('a')
-    source.href=item.source;source.target='_blank';source.rel='noopener';source.className='source-credit';source.textContent=item.credit
-    $('#caption').append('　',source)
-    if(item.licenseUrl){
-      const license=document.createElement('a')
-      license.href=item.licenseUrl;license.target='_blank';license.rel='noopener';license.className='source-credit';license.textContent='Ліцензія'
-      $('#caption').append(' · ',license)
-    }
-  }
+  $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt
   wake()
 }
 function wake(){
