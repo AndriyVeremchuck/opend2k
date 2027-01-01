@@ -165,7 +165,7 @@
   }
   if(location.protocol==='file:'&&!loading){
    loading=document.createElement('script')
-   loading.src='offline-spectrum.js?v=sound63'
+   loading.src='offline-spectrum.js?v=sound65'
    document.head.append(loading)
   }
   document.querySelector('main').replaceChildren(player)

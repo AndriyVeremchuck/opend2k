@@ -419,5 +419,19 @@ const tracks=[
   "time": 180,
   "src": "audio/desert-63.mp3",
   "original": "desert-63.mp3"
+ },
+ {
+  "title": "Ехо глибин",
+  "group": "Арракіс · Кіберпанк",
+  "time": 180,
+  "src": "audio/desert-64.mp3",
+  "original": "desert-64.mp3"
+ },
+ {
+  "title": "Розлом небосхилу",
+  "group": "Арракіс · Хардрок",
+  "time": 180,
+  "src": "audio/desert-65.mp3",
+  "original": "desert-65.mp3"
  }
 ];

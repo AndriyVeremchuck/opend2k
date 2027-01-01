@@ -398,8 +398,8 @@ const desertTitles=[
 ]
 scenes.fremen=desertTitles.slice(0,6).map(t=>[t,1664,936])
 function desertArt(n){
-  const title=desertTitles[n-1], path='art/fremen/'+n
-  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:640,img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':'')}
+  const title=desertTitles[n-1], path='art/fremen/'+(n===29?'29-aligned':n)
+  return {id:'dunes-'+n,title,label:title,cat:n>26?'Битви':'Фримени',w:1664,h:936,tw:n===29?800:640,native:n===29,img:path+'.webp',thumb:path+'-sm.webp'+(path.startsWith('art/fremen/')?'?v=dunes50':'')}
 }
 function houseArt(h){
   const [slug,house,accent]=teams[h]
