@@ -545,7 +545,7 @@ function fremenPage(){
   const layouts=new Map()
   function randomLayout(total){
     const opening=total>=6?shuffled([1,2,3]):[]
-    return rowCounts(total,i=>opening[i]||1+Math.floor(Math.random()*3))
+    return rowCounts(total,i=>opening[i]||1+Math.floor(Math.random()*3),true)
   }
   function frame(i,count){
     const p=album[i]

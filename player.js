@@ -64,7 +64,15 @@
    play.querySelector('path').setAttribute('d',paused?'M6 3v18l15-9z':'M5 3h5v18H5zM14 3h5v18h-5z')
    deck.classList.toggle('playing',!paused)
  }
+ function playbackGain(){
+   const duration=audio.duration
+   const time=audio.currentTime||0
+   const end=Number.isFinite(duration)&&duration>0?Math.min(1,Math.max(0,(duration-time)/Math.min(5,duration/4))):1
+   const begin=Math.min(1,Math.max(0,time/.6))
+   audio.volume=vol.value/100*Math.sin(Math.PI/2*Math.min(begin,end))
+ }
  function tick(){
+   playbackGain()
    const duration=audio.duration||tracks[index].time
    seek.value=duration?1000*(audio.currentTime||0)/duration:0
    seek.style.setProperty('--progress',seek.value/10+'%')
@@ -73,7 +81,7 @@
    seek.setAttribute('aria-valuetext',$('#elapsed').textContent+' / '+$('#duration').textContent)
  }
  function volume(){
-   audio.volume=vol.value/100
+   playbackGain()
    const n=audio.muted?0:vol.value
    $('#level').textContent=n+'%'
    $('#mute').setAttribute('aria-label',audio.muted?'Увімкнути звук':'Вимкнути звук')
@@ -158,9 +166,11 @@
    else audio.pause()
  }
  audio.onended=()=>step(1)
- audio.onplay=()=>{listen(false);toggle()}
- audio.onpause=toggle
+ audio.onplay=()=>{listen(false);playbackGain();toggle()}
+ audio.onpause=()=>{playbackGain();toggle()}
  audio.ontimeupdate=tick
+ // Keep gain updates smooth during normal playback; timeupdate also works in background tabs.
+ setInterval(()=>{if(!audio.paused)playbackGain()},50)
  audio.onloadedmetadata=()=>{
    if(Number.isFinite(audio.duration)&&audio.duration>0){
      tracks[index].time=Math.round(audio.duration)
