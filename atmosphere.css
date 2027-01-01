@@ -558,7 +558,7 @@ html:has(#thanks[open]){overflow:hidden}
 .filters button{font-variant-numeric:tabular-nums;font-weight:400}
 .filters [aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,#080b0f)}
 .strip.solo{width:65%}
-.strip .photo.artwork{flex:1 1 0}
+.strip .photo.artwork{flex:var(--ratio) 1 0}
 .strip .photo.artwork picture img{object-fit:cover;aspect-ratio:var(--ratio)}
 .sietch-frame picture{display:block;overflow:hidden;isolation:isolate}
 .sietch-frame,.strip .photo{background-color:#090e13}
