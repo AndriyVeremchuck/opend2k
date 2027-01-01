@@ -165,7 +165,7 @@
   }
   if(location.protocol==='file:'&&!loading){
    loading=document.createElement('script')
-   loading.src='offline-spectrum.js?v=quiet20270102'
+   loading.src='offline-spectrum.js?v=recovered20270102'
    document.head.append(loading)
   }
   document.querySelector('main').replaceChildren(player)

@@ -170,7 +170,8 @@ const tracks=[
   "title": "Штурмовий коридор",
   "group": "Кіберпанк · Хардкор",
   "src": "audio/desert-22.mp3",
-  "time": 225
+  "time": 180,
+  "rev": "930d364ebced"
  },
  {
   "title": "Тиск у шлюзі",
@@ -197,7 +198,8 @@ const tracks=[
   "title": "Титанова варта",
   "group": "Метал",
   "src": "audio/desert-26.mp3",
-  "time": 220
+  "time": 180,
+  "rev": "6808ee14132d"
  },
  {
   "title": "Бархан у вогні",
@@ -371,9 +373,10 @@ const tracks=[
  {
   "title": "Нульова зона",
   "group": "Арракіс · Кіберпанк",
-  "time": 214,
+  "time": 180,
   "src": "audio/desert-50.mp3",
-  "original": "desert-50.mp3"
+  "original": "desert-50.mp3",
+  "rev": "5328686ef0e4"
  },
  {
   "title": "Важкий десант",
