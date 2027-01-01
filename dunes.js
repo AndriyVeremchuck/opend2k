@@ -54,6 +54,10 @@ function desertReel(hero,items){
  let index=start,next,active=first,incoming,order,pixels,attempt=0,failures=0
  let manual=false,queued=false
  const hold=5000,span=3042
+ let activeAge=0
+ // Each picture starts growing only after its reveal is complete.
+ const zoomAt=age=>1+.05*(1-Math.exp(-age/16000))
+ function setZoom(img,age){img.style.transform=`scale(${zoomAt(age)})`}
  const {PI,abs:A,sin:S,cos:C,hypot:H,atan2:T,min,max,floor:F}=Math
  const frac=x=>x-F(x),fold=x=>A(frac(x)-.5),noise=(x,y)=>frac(43758.5453*S(x*127.1+y*311.7))
  // Distinct wavefronts, dunes, orbital arcs, fractures, shutters and constellations.
@@ -196,7 +200,7 @@ function desertReel(hero,items){
    ctx.fillRect(0,0,w,h)
    ctx.globalCompositeOperation='source-atop'
   }
-  // Match the stationary image geometry during the reveal.
+  // The incoming picture stays at its initial size until the reveal completes.
   ctx.drawImage(incoming,(w-iw)*fx/100,(h-ih)*fy/100,iw,ih)
  }
  function fit(){
@@ -207,15 +211,23 @@ function desertReel(hero,items){
  }
  function schedule(){
   clearTimeout(wait);cancelAnimationFrame(raf)
-  if(!visible||closed||(stopped&&!manual)||document.hidden||!incoming)return
+  if(!visible||closed||(stopped&&!manual)||document.hidden)return
   raf=requestAnimationFrame(tick)
  }
  function tick(now){
-  elapsed+=last?min(80,now-last):0
+  const delta=last?min(80,now-last):0
+  // Keep the visible picture moving even while the next file is decoding.
+  elapsed=incoming?min(hold+span,elapsed+delta):max(elapsed,min(hold,elapsed+delta))
   last=now
-  if(elapsed>=span+hold){
+  if(!motion.matches){
+   activeAge+=delta
+   setZoom(active,activeAge)
+  }
+  if(incoming&&elapsed>=span+hold){
    active?.remove()
    active=incoming
+   activeAge=0
+   setZoom(active,activeAge)
    frame.prepend(active)
    hero.dispatchEvent(new Event('scenechange',{bubbles:true}))
    screen.hidden=true
@@ -223,12 +235,12 @@ function desertReel(hero,items){
    manual=queued;queued=false
    elapsed=manual?hold:0;order=incoming=null;last=0
    frame.dataset.slide=String(index)
-   preload()
+   schedule();preload()
    return
   }
-  if(elapsed>=hold){
+  if(incoming&&elapsed>=hold){
    if(!order){prepare();fit();screen.hidden=false}
-   paint((elapsed-hold)/span)
+   else paint((elapsed-hold)/span)
   }
   raf=requestAnimationFrame(tick)
  }
@@ -319,7 +331,7 @@ function desertReel(hero,items){
  })
  document.addEventListener('pointerover',e=>{
   if(e.pointerType==='touch'||quiet.matches||document.querySelector('dialog[open]'))return
-  // The panorama is stationary; only gallery cards use hover zoom.
+  // Only gallery cards use pointer-driven zoom.
   const target=e.target.closest('main :is(.photo,.portrait,.sietch-frame)')
   if(!target||target===card)return
   zoom(target)
