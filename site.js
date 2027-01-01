@@ -487,11 +487,20 @@ const sietchStories=[
  "Піски після битви",
  "Насіння майбутнього",
  "Схованка під водоспадом",
- "Нова зоря над Сієчем"
+ "Нова зоря над Сієчем",
+ "Підземна переробка спайсу",
+ "Цілителька сієчу",
+ "Вітрова станція водозбору",
+ "Караван під блакитним місяцем",
+ "Підземний сад",
+ "Навігаторка пустелі",
+ "Кристали меланжу",
+ "Мости сієчу на світанку",
+ "Зоряний орієнтир"
 ].map((title,i)=>{
   const id='sietch-'+(i+1)
   const fixed=id==='sietch-6',path='sietch/'+id+(fixed?'-aligned':'')
-  return {id,title,label:title,cat:'Фримени',img:path+'.webp',thumb:path+'-sm.webp',w:fixed?1664:800,h:fixed?936:450,tw:fixed?800:480}
+  return {id,title,label:title,cat:'Фримени',img:path+'.webp',thumb:path+'-sm.webp',w:fixed||i===45?1664:800,h:fixed||i===45?936:450,tw:fixed||i===45?800:480}
 })
 const fremenArt=[...Array.from({length:20},(_,i)=>desertArt(i+7)),...archive.map(p=>({...p,label:p.title})),...sietchStories,...webFremenArt]
 function sampleHouse(h){
