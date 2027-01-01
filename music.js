@@ -190,7 +190,8 @@ const tracks=[
   "title": "Після спалаху",
   "group": "Кіберпанк · Хардкор",
   "src": "audio/desert-25.mp3",
-  "time": 225
+  "time": 180,
+  "rev": "24ea2c015e32"
  },
  {
   "title": "Титанова варта",
