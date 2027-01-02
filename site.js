@@ -18,6 +18,7 @@ const info=['Готує фундамент площею 2 × 2 клітинки.
 const units=['Легка піхота','Ракетник','Інженер','Мінометник','Снайпер','Сардаукар','Гренадер','Фримен','Диверсант','','Трайк','Рейдер','Квад','Комбайн','МБМ','Бойовий танк','Ракетний танк','Облоговий танк','Девіатор','Звуковий танк','Спустошувач','Транспортник','Орнітоптер','Рука смерті','Прихований рейдер']
 const roles=['Стрілець для охорони бази й супроводу колон.','Б’є ракетами по броньованих цілях.','Захоплює ворожі споруди та лікує свою піхоту.','Веде навісний вогонь з-за першої лінії.','Стріляє здалеку. У кампанії доступний один на Дім.','Елітний боєць Імператорської гвардії.','Кидає гранати у скупчення ворогів.','Боєць пустелі, якого викликають із палацу.','Проникає у ворожу будівлю й підриває її.','','Швидко розвідує місцевість.','Заходить у тил і переслідує відступаючих.','Супроводжує колони та полює на техніку.','Збирає спайс і відвозить його на переробку.','Розгортається в будмайданчик на скелі.','Утримує передню лінію під вогнем.','Завдає ракетних ударів здалеку.','Обстрілює укріплення з дистанції.','Тимчасово підпорядковує ворожу техніку.','Пускає звукову хвилю вздовж лінії вогню.','Важка машина для прориву оборони.','Переносить техніку над пустелею.','Авіаудар Атрейдесів. Викликається на ціль.','Ракетний удар із палацу Харконненів.','Підходить до цілі під маскуванням.']
 let album=[],pauseCrest=()=>{},group=0,page=0
+const homeLayouts=new Map()
 let stopReel=()=>{}
 function render(){
   stopReel()
@@ -114,6 +115,7 @@ function archiveBar(home){
 }
 function home(){
   mixedArt=[...freshOrder(gallery,'art'),choice]
+  homeLayouts.clear()
   page=0
   $('main').innerHTML=`<section class="hero desert"><div class="lead"><button class="thanks" aria-haspopup="dialog" aria-controls="thanks">Спершу подяка</button><div class="over">DUNE 2027　 /　 DUSHA FORK </div>
   <h1>Арракіс</h1><p>Під піском ворушиться черв’як. Над базою вже чути двигуни. Ваша перша колона везе спайс, за який чотири Доми готові почати війну.</p>
@@ -188,13 +190,25 @@ function rowCounts(total,pick,lastMultiple=false){
   }
   return rows
 }
+function randomLayout(total,key){
+  const choose=()=>{
+    const opening=total>=6?shuffled([1,2,3]):[]
+    return rowCounts(total,i=>opening[i]||1+Math.floor(Math.random()*3),true)
+  }
+  let rows=choose()
+  try{
+    const previous=sessionStorage.getItem(key)
+    for(let attempt=0;attempt<8&&rows.join(',')===previous;attempt++)rows=choose()
+    sessionStorage.setItem(key,rows.join(','))
+  }catch{}
+  return rows
+}
 function artRows(items,offset){
   const hasChoice=items.at(-1)===choice
   const total=items.length-(hasChoice?1:0)
-  const layout=[[2,3,2,3],[3,1,3],[3,2,3],[3,2,3,2]]
-  const rhythm=compact.matches?[2,3,3,2]:
-    page===1?[3,1,3,2,3,2,3]:page===4?[2,3,1,3,2,3,2,3]:layout[page%layout.length]
-  const counts=narrow.matches?Array(total).fill(1):rowCounts(total,i=>rhythm[i%rhythm.length],hasChoice)
+  const key=`home-layout-${group}-${page}`
+  if(!homeLayouts.has(key))homeLayouts.set(key,randomLayout(total,key))
+  const counts=narrow.matches?Array(total).fill(1):[...homeLayouts.get(key)]
   if(hasChoice)counts.push(1)
   let i=0
   return counts.map(count=>{
@@ -543,10 +557,6 @@ function heroPanel(h){
 function fremenPage(){
   album=freshOrder([...fremenArt,diagram],'fremen')
   const layouts=new Map()
-  function randomLayout(total){
-    const opening=total>=6?shuffled([1,2,3]):[]
-    return rowCounts(total,i=>opening[i]||1+Math.floor(Math.random()*3),true)
-  }
   function frame(i,count){
     const p=album[i]
     return `<button class="sietch-frame" data-index="${i}" aria-label="Збільшити — ${p.title}">
@@ -563,13 +573,7 @@ function fremenPage(){
     pageBar(album.length,n,selectFremen,fremenPageSize)
     if(!layouts.has(n)){
       const count=Math.min(fremenPageSize,album.length-start)
-      let rows=randomLayout(count)
-      try{
-        const key='fremen-layout-'+n,previous=sessionStorage.getItem(key)
-        if(rows.join(',')===previous)rows=randomLayout(count)
-        sessionStorage.setItem(key,rows.join(','))
-      }catch{}
-      layouts.set(n,rows)
+      layouts.set(n,randomLayout(count,'fremen-layout-'+n))
     }
     let index=start
     $('.sietch-grid').innerHTML=layouts.get(n).map(count=>`<div class="sietch-row${count===1?' solo':''}" style="--columns:${count}">${Array.from({length:count},()=>frame(index++,count)).join('')}</div>`).join('')
