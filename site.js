@@ -598,7 +598,7 @@ function house(h){
     const jump=building&&i!==17&&ids.includes(i)?
       (producer?'<button class="go-line" data-jump="17">До будмайданчика <span aria-hidden="true">↑</span></button>':
         `<button class="go-line" data-jump="${i}" aria-label="До серії — ${name}">До серії <span aria-hidden="true">↓</span></button>`):''
-    return `<article><button class="portrait" title="Відкрити ілюстрацію та 3D-модель" data-index="${index}"><picture><img loading="lazy" src="${x.img}?v=housebg20270102" alt="${name}"></picture></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
+    return `<article><button class="portrait" title="Відкрити ілюстрацію та 3D-модель" data-index="${index}"><picture><img loading="lazy" src="${x.img}?v=housecolor20270102" alt="${name}"></picture></button><div class="copy"><h3>${name}</h3><p>${text}</p><dl>${stats.filter(([k,v])=>v>0||k==='Енергія'&&v<0||v==='Спецдія').map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v.toLocaleString('uk-UA')+'</dd></div>').join('')}</dl>${jump}</div></article>`
   }
   function row(i,items){
     const label=({17:'Споруди',3:'Піхота',9:'Авіація',13:'Замовлення',16:'Спецдія'})[i]||'Техніка'
