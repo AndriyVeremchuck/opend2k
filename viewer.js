@@ -17,7 +17,7 @@ function show(step=0){
   printFrame.style.setProperty('--accent',item.accent||'inherit')
   printFrame.style.setProperty('--ratio',item.w?item.w/item.h:1)
   window.arrakisView?.(item)
-  photo.src=item.img.startsWith('data:')?item.img:item.img+(item.img.startsWith('art/fremen/')?'?v=dunes50':/^art\/[0-3]-[ub]\d+\.png$/.test(item.img)?'?v=cards20270102':'?v=qhd39')
+  photo.src=item.img.startsWith('data:')?item.img:item.img+(item.img.startsWith('art/fremen/')?'?v=dunes50':/^art\/[0-3]-[ub]\d+\.png$/.test(item.img)?'?v=housebg20270102':'?v=qhd39')
   photo.alt=item.label||item.title
   $('#caption').textContent=(current+1)+' / '+sequence.length+'　 '+photo.alt
   wake()
